@@ -87,6 +87,22 @@ suite("Vitte extension", () => {
     }
   });
 
+  test("Toutes les commandes contribuées sont enregistrées après activation", async () => {
+    const ext = extension;
+    assert.ok(ext, "Extension non initialisée");
+    const packageJson = JSON.parse(
+      fs.readFileSync(path.join(ext.extensionPath, "package.json"), "utf8"),
+    ) as { contributes?: { commands?: { command?: unknown }[] } };
+    const declared = (packageJson.contributes?.commands ?? [])
+      .map((entry) => entry.command)
+      .filter((command): command is string => typeof command === "string")
+      .filter((command) => command.startsWith("vitte."));
+    const registered = await getRegisteredCommands();
+    const missing = declared.filter((command) => !registered.has(command));
+
+    assert.deepEqual(missing, [], `Commandes déclarées mais non enregistrées: ${missing.join(", ")}`);
+  });
+
   test("Smoke E2E: commandes critiques exécutables sans crash", async () => {
     const critical = [
       "vitte.moduleGraph.refresh",
@@ -96,8 +112,6 @@ suite("Vitte extension", () => {
       "vitte.offline.copyReport",
       "vitte.diagnostics.refresh",
       "vitte.topSyntaxErrors.refresh",
-      "vitte.debug.runFile",
-      "vitte.debug.attachServer",
     ];
 
     const available = await getRegisteredCommands();
@@ -105,7 +119,7 @@ suite("Vitte extension", () => {
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
     for (const cmd of runnable) {
       await assert.doesNotReject(
-        async () => vscode.commands.executeCommand(cmd),
+        async () => withTimeout(vscode.commands.executeCommand(cmd), 4000, cmd),
         `La commande ${cmd} ne doit pas faire planter l'extension`,
       );
     }
@@ -125,6 +139,149 @@ suite("Vitte extension", () => {
       tooltip.includes("diagnostics"),
       "Le statut ne mentionne pas la synthèse des diagnostics"
     );
+  });
+
+  test("LSP E2E: completion, symboles, définition, références et renommage", async function () {
+    this.timeout(45000);
+    const workspace = vscode.workspace.workspaceFolders?.[0];
+    assert.ok(workspace, "Le test d’intégration exige un workspace VS Code");
+
+    const filePath = path.join(
+      workspace.uri.fsPath,
+      ".vscode-test",
+      `vitte-lsp-capabilities-${Date.now().toString(36)}.vit`,
+    );
+    const source = [
+      "space editor_test",
+      "",
+      "proc nested(left: int, right: int) -> int {",
+      "    give left + right;",
+      "}",
+      "",
+      "proc vitteEditorTarget(value: int, label: string) -> int {",
+      "    give value;",
+      "}",
+      "",
+      "proc main() -> int {",
+      "    let result = vitteEditorTarget(nested(1, 2), \"ok\");",
+      "    give result;",
+      "}",
+      "pro",
+    ].join("\n");
+
+    fs.writeFileSync(filePath, source, "utf8");
+    try {
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+      await vscode.window.showTextDocument(document, { preview: false });
+
+      const completion = await withTimeout(
+        vscode.commands.executeCommand<vscode.CompletionList>(
+          "vscode.executeCompletionItemProvider",
+          document.uri,
+          new vscode.Position(14, 3),
+        ),
+        8000,
+        "Vitte completion",
+      );
+      assert.ok(
+        completion?.items.some((item) => item.label === "proc"),
+        "La complétion du mot-clé proc doit être disponible",
+      );
+
+      const callLine = source.split("\n")[11] ?? "";
+      const signatureHelp = await withTimeout(
+        vscode.commands.executeCommand<vscode.SignatureHelp>(
+          "vscode.executeSignatureHelpProvider",
+          document.uri,
+          new vscode.Position(
+            11,
+            callLine.indexOf("vitteEditorTarget(") + "vitteEditorTarget(nested(1, 2), ".length,
+          ),
+        ),
+        8000,
+        "Vitte signature help",
+      );
+      assert.equal(signatureHelp?.activeParameter, 1);
+      assert.match(
+        signatureHelp?.signatures[0]?.label ?? "",
+        /vitteEditorTarget\(value: int, label: string\) -> int/,
+      );
+
+      const nestedSignatureHelp = await withTimeout(
+        vscode.commands.executeCommand<vscode.SignatureHelp>(
+          "vscode.executeSignatureHelpProvider",
+          document.uri,
+          new vscode.Position(11, callLine.indexOf("nested(") + "nested(1, ".length),
+        ),
+        8000,
+        "Vitte nested-call signature help",
+      );
+      assert.equal(nestedSignatureHelp?.activeParameter, 1);
+      assert.match(nestedSignatureHelp?.signatures[0]?.label ?? "", /nested\(left: int, right: int\) -> int/);
+
+      const symbols = await withTimeout(
+        vscode.commands.executeCommand<vscode.DocumentSymbol[]>(
+          "vscode.executeDocumentSymbolProvider",
+          document.uri,
+        ),
+        8000,
+        "Vitte document symbols",
+      );
+      const flattenSymbols = (items: readonly vscode.DocumentSymbol[]): vscode.DocumentSymbol[] =>
+        items.flatMap((symbol) => [symbol, ...flattenSymbols(symbol.children)]);
+      const allSymbols = flattenSymbols(symbols ?? []);
+      assert.ok(allSymbols.some((symbol) => symbol.name === "vitteEditorTarget"));
+      assert.ok(allSymbols.some((symbol) => symbol.name === "main"));
+
+      const callPosition = new vscode.Position(11, callLine.indexOf("vitteEditorTarget"));
+      const definitions = await withTimeout(
+        vscode.commands.executeCommand<vscode.Location[]>(
+          "vscode.executeDefinitionProvider",
+          document.uri,
+          callPosition,
+        ),
+        8000,
+        "Vitte go to definition",
+      );
+      assert.ok(definitions?.some((location) => location.range.start.line === 6));
+
+      const references = await withTimeout(
+        vscode.commands.executeCommand<vscode.Location[]>(
+          "vscode.executeReferenceProvider",
+          document.uri,
+          callPosition,
+          { includeDeclaration: true },
+        ),
+        8000,
+        "Vitte find references",
+      );
+      assert.ok((references?.length ?? 0) >= 2, "La déclaration et l’appel doivent être référencés");
+
+      const rename = await withTimeout(
+        vscode.commands.executeCommand<vscode.WorkspaceEdit>(
+          "vscode.executeDocumentRenameProvider",
+          document.uri,
+          callPosition,
+          "vitteEditorRenamed",
+        ),
+        8000,
+        "Vitte rename",
+      );
+      assert.ok(
+        (rename?.get(document.uri).length ?? 0) >= 2,
+        "Le renommage doit modifier la déclaration et l’appel",
+      );
+    } finally {
+      try {
+        await withTimeout(
+          vscode.commands.executeCommand("workbench.action.closeActiveEditor"),
+          3000,
+          "close LSP test editor",
+        );
+      } finally {
+        fs.unlinkSync(filePath);
+      }
+    }
   });
 
   test("La commande runAction déclenche l’action sélectionnée", async () => {
@@ -336,6 +493,7 @@ suite("Vitte extension", () => {
     };
 
     async function runQuickAction(actionId: string): Promise<void> {
+      createdQuickPick = undefined;
       const commandPromise = vscode.commands.executeCommand("vitte.quickActions");
       const quickPick = await waitFor(() => createdQuickPick, 1000);
       const items = await quickPick.waitForItems(
@@ -351,8 +509,8 @@ suite("Vitte extension", () => {
     }
 
     try {
-      await runQuickAction("vitte.bench");
-      await runQuickAction("vitte.diagnostics.refresh");
+      await runQuickAction("bench");
+      await runQuickAction("diagnostics.refresh");
       assert.deepEqual(
         runOrder,
         ["vitte.bench", "vitte.diagnostics.refresh"],
@@ -872,6 +1030,20 @@ async function waitFor<T>(
     await new Promise((resolve) => setTimeout(resolve, step));
   }
   throw new Error("Timed out waiting for value");
+}
+
+async function withTimeout<T>(promise: Thenable<T>, timeout: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), timeout);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 class QuickPickStub<T extends vscode.QuickPickItem> implements vscode.QuickPick<T> {

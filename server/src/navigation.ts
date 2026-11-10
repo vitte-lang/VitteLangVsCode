@@ -2,7 +2,7 @@
 // Version enrichie :
 // - Parsing tolérant qui ignore commentaires/chaînes
 // - Hiérarchie de symboles via pile d’accolades
-// - Règles étendues (module, import, fn, struct, enum, union, type, const/static, field)
+// - Règles étendues alignées sur la syntaxe Vitte actuelle
 // - Références/rename hors commentaires/chaînes
 // - Cache par document/version
 // - Workspace symbols avec fuzzy match et scoring stable
@@ -31,9 +31,9 @@ import type {
 interface FlatSymbol {
   name: string;
   kind: SymbolKind;
-  range: Range;           // entier bloc (ex: de 'fn' à la fin de la signature/ligne)
+  range: Range;           // entier bloc (ex: de 'proc' à la fin de la signature/ligne)
   selectionRange: Range;  // le nom seul
-  containerName?: string; // parent logique (module/impl/struct)
+  containerName?: string; // parent logique (space/form/trait)
 }
 
 interface DocIndex {
@@ -46,7 +46,7 @@ interface DocIndex {
 // Construit un masque booléen de positions « valides » (hors commentaires et chaînes)
 // Supporte //, /* */, "...", '...', r"..." et r#"..."# (style Rust/Vitte). Sans interpolation.
 
-function buildCodeMask(text: string): Uint8Array {
+export function buildCodeMask(text: string): Uint8Array {
   const n = text.length;
   const mask = new Uint8Array(n);
   let i = 0;
@@ -81,27 +81,10 @@ function buildCodeMask(text: string): Uint8Array {
       continue;
     }
     // Raw string r#*" ... "#*
-    if (c === 0x72 /* r */) {
-      let j = i + 1;
-      let hashes = 0;
-      while (j < n && text.charCodeAt(j) === 0x23 /* # */) { hashes++; j++; }
-      if (j < n && text.charCodeAt(j) === 0x22 /* " */) {
-        // found r#*"
-        j++;
-        // consume until closing "#*
-        for (; j < n; j++) {
-          if (text.charCodeAt(j) === 0x22 /* " */) {
-            let k = j + 1;
-            let ok = true;
-            for (let h = 0; h < hashes; h++) {
-              if (k >= n || text.charCodeAt(k) !== 0x23) { ok = false; break; }
-              k++;
-            }
-            if (ok) { i = k; break; }
-          }
-        }
-        continue;
-      }
+    const rawStringEnd = rawStringEndAt(text, i);
+    if (rawStringEnd !== undefined) {
+      i = rawStringEnd;
+      continue;
     }
     // Normal string "..." ou '...'
     if (c === 0x22 || c === 0x27) {
@@ -124,7 +107,7 @@ function buildCodeMask(text: string): Uint8Array {
         (a === 0x2f && (b === 0x2f || b === 0x2a)) ||
         a === 0x22 ||
         a === 0x27 ||
-        a === 0x72 ||
+        (a === 0x72 && rawStringEndAt(text, i) !== undefined) ||
         (a === 0x23 && b !== 0x5b)
       ) break;
       i++;
@@ -143,6 +126,32 @@ function isIdentChar(ch: number): boolean {
 
 function isPathChar(ch: number): boolean {
   return isIdentChar(ch) || ch === 0x2f /* / */ || ch === 0x2e /* . */ || ch === 0x3a /* : */ || ch === 0x2d /* - */;
+}
+
+function rawStringEndAt(text: string, start: number): number | undefined {
+  if (text.charCodeAt(start) !== 0x72 /* r */) return undefined;
+  let cursor = start + 1;
+  let hashes = 0;
+  while (cursor < text.length && text.charCodeAt(cursor) === 0x23 /* # */) {
+    hashes++;
+    cursor++;
+  }
+  if (text.charCodeAt(cursor) !== 0x22 /* " */) return undefined;
+
+  cursor++;
+  while (cursor < text.length) {
+    if (text.charCodeAt(cursor) === 0x22 /* " */) {
+      let closing = cursor + 1;
+      let matched = 0;
+      while (matched < hashes && text.charCodeAt(closing) === 0x23 /* # */) {
+        matched++;
+        closing++;
+      }
+      if (matched === hashes) return closing;
+    }
+    cursor++;
+  }
+  return text.length;
 }
 
 function wordAt(doc: TextDocument, pos: Position): string | null {
@@ -187,24 +196,20 @@ function isValidIdent(s: string): boolean { return /^[A-Za-z_]\w*$/.test(s); }
 // Les regex sont évaluées uniquement sur les positions mask==1
 
 const RULES: { rx: RegExp; kind: SymbolKind; nameGroup: number; containerHint?: (m: RegExpExecArray) => string | undefined }[] = [
-  { rx: /\bmodule\s+([A-Za-z_][\w./:]*)/g,                              kind: SymbolKind.Namespace, nameGroup: 1 },
   { rx: /\bspace\s+([A-Za-z_][\w./:]*)/g,                               kind: SymbolKind.Namespace, nameGroup: 1 },
-  { rx: /\bimport\s+([A-Za-z_][\w./:]*(?:::\*)?)/g,                     kind: SymbolKind.Namespace, nameGroup: 1 },
-  { rx: /\buse\s+([A-Za-z_][\w./:]*(?:::\*)?)/g,                        kind: SymbolKind.Namespace, nameGroup: 1 },
-  { rx: /\bpull\s+([A-Za-z_][\w./:]*(?:::\*)?)/g,                       kind: SymbolKind.Namespace, nameGroup: 1 },
+  { rx: /\buse\s+([A-Za-z_][\w./:]*)/g,                                 kind: SymbolKind.Namespace, nameGroup: 1 },
+  { rx: /\bpull\s+([A-Za-z_][\w./:]*)/g,                                kind: SymbolKind.Namespace, nameGroup: 1 },
   { rx: /\bentry\s+([A-Za-z_]\w*)\s+at\s+[A-Za-z_][\w./:]*/g,           kind: SymbolKind.Function, nameGroup: 1 },
   { rx: /\bentry\s+[A-Za-z_]\w*\s+at\s+([A-Za-z_][\w./:]*)/g,           kind: SymbolKind.Namespace, nameGroup: 1 },
   { rx: /\bshare\s+([A-Za-z_]\w*)/g,                                     kind: SymbolKind.Variable, nameGroup: 1 },
-  { rx: /\b(?:pub\s+)?(?:fn|proc)\s+([A-Za-z_]\w*)\s*\(/g,              kind: SymbolKind.Function,  nameGroup: 1 },
-  { rx: /\b(?:pub\s+)?struct\s+([A-Za-z_]\w*)/g,                        kind: SymbolKind.Struct,    nameGroup: 1 },
-  { rx: /\b(?:pub\s+)?form\s+([A-Za-z_]\w*)/g,                          kind: SymbolKind.Struct,    nameGroup: 1 },
-  { rx: /\b(?:pub\s+)?enum\s+([A-Za-z_]\w*)/g,                          kind: SymbolKind.Enum,      nameGroup: 1 },
-  { rx: /\b(?:pub\s+)?union\s+([A-Za-z_]\w*)/g,                         kind: SymbolKind.Struct,    nameGroup: 1 },
-  { rx: /\b(?:pub\s+)?type\s+([A-Za-z_]\w*)/g,                          kind: SymbolKind.TypeParameter, nameGroup: 1 },
-  { rx: /\b(?:pub\s+)?const\s+([A-Za-z_]\w*)/g,                         kind: SymbolKind.Constant,  nameGroup: 1 },
-  { rx: /\b(?:pub\s+)?static\s+([A-Za-z_]\w*)/g,                        kind: SymbolKind.Variable,  nameGroup: 1 },
-  // champs de struct/form: name: Type
-  { rx: /(^|\s)([A-Za-z_]\w*)\s*:\s*[^;{},\n]+(?=,|\n|\r|\})/g, kind: SymbolKind.Field, nameGroup: 2 },
+  { rx: /\bproc\s+([A-Za-z_]\w*)\s*\(/g,                                kind: SymbolKind.Function, nameGroup: 1 },
+  { rx: /\bform\s+([A-Za-z_]\w*)/g,                                     kind: SymbolKind.Struct, nameGroup: 1 },
+  { rx: /\bpick\s+([A-Za-z_]\w*)/g,                                     kind: SymbolKind.Enum, nameGroup: 1 },
+  { rx: /\btrait\s+([A-Za-z_]\w*)/g,                                    kind: SymbolKind.Interface, nameGroup: 1 },
+  { rx: /\btype\s+([A-Za-z_]\w*)/g,                                     kind: SymbolKind.TypeParameter, nameGroup: 1 },
+  { rx: /\bconst\s+([A-Za-z_]\w*)/g,                                    kind: SymbolKind.Constant, nameGroup: 1 },
+  { rx: /\b(?:let|make)\s+([A-Za-z_]\w*)/g,                             kind: SymbolKind.Variable, nameGroup: 1 },
+  { rx: /\b(?:field|case)\s+([A-Za-z_]\w*)/g,                           kind: SymbolKind.Field, nameGroup: 1 },
 ];
 
 function* iterMaskedMatches(rx: RegExp, text: string, mask: Uint8Array): Generator<RegExpExecArray> {
@@ -451,7 +456,7 @@ export function prepareCallHierarchy(doc: TextDocument, pos: Position, uri: stri
   const name = wordAt(doc, pos);
   if (!name) return [];
   const text = doc.getText();
-  const rx = new RegExp(`\\b(?:fn|proc|entry)\\s+${escapeRx(name)}\\b`, "g");
+  const rx = new RegExp(`\\b(?:proc|entry)\\s+${escapeRx(name)}\\b`, "g");
   let m: RegExpExecArray | null;
   const out: CallHierarchyItem[] = [];
   while ((m = rx.exec(text))) {
@@ -488,7 +493,7 @@ function findCallSites(doc: TextDocument, name: string): Range[] {
 function nearestOwnerFn(doc: TextDocument, line: number): { name: string; line: number } | null {
   const lines = doc.getText().split(/\r?\n/);
   for (let i = line; i >= 0; i--) {
-    const m = /^\s*(?:fn|proc|entry)\s+([A-Za-z_]\w*)\b/.exec(lines[i] ?? "");
+    const m = /^\s*(?:proc|entry)\s+([A-Za-z_]\w*)\b/.exec(lines[i] ?? "");
     if (m?.[1]) return { name: m[1], line: i };
   }
   return null;
@@ -529,11 +534,11 @@ function calledFnsInBody(doc: TextDocument, ownerLine: number): string[] {
   const rx = /\b([A-Za-z_]\w*)\s*\(/g;
   for (let i = start; i <= max; i++) {
     const line = lines[i] ?? "";
-    if (i > start && /^\s*(?:fn|proc|entry)\b/.test(line)) break;
+    if (i > start && /^\s*(?:proc|entry)\b/.test(line)) break;
     let m: RegExpExecArray | null;
     while ((m = rx.exec(line))) {
       const name = m[1];
-      if (!name || name === "if" || name === "for" || name === "while" || name === "match") continue;
+      if (!name || name === "if" || name === "for" || name === "match") continue;
       out.add(name);
       if (m[0].length === 0) rx.lastIndex++;
     }
@@ -561,7 +566,7 @@ export function prepareTypeHierarchy(doc: TextDocument, pos: Position, uri: stri
   const name = wordAt(doc, pos);
   if (!name) return [];
   const text = doc.getText();
-  const rx = new RegExp(`\\b(?:type|struct|form|trait|enum|union)\\s+${escapeRx(name)}\\b`, "g");
+  const rx = new RegExp(`\\b(?:type|form|trait|pick)\\s+${escapeRx(name)}\\b`, "g");
   let m: RegExpExecArray | null;
   const out: TypeHierarchyItem[] = [];
   while ((m = rx.exec(text))) {
@@ -584,8 +589,8 @@ export function typeHierarchySupertypes(doc: TextDocument, params: TypeHierarchy
   const lines = doc.getText().split(/\r?\n/);
   const line = lines[item.selectionRange.start.line] ?? "";
   const out: TypeHierarchyItem[] = [];
-  const m1 = /\b(?:type|trait|struct|form)\s+[A-Za-z_]\w*\s+as\s+([A-Za-z_]\w*)/.exec(line);
-  const m2 = /\bwhere\s+([A-Za-z_]\w*)/.exec(line);
+  const m1 = /\b(?:type|trait|form|pick)\s+[A-Za-z_]\w*\s+as\s+([A-Za-z_]\w*)/.exec(line);
+  const m2 = /\bis\s+([A-Za-z_]\w*)/.exec(line);
   for (const candidate of [m1?.[1], m2?.[1]]) {
     if (!candidate) continue;
     out.push({
@@ -602,7 +607,7 @@ export function typeHierarchySupertypes(doc: TextDocument, params: TypeHierarchy
 export function typeHierarchySubtypes(doc: TextDocument, params: TypeHierarchySubtypesParams): TypeHierarchyItem[] {
   const name = params.item.name;
   const text = doc.getText();
-  const rx = new RegExp(`\\b(?:type|trait|struct|form)\\s+([A-Za-z_]\\w*)\\s+as\\s+${escapeRx(name)}\\b`, "g");
+  const rx = new RegExp(`\\b(?:type|trait|form|pick)\\s+([A-Za-z_]\\w*)\\s+as\\s+${escapeRx(name)}\\b`, "g");
   let m: RegExpExecArray | null;
   const out: TypeHierarchyItem[] = [];
   while ((m = rx.exec(text))) {

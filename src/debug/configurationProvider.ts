@@ -3,8 +3,14 @@ import * as path from 'path';
 
 interface VitteDebugSettings {
   program?: string;
+  compiler?: string;
+  nativeBackend?: boolean;
+  adapterArgs?: string[];
+  adapterTransport?: 'stdio' | 'tcp';
   args?: string[];
   cwd?: string;
+  host?: string;
+  port?: number;
   trace?: boolean;
   sourceMaps?: boolean;
   env?: Record<string, string>;
@@ -110,17 +116,21 @@ function sanitizeEnv(obj: unknown): Record<string, string> {
 }
 
 function resolveRuntimePath(cfg: vscode.WorkspaceConfiguration, project: VitteDebugJson): string {
-  // Priority: launch.json > vitte.debug.program (settings) > project.debug.program > toolchain.runtime > default
-  const setProgram = cfg.get<string>('debug.program');
-  if (setProgram?.trim()) return setProgram;
+  // `debug.program` is retained as the setting name for compatibility; it is a DAP adapter, not the debuggee.
+  const setProgram = cfg.get<string>('debug.program') ?? cfg.get<string>('runtime.path');
+  if (setProgram?.trim()) return resolveToolchainPath(setProgram, cfg, project);
 
-  const projectProg = project.debug?.program ?? project.toolchain?.runtime;
-  let candidate = projectProg ?? 'vitte-runtime';
+  const projectProg = project.debug?.program;
+  if (!projectProg?.trim()) return '';
+  return resolveToolchainPath(projectProg, cfg, project);
+}
 
-  // Prepend toolchain.root when relative
-  const toolchainRoot = cfg.get<string>('toolchain.root') ?? project.toolchain?.root ?? cfg.get<string>('toolchainPath');
-  if (toolchainRoot && candidate && !path.isAbsolute(candidate)) {
-    candidate = path.join(toolchainRoot, candidate);
+function resolveToolchainPath(candidate: string, cfg: vscode.WorkspaceConfiguration, project: VitteDebugJson): string {
+  if (!path.isAbsolute(candidate)) {
+    const toolchainRoot = cfg.get<string>('toolchain.root')
+      ?? project.toolchain?.root
+      ?? cfg.get<string>('toolchainPath');
+    if (toolchainRoot) return path.join(toolchainRoot, candidate);
   }
   return candidate;
 }
@@ -136,25 +146,17 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
         name: 'Vitte: Launch current file',
         type: 'vitte',
         request: 'launch',
-        program: 'vitte-runtime',
-        args: ['run', '${file}'],
-        cwd: workspaceFolder
-      },
-      {
-        name: 'Vitte: Launch project entry',
-        type: 'vitte',
-        request: 'launch',
-        program: 'vitte-runtime',
-        args: ['run'],
-        cwd: workspaceFolder
-      },
-      {
-        name: 'Vitte: Launch with args…',
-        type: 'vitte',
-        request: 'launch',
-        program: 'vitte-runtime',
+        program: '${file}',
+        nativeBackend: true,
         args: [],
         cwd: workspaceFolder
+      },
+      {
+        name: 'Vitte: Attach to DAP server',
+        type: 'vitte',
+        request: 'attach',
+        host: '127.0.0.1',
+        port: 9333
       }
     ];
   }
@@ -176,12 +178,30 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
     };
     const mergedEnv = sanitizeEnv(mergedEnvRaw);
 
+    const request = configRecord.request === 'attach' ? 'attach' : 'launch';
+    const adapter = typeof configRecord.adapter === 'string' && configRecord.adapter.trim().length > 0
+      ? configRecord.adapter
+      : resolveRuntimePath(settings, project);
+    const nativeBackend = typeof configRecord.nativeBackend === 'boolean'
+      ? configRecord.nativeBackend
+      : project.debug?.nativeBackend
+        ?? settings.get<boolean>('debug.nativeBackend', true);
+    const configuredTransport = configRecord.adapterTransport
+      ?? project.debug?.adapterTransport
+      ?? settings.get<string>('debug.adapterTransport', 'stdio');
     const base: vscode.DebugConfiguration = {
       type: 'vitte',
-      request: 'launch',
-      name: typeof configRecord.name === 'string' && configRecord.name.length > 0 ? configRecord.name : 'Vitte: Launch',
-      program: resolveRuntimePath(settings, project),
-      args: coerceArgs(configRecord.args) ?? coerceArgs(project.debug?.args) ?? ['run'],
+      request,
+      name: typeof configRecord.name === 'string' && configRecord.name.length > 0
+        ? configRecord.name
+        : request === 'attach' ? 'Vitte: Attach' : 'Vitte: Launch',
+      adapter,
+      nativeBackend,
+      adapterTransport: configuredTransport,
+      adapterArgs: coerceArgs(configRecord.adapterArgs)
+        ?? coerceArgs(project.debug?.adapterArgs)
+        ?? settings.get<string[]>('debug.adapterArgs', []),
+      args: coerceArgs(configRecord.args) ?? coerceArgs(project.debug?.args) ?? [],
       cwd: (() => {
         const cfgCwd = configRecord.cwd;
         if (typeof cfgCwd === 'string' && cfgCwd.length > 0) return cfgCwd;
@@ -190,6 +210,13 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
       })(),
       env: mergedEnv,
     };
+    if (request === 'launch') {
+      const program = typeof configRecord.program === 'string' ? configRecord.program : '${file}';
+      base.program = program;
+    } else {
+      base.host = typeof configRecord.host === 'string' ? configRecord.host : '127.0.0.1';
+      base.port = typeof configRecord.port === 'number' ? configRecord.port : undefined;
+    }
 
     // Optional flags
     const configTraceRaw = configRecord.trace;
@@ -202,14 +229,19 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
     }
 
     // VS Code variable expansion
-    const programValue = typeof base.program === 'string' ? base.program : String(base.program ?? '');
-    base.program = expand(programValue, activeUri);
+    const programValue = typeof base.program === 'string' ? base.program : undefined;
+    if (programValue) base.program = expand(programValue, activeUri);
+    if (typeof base.adapter === 'string') base.adapter = expand(base.adapter, activeUri);
 
     const cwdValue = typeof base.cwd === 'string' ? base.cwd : String(base.cwd ?? workspaceFolder);
     base.cwd = expand(cwdValue, activeUri);
 
     const argsValue = Array.isArray(base.args) ? base.args : [];
     base.args = argsValue.map((s) => expand(String(s), activeUri));
+    const adapterArgsValue = Array.isArray(base.adapterArgs) ? base.adapterArgs : [];
+    base.adapterArgs = adapterArgsValue.map((s) => expand(String(s), activeUri));
+    if (typeof base.adapterCwd === 'string') base.adapterCwd = expand(base.adapterCwd, activeUri);
+    if (typeof base.host === 'string') base.host = expand(base.host, activeUri);
 
     if (base.env && typeof base.env === 'object') {
       const env: Record<string, string> = {};
@@ -219,9 +251,18 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
       base.env = env;
     }
 
-    // Sanity
-    if (!base.program || typeof base.program !== 'string') {
-      void vscode.window.showErrorMessage('Vitte: aucun binaire runtime configuré. Configurez "vitte.debug.program" ou vitte.config.json > debug.program.');
+    if (request === 'launch' && (!base.program || typeof base.program !== 'string')) {
+      void vscode.window.showErrorMessage('Vitte: indiquez le fichier ou le binaire à lancer dans "program".');
+      return undefined;
+    }
+    if (request === 'launch' && (!base.adapter || typeof base.adapter !== 'string') && !nativeBackend) {
+      void vscode.window.showErrorMessage(
+        'Vitte: aucun adaptateur DAP configuré. Définissez "vitte.debug.program", "adapter" ou activez "vitte.debug.nativeBackend".',
+      );
+      return undefined;
+    }
+    if (request === 'attach' && (!Number.isInteger(base.port) || Number(base.port) < 1 || Number(base.port) > 65535)) {
+      void vscode.window.showErrorMessage('Vitte: le port du serveur DAP doit être compris entre 1 et 65535.');
       return undefined;
     }
 

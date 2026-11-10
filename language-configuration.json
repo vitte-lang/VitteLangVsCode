@@ -12,21 +12,23 @@
     { "open": "{", "close": "}" },
     { "open": "[", "close": "]" },
     { "open": "(", "close": ")" },
-    { "open": "<<<", "close": ">>>" },
-    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+    { "open": "<<<", "close": ">>>", "notIn": ["string"] },
+    { "open": "\"\"\"", "close": "\"\"\"", "notIn": ["string", "comment"] },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] },
+    { "open": "'", "close": "'", "notIn": ["string", "comment"] }
   ],
   "surroundingPairs": [
     { "open": "{", "close": "}" },
     { "open": "[", "close": "]" },
     { "open": "(", "close": ")" },
-    { "open": "<<<", "close": ">>>" },
-    { "open": "\"", "close": "\"" }
+    { "open": "\"", "close": "\"" },
+    { "open": "'", "close": "'" }
   ],
   "indentationRules": {
-    "increaseIndentPattern": "^\\s*(?:(?:entry|proc|fn|form|trait|match|select|if|elif|else|loop|for|while)\\b.*\\{\\s*|(?:when|case|otherwise)\\b.*:\\s*|.*<<<\\s*)$",
-    "decreaseIndentPattern": "^\\s*(?:\\}|>>>|case\\b|otherwise\\b)\\b.*$"
+    "increaseIndentPattern": "^.*\\{\\s*(?://.*|#.*)?$",
+    "decreaseIndentPattern": "^\\s*\\}"
   },
-  "wordPattern": "(-?\\d*\\.?\\d+)|(\\w+)",
+  "wordPattern": "(-?\\d+(?:\\.\\d+)?)|([A-Za-z_][A-Za-z0-9_]*)",
   "onEnterRules": [
     {
       "beforeText": "^\\s*.*\\{\\s*$",
@@ -39,15 +41,7 @@
       "action": { "indentAction": "IndentOutdent" }
     },
     {
-      "beforeText": "^\\s*(when|case|otherwise)\\b.*:\\s*$",
-      "action": { "indentAction": "Indent" }
-    },
-    {
-      "beforeText": "^\\s*(proc|entry|match|select|if|else|loop|for|while|trait|form|fn)\\b.*\\{\\s*$",
-      "action": { "indentAction": "Indent" }
-    },
-    {
-      "beforeText": "^\\s*.*<<<\\s*$",
+      "beforeText": "^\\s*(?:proc|entry|form|pick|trait|impl|extern|compiler|query|pass|backend|diagnostic|macro|comptime|test|bench|match|select|if|elif|else|while|loop|for|when|with|critical|unsafe|defer)\\b.*\\{\\s*$",
       "action": { "indentAction": "Indent" }
     }
   ]

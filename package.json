@@ -1,8 +1,8 @@
 {
   "name": "vitte-studio",
   "displayName": "Vitte Language Support",
-  "description": "Full tooling for Vitte and Vit: grammar, LSP, debug, tasks, tests, explorer, bench & playground.",
-  "version": "2.1.2",
+  "description": "Vitte language support, Microsoft C/C++-style IntelliSense, native DAP process debugging, and external DAP integration.",
+  "version": "2.2.0",
   "publisher": "VitteStudio",
   "license": "MIT",
   "repository": {
@@ -17,8 +17,7 @@
     "vscode": "^1.105.0"
   },
   "categories": [
-    "Programming Languages",
-    "Debuggers"
+    "Programming Languages"
   ],
   "icon": "icons/vitte.png",
   "extensionKind": [
@@ -30,6 +29,7 @@
     "out/**",
     "server/out/**",
     "syntaxes/**",
+    "snippets/**",
     "media/**",
     "icons/**",
     "schemas/**",
@@ -41,23 +41,25 @@
   "contributes": {
     "languages": [
       {
-        "id": "vitte",
-        "aliases": [
-          "Vitte"
-        ],
-        "extensions": [
-          ".vitte"
-        ],
-        "configuration": "./language-configuration.json"
-      },
-      {
         "id": "vit",
         "aliases": [
-          "Vit"
+          "Vitte",
+          "Vit",
+          "Vitl"
         ],
         "extensions": [
           ".vit",
           ".vitl"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "vitte",
+        "aliases": [
+          "Vitte Legacy"
+        ],
+        "extensions": [
+          ".vitte"
         ],
         "configuration": "./language-configuration.json"
       }
@@ -65,12 +67,12 @@
     "grammars": [
       {
         "language": "vitte",
-        "scopeName": "source.ts.vitte",
+        "scopeName": "source.vitte",
         "path": "./syntaxes/vitte.tmLanguage.json"
       },
       {
         "language": "vit",
-        "scopeName": "source.ts.vitte",
+        "scopeName": "source.vitte",
         "path": "./syntaxes/vitte.tmLanguage.json"
       }
     ],
@@ -104,22 +106,68 @@
         ],
         "configurationAttributes": {
           "launch": {
-            "required": [],
+            "required": [
+              "program"
+            ],
             "properties": {
               "program": {
                 "type": "string",
-                "description": "Path to vitte-runtime (optional, auto-detected otherwise)",
-                "default": ""
+                "description": "Vitte source file or executable launched by the native or external DAP adapter."
+              },
+              "nativeBackend": {
+                "type": "boolean",
+                "default": true,
+                "description": "Use the bundled native Vitte DAP backend when no external adapter is configured."
+              },
+              "adapter": {
+                "type": "string",
+                "description": "Optional DAP adapter executable. Defaults to vitte.debug.program."
+              },
+              "adapterTransport": {
+                "type": "string",
+                "enum": [
+                  "stdio",
+                  "tcp"
+                ],
+                "default": "stdio",
+                "description": "Connect to the DAP adapter over stdio or to an already-running TCP server."
+              },
+              "adapterArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments passed only to the DAP adapter, never to the debuggee."
+              },
+              "adapterCwd": {
+                "type": "string",
+                "description": "Working directory used to start the DAP adapter."
+              },
+              "adapterEnv": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables used to start the DAP adapter."
               },
               "cwd": {
                 "type": "string",
-                "description": "Working directory",
+                "description": "Working directory sent to the debug adapter for the debuggee.",
                 "default": "${workspaceFolder}"
               },
               "args": {
                 "type": "array",
-                "description": "CLI arguments",
-                "default": []
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments passed to the debuggee."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables sent to the debug adapter for the debuggee."
               },
               "trace": {
                 "type": "boolean",
@@ -130,6 +178,22 @@
                 "default": false
               }
             }
+          },
+          "attach": {
+            "required": [
+              "port"
+            ],
+            "properties": {
+              "host": {
+                "type": "string",
+                "default": "127.0.0.1"
+              },
+              "port": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            }
           }
         },
         "initialConfigurations": [
@@ -137,22 +201,17 @@
             "type": "vitte",
             "request": "launch",
             "name": "Vitte: Launch current file",
-            "program": "",
+            "program": "${file}",
+            "adapterTransport": "stdio",
             "cwd": "${workspaceFolder}",
-            "args": [
-              "run",
-              "${file}"
-            ]
+            "args": []
           },
           {
             "type": "vitte",
-            "request": "launch",
-            "name": "Vitte: Launch project entry",
-            "program": "",
-            "cwd": "${workspaceFolder}",
-            "args": [
-              "run"
-            ]
+            "request": "attach",
+            "name": "Vitte: Attach to DAP server",
+            "host": "127.0.0.1",
+            "port": 9333
           }
         ]
       }
@@ -751,15 +810,15 @@
         },
         {
           "command": "vitte.suggestions.resetLearning",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.suggestions.exportDiagnostics",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.suggestions.openProfiler",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.detectToolchain",
@@ -823,63 +882,63 @@
         },
         {
           "command": "vitte.benchExtensionCi",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.exportPerfSession",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.observability.export",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.enterprise.strict.apply",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.enterprise.publishGate",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.perf.baseline.update",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.perf.baseline.check",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.exportSarif",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.exportWorkspaceState",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.doctor.plugin",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.refactor.recipe",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.teamProfile.apply",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.migration.assistant",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.canary.toggle",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.crashForensics.bundle",
-          "when": "workspaceFolderCount > 0"
+          "when": "workspaceFolderCount > 0 && config.vitte.experimental.commands"
         },
         {
           "command": "vitte.switchProfile",
@@ -1086,6 +1145,13 @@
           "minimum": 50,
           "maximum": 5000,
           "description": "Timeout (ms) for completion."
+        },
+        "vitte.requestTimeouts.signatureHelp": {
+          "type": "number",
+          "default": 400,
+          "minimum": 50,
+          "maximum": 5000,
+          "description": "Timeout (ms) for signature help."
         },
         "vitte.requestTimeouts.hover": {
           "type": "number",
@@ -1900,6 +1966,11 @@
           "default": true,
           "description": "Enable hover provider."
         },
+        "vitte.features.signatureHelp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable procedure signature help while entering arguments."
+        },
         "vitte.features.definition": {
           "type": "boolean",
           "default": true,
@@ -2090,7 +2161,29 @@
         "vitte.debug.program": {
           "type": "string",
           "default": "",
-          "description": "Path to the vitte-runtime binary (leave blank for auto-detection)."
+          "description": "Optional path to an external Vitte-compatible DAP adapter executable. Leave blank to use the native Vitte backend."
+        },
+        "vitte.debug.nativeBackend": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the bundled native Vitte DAP process backend when no external adapter is configured."
+        },
+        "vitte.debug.adapterArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Arguments passed to the configured DAP adapter executable."
+        },
+        "vitte.debug.adapterTransport": {
+          "type": "string",
+          "enum": [
+            "stdio",
+            "tcp"
+          ],
+          "default": "stdio",
+          "description": "Default launch transport for the DAP adapter. Attach configurations always use TCP."
         },
         "vitte.toolchain.root": {
           "type": "string",
@@ -2105,27 +2198,37 @@
         "vitte.runtime.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the runtime binary (alternative to debug.program)."
+          "description": "Legacy alias for the DAP adapter executable path (alternative to debug.program)."
         },
         "vitte.lsp.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the vitte-lsp binary."
+          "description": "Optional external LSP binary. Leave blank to use the bundled TypeScript language server."
+        },
+        "vitte.compiler.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the vittec compiler binary used for live diagnostics."
+        },
+        "vitte.experimental.commands": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show experimental AI, profiler, enterprise, and migration commands in the command palette."
         },
         "vitte.build.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the vitte-build binary."
+          "description": "Legacy alias for the vitte CLI binary path used with the build subcommand."
         },
         "vitte.fmt.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the vitte-fmt binary."
+          "description": "Optional external formatter binary. Leave blank to use the bundled language-server formatter."
         },
         "vitte.bench.path": {
           "type": "string",
           "default": "",
-          "description": "Path to the vitte-bench binary."
+          "description": "Optional external benchmark binary. Leave blank when the project CLI has no benchmark subcommand yet."
         },
         "vitte.build.profile": {
           "type": "string",
@@ -2349,12 +2452,14 @@
     "prepack": "npm run build",
     "vscode:prepublish": "npm run build",
     "test:perf-gate": "npm run build && node ./out/test/runTest.js --grep \"Performance Gate\"",
+    "test:node20": "npx -y -p node@20 -p npm@10 npm test",
     "ci:release-gate": "node ./scripts/release-gate.mjs",
     "clean": "rimraf node_modules package-lock.json dist && npm ci",
     "audit:fix": "npm audit fix",
-    "test": "npm run check:imports-sync && npm run build && node ./out/test/runTest.js",
+    "test": "npm run check:imports-sync && npm run check:manifest && npm run build && node ./out/test/runTest.js",
     "generate:imports": "node ./scripts/generate-vitte-imports.mjs",
-    "check:imports-sync": "node ./scripts/check-vitte-imports-sync.mjs"
+    "check:imports-sync": "node ./scripts/check-vitte-imports-sync.mjs",
+    "check:manifest": "node ./scripts/check-extension-manifest.mjs"
   },
   "dependencies": {
     "azure-devops-node-api": "^11.2.0",

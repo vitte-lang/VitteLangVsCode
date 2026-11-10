@@ -54,6 +54,8 @@ import type {
   TypeHierarchyItem,
   InlayHint,
   InlayHintParams,
+  SignatureHelp,
+  SignatureHelpParams,
   CancellationToken,
   RemoteWorkspace,
 } from "vscode-languageserver/node";
@@ -80,6 +82,8 @@ import {
 import { provideFormattingEdits, provideRangeFormattingEdits } from "./formatting.js";
 import { getSemanticTokensLegend, buildSemanticTokens, provideHover } from "./semantic.js";
 import { provideInlayHints, type InlayHintPrefs } from "./inlay.js";
+import { provideSignatureHelp } from "./signatureHelp.js";
+import { getIntelliSenseCapabilities } from "./intellisenseCapabilities.js";
 import { lintToPublishable } from "./lint.js";
 import { registerCommands } from "./commands.js";
 import { indexDocument as indexWorkspaceDocument, removeDocument as removeWorkspaceDocument, clearIndex, exportIndexSnapshot, loadIndexSnapshot, getIndex, type IndexSnapshot } from "./indexer.js";
@@ -131,6 +135,7 @@ interface ServerSettings {
     semanticTokens?: number;
     formatting?: number;
     inlayHints?: number;
+    signatureHelp?: number;
   };
   requestMaxConcurrent: number;
   indexerMaxRssMB: number;
@@ -166,6 +171,7 @@ interface ServerSettings {
     formatting: boolean;
     lint: boolean;
     inlayHints: boolean;
+    signatureHelp: boolean;
   };
 }
 
@@ -206,6 +212,7 @@ const DEFAULT_SETTINGS: ServerSettings = {
     formatting: true,
     lint: true,
     inlayHints: true,
+    signatureHelp: true,
   },
 };
 
@@ -219,6 +226,16 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
   const capabilities = params.capabilities;
   hasConfigurationCapability = !!capabilities.workspace?.configuration;
   hasWorkspaceFoldersCapability = !!capabilities.workspace?.workspaceFolders;
+  const initialRoots = (params.workspaceFolders ?? [])
+    .map((folder) => folder.uri.startsWith("file://") ? fileURLToPath(folder.uri) : "")
+    .filter((root): root is string => root.length > 0);
+  if (initialRoots.length > 0) {
+    workspaceRoots = initialRoots;
+    workspaceRoot = initialRoots[0];
+  } else if (params.rootUri?.startsWith("file://")) {
+    workspaceRoot = fileURLToPath(params.rootUri);
+    workspaceRoots = [workspaceRoot];
+  }
 
   const legend: SemanticTokensLegend = getSemanticTokensLegend();
 
@@ -228,6 +245,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
       // Enable resolve to enrich completion items lazily and use centralized trigger characters
       completionProvider: { resolveProvider: true, triggerCharacters: triggerCharacters() },
       hoverProvider: true,
+      signatureHelpProvider: { triggerCharacters: ["(", ","], retriggerCharacters: [","] },
       documentSymbolProvider: true,
       documentFormattingProvider: true,
       documentRangeFormattingProvider: true,
@@ -293,6 +311,10 @@ connection.onRequest("vitte/metrics.reset", () => {
 
 connection.onRequest("vitte/ping", () => {
   return { ok: true, ts: Date.now() };
+});
+
+connection.onRequest("vitte/intellisenseCapabilities", () => {
+  return getIntelliSenseCapabilities();
 });
 
 interface SymbolGraphNode {
@@ -721,6 +743,33 @@ connection.onHover(async (params: HoverParams, token?: CancellationToken): Promi
   });
 });
 
+connection.onSignatureHelp(async (
+  params: SignatureHelpParams,
+  token?: CancellationToken,
+): Promise<SignatureHelp | null> => {
+  if (failFast("signatureHelp")) return null;
+  if (isBreakerActive()) return null;
+  return withBackpressure(async () => {
+    const start = now();
+    const doc = documents.get(params.textDocument.uri);
+    if (!doc || cancelled(token) || tooLarge(doc)) return null;
+    try {
+      const help = await withTimeout(
+        Promise.resolve(provideSignatureHelp(doc, params.position)),
+        timeoutFor("signatureHelp"),
+      );
+      metric("signatureHelp", start, doc.uri, help?.signatures.length ?? 0);
+      recordSuccess();
+      return help ?? null;
+    } catch (e) {
+      metric("signatureHelp", start, doc.uri, undefined, e);
+      recordFailure();
+      logErr("signatureHelp", e);
+      return null;
+    }
+  });
+});
+
 connection.onDocumentSymbol(async (params: DocumentSymbolParams, token?: CancellationToken): Promise<DocumentSymbol[]> => {
   if (failFast("documentSymbols")) return [];
   if (isBreakerActive()) return [];
@@ -811,10 +860,7 @@ connection.onCodeAction((params: CodeActionParams): CodeAction[] => {
   }
 
   const lineNo = params.range.start.line;
-  const lineRange = Range.create(
-    Position.create(lineNo, 0),
-    Position.create(lineNo, Number.MAX_SAFE_INTEGER)
-  );
+  const lineRange = lineRangeAt(doc, lineNo);
   const lineText = doc.getText(lineRange);
 
   const convertedLine = convertUsePullLine(lineText);
@@ -959,7 +1005,9 @@ connection.languages.typeHierarchy.onSubtypes((params: TypeHierarchySubtypesPara
 connection.onPrepareRename(async (params: PrepareRenameParams, token?: CancellationToken): Promise<{ range: Range; placeholder: string } | null> => {
   if (failFast("rename")) return null;
   if (isBreakerActive()) return null;
-  return withBackpressure(async () => {
+  // Rename is an interactive request and must not wait behind background
+  // semantic work. Its own computation is bounded below.
+  return (async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
     if (!doc || cancelled(token)) return null;
@@ -974,14 +1022,16 @@ connection.onPrepareRename(async (params: PrepareRenameParams, token?: Cancellat
       logErr("prepareRename", e);
       return null;
     }
-  });
+  })();
 });
 
 // Correction de type: renvoie WorkspaceEdit
 connection.onRenameRequest(async (params: RenameParams, token?: CancellationToken): Promise<WorkspaceEdit | null> => {
   if (failFast("rename")) return null;
   if (isBreakerActive()) return null;
-  return withBackpressure(async () => {
+  // Rename is an interactive request and must not wait behind background
+  // semantic work. Its own computation is bounded below.
+  return (async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
     if (!doc || cancelled(token)) return null;
@@ -991,7 +1041,7 @@ connection.onRenameRequest(async (params: RenameParams, token?: CancellationToke
       const oldName = prepared?.placeholder;
       const changes: Record<string, TextEdit[]> = { [doc.uri]: edits.map(e => TextEdit.replace(e.range, e.newText)) };
       if (oldName) {
-        const workspaceDocs = await collectWorkspaceRenameCandidates(doc.uri);
+        const workspaceDocs = await collectWorkspaceRenameCandidates(doc.uri, oldName);
         for (const d of workspaceDocs) {
           if (d.uri === doc.uri) continue;
           const otherEdits = renameIdentifierByName(d, oldName, params.newName)
@@ -1010,7 +1060,7 @@ connection.onRenameRequest(async (params: RenameParams, token?: CancellationToke
       logErr("rename", e);
       return null;
     }
-  });
+  })();
 });
 
 connection.languages.inlayHint.on(async (params: InlayHintParams, token?: CancellationToken): Promise<InlayHint[]> => {
@@ -1116,7 +1166,7 @@ function scheduleLint(doc: TextDocument): void {
   const key = doc.uri;
   const base = Math.max(0, globalSettings.lintDebounceMs | 0);
   const sizeKB = Buffer.byteLength(doc.getText(), "utf8") / 1024;
-  const isVit = doc.uri.endsWith(".vit");
+  const isVit = doc.uri.endsWith(".vit") || doc.uri.endsWith(".vitl");
   const sizePenalty = sizeKB > 1024 ? 900 : sizeKB > 512 ? 550 : sizeKB > 256 ? 280 : sizeKB > 128 ? 120 : 0;
   const extPenalty = isVit && sizeKB > 128 ? 120 : 0;
   const delay = Math.min(2500, base + sizePenalty + extPenalty);
@@ -1332,10 +1382,7 @@ function buildRoleContractTemplate(text: string): string {
 function quickFixForDiagnostic(doc: TextDocument, d: Diagnostic): CodeAction | null {
   const code = String(d.code ?? "");
   const lineNo = d.range.start.line;
-  const lineRange = Range.create(
-    Position.create(lineNo, 0),
-    Position.create(lineNo, Number.MAX_SAFE_INTEGER)
-  );
+  const lineRange = lineRangeAt(doc, lineNo);
   const lineText = doc.getText(lineRange);
 
   if (code === "format.trailingWhitespace") {
@@ -1374,6 +1421,13 @@ function quickFixForDiagnostic(doc: TextDocument, d: Diagnostic): CodeAction | n
   return null;
 }
 
+function lineRangeAt(doc: TextDocument, lineNo: number): Range {
+  const line = Math.max(0, Math.min(lineNo, doc.lineCount - 1));
+  const text = doc.getText(Range.create(Position.create(line, 0), Position.create(line + 1, 0)));
+  const lineText = text.replace(/\r?\n$/, "");
+  return Range.create(Position.create(line, 0), Position.create(line, lineText.length));
+}
+
 function dedupeLocations(locations: Location[]): Location[] {
   const seen = new Set<string>();
   const out: Location[] = [];
@@ -1397,8 +1451,8 @@ function collectOpenDocumentDefinitions(token: string, currentUri: string): Loca
     if (d.uri === currentUri) continue;
     const text = d.getText();
     const rx = pathLike
-      ? new RegExp(`\\b(?:module|space|import|use|pull|entry\\s+[A-Za-z_][A-Za-z0-9_]*\\s+at)\\s+${escapeForRegex(token)}\\b`, "g")
-      : new RegExp(`\\b(?:fn|proc|form|trait|type|struct|enum|union|const|let|static|share)\\s+${escapeForRegex(token)}\\b`, "g");
+      ? new RegExp(`\\b(?:space|use|pull|entry\\s+[A-Za-z_][A-Za-z0-9_]*\\s+at)\\s+${escapeForRegex(token)}\\b`, "g")
+      : new RegExp(`\\b(?:proc|form|pick|trait|type|const|let|make|field|case|share)\\s+${escapeForRegex(token)}\\b`, "g");
     let m: RegExpExecArray | null;
     while ((m = rx.exec(text))) {
       const idx = (m.index ?? 0) + m[0].lastIndexOf(token);
@@ -1437,21 +1491,32 @@ function escapeForRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-async function collectWorkspaceRenameCandidates(primaryUri: string): Promise<TextDocument[]> {
+async function collectWorkspaceRenameCandidates(primaryUri: string, symbolName: string): Promise<TextDocument[]> {
   const out = new Map<string, TextDocument>();
   for (const d of documents.all()) out.set(d.uri, d);
 
-  const roots = await resolveWorkspaceRoots();
+  // Initialization normally populates this cache. If the client did not send
+  // workspace roots, keep rename responsive instead of issuing a workspace
+  // request from inside the rename handler.
+  const roots = workspaceRoots ?? [];
   if (roots.length === 0) return Array.from(out.values());
 
+  // Workspace rename is a best-effort extension of the open-document result.
+  // Never let a large repository hold the LSP request queue hostage.
+  const deadline = Date.now() + 350;
+  const fileLimit = 256;
+
   for (const root of roots) {
-    const files = await walkVitteFiles(root, 1200);
+    if (Date.now() >= deadline || out.size >= fileLimit) break;
+    const files = await walkVitteFiles(root, fileLimit - out.size, deadline);
     for (const file of files) {
+      if (Date.now() >= deadline || out.size >= fileLimit) break;
       const uri = pathToFileURL(file).toString();
       if (uri === primaryUri || out.has(uri)) continue;
       try {
         const raw = await fs.readFile(file, "utf8");
-        out.set(uri, TextDocument.create(uri, file.endsWith(".vit") ? "vit" : "vitte", 0, raw));
+        if (!raw.includes(symbolName)) continue;
+        out.set(uri, TextDocument.create(uri, file.endsWith(".vitte") ? "vitte" : "vit", 0, raw));
       } catch {
         // ignore unreadable files
       }
@@ -1460,12 +1525,12 @@ async function collectWorkspaceRenameCandidates(primaryUri: string): Promise<Tex
   return Array.from(out.values());
 }
 
-async function walkVitteFiles(root: string, limit: number): Promise<string[]> {
+async function walkVitteFiles(root: string, limit: number, deadline: number): Promise<string[]> {
   const out: string[] = [];
   const queue: string[] = [root];
   const skip = new Set([".git", "node_modules", ".vscode", "out", "dist", "build", "target", ".next"]);
 
-  while (queue.length > 0 && out.length < limit) {
+  while (queue.length > 0 && out.length < limit && Date.now() < deadline) {
     const dir = queue.shift()!;
     let entries: Dirent[];
     try {
@@ -1474,14 +1539,14 @@ async function walkVitteFiles(root: string, limit: number): Promise<string[]> {
       continue;
     }
     for (const e of entries) {
-      if (out.length >= limit) break;
+      if (out.length >= limit || Date.now() >= deadline) break;
       if (e.isDirectory()) {
         if (skip.has(e.name)) continue;
         queue.push(path.join(dir, e.name));
         continue;
       }
       if (!e.isFile()) continue;
-      if (!e.name.endsWith(".vit") && !e.name.endsWith(".vitte")) continue;
+      if (!e.name.endsWith(".vit") && !e.name.endsWith(".vitl") && !e.name.endsWith(".vitte")) continue;
       out.push(path.join(dir, e.name));
     }
   }

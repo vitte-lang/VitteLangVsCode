@@ -71,9 +71,9 @@ suite("Suggestions ranking snapshots", () => {
       "gret_user",
       "greatTool",
       "helperScope",
-      "moduleIndex",
       "vectorLength",
       "assertEqual",
+      "moduleIndex",
       "readmeGuide",
     ]);
   });

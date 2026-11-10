@@ -1,62 +1,110 @@
 {
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "Vitte",
-  "scopeName": "source.ts.vitte",
-  "fileTypes": [
-    "vit",
-    "vitte"
-  ],
+  "scopeName": "source.vitte",
+  "fileTypes": ["vit", "vitl", "vitte"],
   "patterns": [
     { "include": "#shebang" },
+    { "include": "#doc-comments" },
+    { "include": "#attributes" },
     { "include": "#comments" },
-    { "include": "#block_comments" },
     { "include": "#strings" },
     { "include": "#numbers" },
-    { "include": "#bool" },
-    { "include": "#attributes" },
     { "include": "#declarations" },
-    { "include": "#ts_like_symbols" },
-    { "include": "#dense_identifiers" },
-    { "include": "#keywords" },
+    { "include": "#deprecated" },
+    { "include": "#literals" },
     { "include": "#types" },
+    { "include": "#keywords" },
     { "include": "#builtins" },
     { "include": "#operators" },
-    { "include": "#punctuation" },
-    { "include": "#fallback_everything" }
+    { "include": "#identifiers" },
+    { "include": "#punctuation" }
   ],
   "repository": {
     "shebang": {
       "name": "comment.line.shebang.vitte",
-      "match": "^(#!).*$"
+      "match": "^(#!)(?!\\[).*$",
+      "captures": {
+        "1": { "name": "punctuation.definition.comment.vitte" }
+      }
+    },
+    "todo": {
+      "name": "keyword.other.todo.vitte",
+      "match": "\\b(?:TODO|FIXME|NOTE|XXX|BUG|HACK)\\b"
+    },
+    "doc-comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.vitte",
+          "begin": "///",
+          "end": "$",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.comment.documentation.vitte" }
+          },
+          "patterns": [{ "include": "#todo" }]
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "name": "meta.attribute.inner.vitte",
+          "begin": "#!\\[",
+          "end": "\\]",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.annotation.begin.vitte" }
+          },
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.annotation.end.vitte" }
+          },
+          "patterns": [
+            { "include": "#strings" },
+            { "include": "#numbers" },
+            { "include": "#literals" },
+            { "include": "#types" },
+            { "include": "#keywords" }
+          ]
+        },
+        {
+          "name": "meta.attribute.outer.vitte",
+          "begin": "#\\[",
+          "end": "\\]",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.annotation.begin.vitte" }
+          },
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.annotation.end.vitte" }
+          },
+          "patterns": [
+            { "include": "#strings" },
+            { "include": "#numbers" },
+            { "include": "#literals" },
+            { "include": "#types" },
+            { "include": "#keywords" }
+          ]
+        }
+      ]
     },
     "comments": {
       "patterns": [
         {
           "name": "comment.line.number-sign.vitte",
-          "begin": "#",
+          "begin": "#(?!\\[|!\\[)",
           "end": "$",
           "beginCaptures": {
             "0": { "name": "punctuation.definition.comment.vitte" }
           },
-          "patterns": [
-            { "include": "#todo" }
-          ]
+          "patterns": [{ "include": "#todo" }]
         },
         {
           "name": "comment.line.double-slash.vitte",
-          "begin": "//",
+          "begin": "//(?!/)",
           "end": "$",
           "beginCaptures": {
             "0": { "name": "punctuation.definition.comment.vitte" }
           },
-          "patterns": [
-            { "include": "#todo" }
-          ]
-        }
-      ]
-    },
-    "block_comments": {
-      "patterns": [
+          "patterns": [{ "include": "#todo" }]
+        },
         {
           "name": "comment.block.zone.vitte",
           "begin": "<<<",
@@ -67,9 +115,7 @@
           "endCaptures": {
             "0": { "name": "punctuation.definition.comment.end.vitte" }
           },
-          "patterns": [
-            { "include": "#todo" }
-          ]
+          "patterns": [{ "include": "#todo" }]
         },
         {
           "name": "comment.block.vitte",
@@ -81,15 +127,9 @@
           "endCaptures": {
             "0": { "name": "punctuation.definition.comment.end.vitte" }
           },
-          "patterns": [
-            { "include": "#todo" }
-          ]
+          "patterns": [{ "include": "#todo" }]
         }
       ]
-    },
-    "todo": {
-      "name": "keyword.other.todo.vitte",
-      "match": "\\b(TODO|FIXME|NOTE|XXX|BUG|HACK)\\b"
     },
     "strings": {
       "patterns": [
@@ -105,8 +145,19 @@
           }
         },
         {
+          "name": "string.quoted.raw.vitte",
+          "begin": "\\br\"",
+          "end": "\"",
+          "beginCaptures": {
+            "0": { "name": "punctuation.definition.string.begin.vitte" }
+          },
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.string.end.vitte" }
+          }
+        },
+        {
           "name": "string.quoted.double.vitte",
-          "begin": "\"",
+          "begin": "(?:\\bb)?\"",
           "end": "\"",
           "beginCaptures": {
             "0": { "name": "punctuation.definition.string.begin.vitte" }
@@ -117,7 +168,7 @@
           "patterns": [
             {
               "name": "constant.character.escape.vitte",
-              "match": "\\\\(?:[\"\\\\]|n|r|t|0)"
+              "match": "\\\\(?:[\"'\\\\nrt0]|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\})"
             }
           ]
         },
@@ -134,7 +185,7 @@
           "patterns": [
             {
               "name": "constant.character.escape.vitte",
-              "match": "\\\\(?:['\\\\]|n|r|t|0)"
+              "match": "\\\\(?:[\"'\\\\nrt0]|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\})"
             }
           ]
         }
@@ -143,169 +194,90 @@
     "numbers": {
       "patterns": [
         {
+          "name": "constant.numeric.float.vitte",
+          "match": "(?<![A-Za-z0-9_])-?\\b[0-9](?:[0-9_]*[0-9])?\\.[0-9](?:[0-9_]*[0-9])?(?:[eE][+-]?[0-9](?:[0-9_]*[0-9])?)?(?:[A-Za-z][A-Za-z0-9]*)?\\b"
+        },
+        {
           "name": "constant.numeric.hex.vitte",
-          "match": "\\b-?0x[0-9A-Fa-f_]+\\b"
+          "match": "(?<![A-Za-z0-9_])-?\\b0x[0-9A-Fa-f](?:[0-9A-Fa-f_]*[0-9A-Fa-f])?(?:[A-Za-z][A-Za-z0-9]*)?\\b"
         },
         {
           "name": "constant.numeric.binary.vitte",
-          "match": "\\b-?0b[01_]+\\b"
+          "match": "(?<![A-Za-z0-9_])-?\\b0b[01](?:[01_]*[01])?(?:[A-Za-z][A-Za-z0-9]*)?\\b"
         },
         {
-          "name": "constant.numeric.float.vitte",
-          "match": "\\b-?\\d[\\d_]*\\.\\d[\\d_]*\\b"
+          "name": "constant.numeric.octal.vitte",
+          "match": "(?<![A-Za-z0-9_])-?\\b0o[0-7](?:[0-7_]*[0-7])?(?:[A-Za-z][A-Za-z0-9]*)?\\b"
         },
         {
           "name": "constant.numeric.integer.vitte",
-          "match": "\\b-?\\d[\\d_]*(?:[A-Za-z]+)?\\b"
-        }
-      ]
-    },
-    "bool": {
-      "patterns": [
-        {
-          "name": "constant.language.boolean.vitte",
-          "match": "\\b(true|false)\\b"
-        },
-        {
-          "name": "constant.language.null.vitte",
-          "match": "\\bnull\\b"
-        }
-      ]
-    },
-    "attributes": {
-      "patterns": [
-        {
-          "name": "meta.attribute.vitte",
-          "begin": "#\\[",
-          "end": "\\]",
-          "beginCaptures": {
-            "0": { "name": "punctuation.definition.annotation.begin.vitte" }
-          },
-          "endCaptures": {
-            "0": { "name": "punctuation.definition.annotation.end.vitte" }
-          },
-          "patterns": [
-            { "include": "#keywords" },
-            { "include": "#types" },
-            { "include": "#builtins" }
-          ]
+          "match": "(?<![A-Za-z0-9_])-?\\b[0-9](?:[0-9_]*[0-9])?(?:[A-Za-z][A-Za-z0-9]*)?\\b"
         }
       ]
     },
     "declarations": {
       "patterns": [
         {
-          "name": "meta.space.declaration.vitte",
-          "match": "\\b(space)\\s+([.]*[A-Za-z_][\\w]*(?:\\s*(?:/|\\.)\\s*[A-Za-z_][\\w]*)*)",
+          "name": "meta.namespace.declaration.vitte",
+          "match": "\\b(space)\\s+([.]*[A-Za-z_][A-Za-z0-9_]*(?:(?:/|\\.|::)[A-Za-z_][A-Za-z0-9_]*)*)",
           "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
+            "1": { "name": "keyword.declaration.namespace.vitte" },
             "2": { "name": "entity.name.namespace.vitte" }
           }
         },
         {
-          "name": "meta.pull.declaration.vitte",
-          "match": "\\b(pull)\\s+([.]*[A-Za-z_][\\w]*(?:\\s*(?:/|\\.)\\s*[A-Za-z_][\\w]*)*)(?:\\s+(as)\\s+([A-Za-z_][\\w]*))?",
+          "name": "meta.import.declaration.vitte",
+          "match": "\\b(use)\\s+([.]*[A-Za-z_][A-Za-z0-9_]*(?:(?:/|\\.|::)[A-Za-z_][A-Za-z0-9_]*)*)(?:\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*))?",
           "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
+            "1": { "name": "keyword.control.import.vitte" },
             "2": { "name": "entity.name.namespace.vitte" },
             "3": { "name": "keyword.operator.word.vitte" },
             "4": { "name": "entity.name.namespace.vitte" }
           }
         },
         {
-          "name": "meta.use.declaration.vitte",
-          "match": "\\b(use)\\s+([.]*[A-Za-z_][\\w]*(?:\\s*(?:/|\\.)\\s*[A-Za-z_][\\w]*)*)",
+          "name": "meta.function.declaration.vitte",
+          "match": "\\b(proc|intrinsic|query)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
-            "2": { "name": "entity.name.namespace.vitte" }
+            "1": { "name": "keyword.declaration.function.vitte" },
+            "2": { "name": "entity.name.function.vitte" }
           }
         },
         {
-          "name": "meta.module.declaration.vitte",
-          "match": "\\b(module)\\s+([A-Za-z_][\\w]*(?:::[A-Za-z_][\\w]*)*)",
+          "name": "meta.type.declaration.vitte",
+          "match": "\\b(form|pick|trait|type|opaque)\\s+(?:type\\s+)?([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
-            "2": { "name": "entity.name.namespace.vitte" }
-          }
-        },
-        {
-          "name": "meta.import.declaration.vitte",
-          "match": "\\b(import)\\s+([A-Za-z_][\\w]*(?:::[A-Za-z_][\\w]*)*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
-            "2": { "name": "entity.name.namespace.vitte" }
-          }
-        },
-        {
-          "name": "meta.share.declaration.vitte",
-          "match": "\\b(share)\\s+([A-Za-z_][\\w]*)(?:\\s*,\\s*([A-Za-z_][\\w]*))*",
-          "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
-            "2": { "name": "variable.other.readwrite.vitte" },
-            "3": { "name": "variable.other.readwrite.vitte" }
-          }
-        },
-        {
-          "name": "meta.type.alias.vitte",
-          "match": "\\b(type)\\s+([A-Za-z_][\\w]*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
+            "1": { "name": "keyword.declaration.type.vitte" },
             "2": { "name": "entity.name.type.vitte" }
           }
         },
         {
-          "name": "meta.form.declaration.vitte",
-          "match": "\\b(form|trait)\\s+([A-Za-z_][\\w]*)",
+          "name": "meta.impl.declaration.vitte",
+          "match": "\\b(impl)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
+            "1": { "name": "keyword.declaration.type.vitte" },
             "2": { "name": "entity.name.type.vitte" }
           }
         },
         {
-          "name": "meta.pick.declaration.vitte",
-          "match": "\\b(pick)\\s+([A-Za-z_][\\w]*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
-            "2": { "name": "entity.name.type.vitte" }
-          }
-        },
-        {
-          "name": "meta.proc.declaration.vitte",
-          "match": "\\b(proc|fn)\\s+([A-Za-z_][\\w]*)",
+          "name": "meta.meta.declaration.vitte",
+          "match": "\\b(compiler|pass|backend|diagnostic|macro|entry|region)\\s+(?:\"[^\"]*\"|([A-Za-z_][A-Za-z0-9_]*))",
           "captures": {
             "1": { "name": "keyword.declaration.vitte" },
             "2": { "name": "entity.name.function.vitte" }
           }
         },
         {
-          "name": "meta.macro.declaration.vitte",
-          "match": "\\b(macro)\\s+([A-Za-z_][\\w]*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
-            "2": { "name": "entity.name.function.vitte" }
-          }
-        },
-        {
-          "name": "meta.entry.declaration.vitte",
-          "match": "\\b(entry)\\s+([A-Za-z_][\\w]*)\\s+(at)\\s+([.]*[A-Za-z_][\\w]*(?:\\s*(?:/|\\.)\\s*[A-Za-z_][\\w]*)*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
-            "2": { "name": "entity.name.function.vitte" },
-            "3": { "name": "keyword.operator.word.vitte" },
-            "4": { "name": "entity.name.namespace.vitte" }
-          }
-        },
-        {
-          "name": "meta.declaration.const.vitte",
-          "match": "\\b(const)\\s+([A-Za-z_][\\w]*)",
+          "name": "meta.constant.declaration.vitte",
+          "match": "\\b(const|static|global)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "keyword.declaration.vitte" },
             "2": { "name": "variable.other.constant.vitte" }
           }
         },
         {
-          "name": "meta.declaration.let.vitte",
-          "match": "\\b(let|make)\\s+([A-Za-z_][\\w]*)",
+          "name": "meta.variable.declaration.vitte",
+          "match": "\\b(let)\\s+(?:mut\\s+)?([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "keyword.declaration.vitte" },
             "2": { "name": "variable.other.readwrite.vitte" }
@@ -313,68 +285,49 @@
         },
         {
           "name": "meta.field.declaration.vitte",
-          "match": "\\b(field|case)\\s+([A-Za-z_][\\w]*)",
+          "match": "^\\s*(?:pub(?:\\s*\\([^)]*\\))?\\s+|priv\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\s*(?=:)",
           "captures": {
-            "1": { "name": "keyword.declaration.vitte" },
-            "2": { "name": "variable.other.readwrite.vitte" }
+            "1": { "name": "variable.other.member.vitte" }
+          }
+        },
+        {
+          "name": "meta.variant.declaration.vitte",
+          "match": "^\\s*(?:case\\s+)?([A-Z][A-Za-z0-9_]*)\\s*(?=(?:\\(|=|,|$))",
+          "captures": {
+            "1": { "name": "constant.other.variant.vitte" }
           }
         }
       ]
     },
-    "ts_like_symbols": {
+    "deprecated": {
       "patterns": [
         {
-          "name": "meta.function-call.vitte",
-          "match": "\\b([A-Za-z_][\\w]*)\\s*(?=\\()",
-          "captures": {
-            "1": { "name": "entity.name.function.vitte" }
-          }
-        },
-        {
-          "name": "meta.type.identifier.vitte",
-          "match": "\\b([A-Z][A-Za-z0-9_]*)\\b",
-          "captures": {
-            "1": { "name": "entity.name.type.vitte" }
-          }
+          "name": "invalid.deprecated.keyword.vitte",
+          "match": "\\b(?:class|union|bits|flags)\\b"
         }
       ]
     },
-    "dense_identifiers": {
+    "literals": {
       "patterns": [
         {
-          "name": "meta.namespace.path.vitte",
-          "match": "\\b([A-Za-z_][\\w]*)(?=::)",
-          "captures": {
-            "1": { "name": "entity.name.namespace.vitte" }
-          }
+          "name": "constant.language.boolean.vitte",
+          "match": "\\b(?:true|false)\\b"
         },
         {
-          "name": "meta.constant.identifier.vitte",
-          "match": "\\b([A-Z][A-Z0-9_]{2,})\\b",
-          "captures": {
-            "1": { "name": "constant.other.vitte" }
-          }
+          "name": "constant.language.null.vitte",
+          "match": "\\bnull\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.vitte",
+          "match": "\\b(?:void|never|unit|bool|char|rune|str|string|bytes|cstr|int|i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|usize|isize|intptr|uintptr|f16|f32|f64|f128|c_char|c_int|c_uint|c_long|c_ulong|c_void|TokenId|NodeId|DefId|HirId|MirId|TypeId|SymbolId|ScopeId|BlockId|ValueId|InstrId|Self)\\b"
         },
         {
-          "name": "meta.parameter.identifier.vitte",
-          "match": "(\\(|,)\\s*([A-Za-z_][\\w]*)(?=\\s*[:,)])",
-          "captures": {
-            "2": { "name": "variable.parameter.vitte" }
-          }
-        },
-        {
-          "name": "meta.property.access.vitte",
-          "match": "\\.\\s*([A-Za-z_][\\w]*)",
-          "captures": {
-            "1": { "name": "variable.other.property.vitte" }
-          }
-        },
-        {
-          "name": "meta.identifier.vitte",
-          "match": "\\b(?!space\\b|pull\\b|use\\b|module\\b|import\\b|share\\b|pub\\b|const\\b|static\\b|let\\b|mut\\b|make\\b|type\\b|struct\\b|form\\b|trait\\b|enum\\b|union\\b|pick\\b|case\\b|proc\\b|fn\\b|entry\\b|macro\\b|field\\b|if\\b|elif\\b|else\\b|otherwise\\b|loop\\b|for\\b|while\\b|in\\b|where\\b|break\\b|continue\\b|select\\b|when\\b|match\\b|return\\b|unsafe\\b|give\\b|emit\\b|asm\\b|set\\b|not\\b|and\\b|or\\b|is\\b|as\\b|all\\b|true\\b|false\\b|bool\\b|boolean\\b|string\\b|str\\b|int\\b|i32\\b|i64\\b|u8\\b|u32\\b|u64\\b|f32\\b|f64\\b|number\\b|void\\b|any\\b|print\\b|println\\b|len\\b|size\\b|assert\\b|panic\\b|range\\b|map\\b|filter\\b|reduce\\b|open\\b|read\\b|write\\b|close\\b|slice\\b|as_bytes\\b|push\\b|pop\\b|clear\\b|iter\\b)([a-z_][\\w]*)\\b",
-          "captures": {
-            "1": { "name": "variable.other.readwrite.vitte" }
-          }
+          "name": "entity.name.type.vitte",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
         }
       ]
     },
@@ -382,27 +335,27 @@
       "patterns": [
         {
           "name": "keyword.declaration.vitte",
-          "match": "\\b(?:space|pull|use|module|import|share|pub|const|static|let|mut|make|type|struct|form|trait|enum|union|pick|case|proc|fn|entry|macro|field)\\b"
+          "match": "\\b(?:space|use|export|share|const|static|global|region|type|opaque|extern|form|pick|trait|impl|proc|intrinsic|compiler|query|pass|backend|diagnostic|macro|comptime|static_assert|test|bench|entry|pub|priv)\\b"
+        },
+        {
+          "name": "storage.modifier.vitte",
+          "match": "\\b(?:unsafe|async|inline|noinline|naked|interrupt|mut|owned|borrow|move|volatile|atomic|user|kernel|phys|mmio|dma)\\b"
         },
         {
           "name": "keyword.control.vitte",
-          "match": "\\b(?:if|elif|else|otherwise|loop|for|while|in|where|break|continue|select|when|match|return|unsafe)\\b"
+          "match": "\\b(?:let|set|give|try|defer|asm|emit|assert|panic|unreachable|if|elif|else|while|loop|for|in|break|continue|select|when|match|case|with|critical|await)\\b"
         },
         {
           "name": "keyword.operator.word.vitte",
-          "match": "\\b(?:not|and|or|is|as|all)\\b"
+          "match": "\\b(?:as|not|and|or|is|ref|dyn|where|effects|requires|operator|noexcept|self|at)\\b"
         },
         {
-          "name": "keyword.control.vitte",
-          "match": "\\b(?:give|emit|asm|set)\\b"
-        }
-      ]
-    },
-    "types": {
-      "patterns": [
+          "name": "support.function.language.vitte",
+          "match": "\\b(?:sizeof|alignof|offsetof|typeof|nameof)\\b"
+        },
         {
-          "name": "storage.type.builtin.vitte",
-          "match": "\\b(?:bool|boolean|string|str|int|char|i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|f32|f64|number|void|any)\\b"
+          "name": "storage.modifier.contextual.vitte",
+          "match": "\\b(?:C|sysv64|win64|package|module|super|stack|heap|arena)\\b"
         }
       ]
     },
@@ -410,7 +363,11 @@
       "patterns": [
         {
           "name": "support.function.builtin.vitte",
-          "match": "\\b(?:print|println|len|size|assert|panic|range|map|filter|reduce|open|read|write|close|slice|as_bytes|push|pop|clear|iter)\\b"
+          "match": "\\b(?:print|println|len|size|range|slice|as_bytes|push|pop|clear|iter|filter|reduce|open|read|write|close)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "support.type.collection.vitte",
+          "match": "\\b(?:map|resource)\\b"
         }
       ]
     },
@@ -418,31 +375,40 @@
       "patterns": [
         {
           "name": "keyword.operator.symbol.vitte",
-          "match": "\\|\\||&&|==|!=|<=|>=|<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|<<|>>|->|=|\\+|-|\\*|/|%|<|>|!|\\.|&|\\||\\^|~"
+          "match": "<<=|>>=|\\.\\.=|\\.\\.|\\?\\?|&&|\\|\\||==|!=|<=|>=|<<|>>|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|->|=>|::|=|\\+|-|\\*|/|%|<|>|&|\\||\\^|~|\\?|\\."
+        }
+      ]
+    },
+    "identifiers": {
+      "patterns": [
+        {
+          "name": "entity.name.function.call.vitte",
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.vitte" }
+          }
+        },
+        {
+          "name": "variable.other.property.vitte",
+          "match": "(?<=\\.)[A-Za-z_][A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "constant.other.vitte",
+          "match": "\\b[A-Z][A-Z0-9_]{2,}\\b"
         }
       ]
     },
     "punctuation": {
       "patterns": [
-        { "name": "keyword.other.end.vitte", "match": "\\b\\.end\\b" },
         { "name": "punctuation.terminator.statement.vitte", "match": ";" },
         { "name": "punctuation.separator.comma.vitte", "match": "," },
-        { "name": "punctuation.separator.colon.vitte", "match": ":" },
+        { "name": "punctuation.separator.colon.vitte", "match": ":(?!:)" },
         { "name": "punctuation.section.group.begin.vitte", "match": "\\(" },
         { "name": "punctuation.section.group.end.vitte", "match": "\\)" },
         { "name": "punctuation.section.brackets.begin.vitte", "match": "\\[" },
         { "name": "punctuation.section.brackets.end.vitte", "match": "\\]" },
         { "name": "punctuation.section.block.begin.vitte", "match": "\\{" },
-        { "name": "punctuation.section.block.end.vitte", "match": "\\}" },
-        { "name": "punctuation.accessor.dot.vitte", "match": "\\." }
-      ]
-    },
-    "fallback_everything": {
-      "patterns": [
-        {
-          "name": "variable.other.readwrite.vitte",
-          "match": "\\S"
-        }
+        { "name": "punctuation.section.block.end.vitte", "match": "\\}" }
       ]
     }
   }

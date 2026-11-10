@@ -5,6 +5,16 @@ and adheres to [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [2.2.0] — 2026-09-20
+### Changed
+- Aligned TextMate highlighting, language facts, completions, snippets, comments, operators, literals, and primitive types with the canonical EBNF and Pest grammars.
+- Changed the grammar scope from the TypeScript-derived `source.ts.vitte` to the native `source.vitte` scope.
+- Removed legacy aliases such as `pull`, `fn`, `struct`, `enum`, `make`, and `otherwise` from canonical suggestions.
+- Marks parser compatibility keywords (`class`, `union`, `bits`, `flags`) as deprecated syntax.
+
+### Added
+- Complete highlighting for attributes, raw/triple strings, octal numbers, compiler declarations, ownership qualifiers, address spaces, and Vitte ID types.
+
 ## [2.1.2] — 2026-05-24
 ### Added
 - 🧠 **Local inline engine v2** (repo-local) with:

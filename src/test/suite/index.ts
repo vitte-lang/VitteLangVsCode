@@ -27,6 +27,7 @@ export async function run(): Promise<void> {
     color: true,
     timeout: 60_000,
   });
+  if (process.env.VITTE_TEST_GREP) mocha.grep(new RegExp(process.env.VITTE_TEST_GREP));
 
   const testsRoot = path.resolve(__dirname);
   const files = await collectTestFiles(testsRoot);

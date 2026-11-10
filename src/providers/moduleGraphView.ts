@@ -24,12 +24,12 @@ function rxEscape(s: string): string {
 function activeModule(): string | undefined {
   const editor = vscode.window.activeTextEditor;
   if (!editor) return undefined;
-  const m = /^\s*(?:space|module)\s+([A-Za-z_][\w./:]*)/m.exec(editor.document.getText());
+  const m = /^\s*space\s+([A-Za-z_][\w./:]*)/m.exec(editor.document.getText());
   return m?.[1];
 }
 
 async function buildGraph(): Promise<GraphData> {
-  const files = await vscode.workspace.findFiles("**/*.{vit,vitte}", "**/{node_modules,.git,out,dist,build}/**", 4000);
+  const files = await vscode.workspace.findFiles("**/*.{vit,vitl,vitte}", "**/{node_modules,.git,out,dist,build}/**", 4000);
   const nodeMap = new Map<string, NodeInfo>();
   const edges: EdgeInfo[] = [];
   const diagMap = new Map<string, number>();
@@ -44,7 +44,7 @@ async function buildGraph(): Promise<GraphData> {
     } catch {
       continue;
     }
-    const from = /^\s*(?:space|module)\s+([A-Za-z_][\w./:]*)/m.exec(text)?.[1]
+    const from = /^\s*space\s+([A-Za-z_][\w./:]*)/m.exec(text)?.[1]
       ?? vscode.workspace.asRelativePath(uri, false).replace(/\\/g, "/");
     if (!nodeMap.has(from)) {
       nodeMap.set(from, {
@@ -53,7 +53,7 @@ async function buildGraph(): Promise<GraphData> {
         errors: diagMap.get(uri.toString()) ?? 0,
       });
     }
-    const depRx = /^\s*(?:import|use|pull)\s+([A-Za-z_][\w./:]*)/gm;
+    const depRx = /^\s*(?:use|pull)\s+([A-Za-z_][\w./:]*)/gm;
     let m: RegExpExecArray | null;
     while ((m = depRx.exec(text))) {
       const target = m[1] ?? "";
@@ -242,7 +242,7 @@ export function registerModuleGraphView(context: vscode.ExtensionContext): void 
     vscode.commands.registerCommand("vitte.moduleGraph.refresh", async () => provider.refresh()),
     vscode.commands.registerCommand("vitte.moduleGraph.openModule", async (moduleName: string) => {
       if (!moduleName) return;
-      const files = await vscode.workspace.findFiles("**/*.{vit,vitte}", "**/{node_modules,.git,out,dist,build}/**", 4000);
+      const files = await vscode.workspace.findFiles("**/*.{vit,vitl,vitte}", "**/{node_modules,.git,out,dist,build}/**", 4000);
       const modRx = new RegExp(`^\\s*(?:space|module)\\s+${rxEscape(moduleName)}\\b`, "m");
       for (const uri of files) {
         const doc = await vscode.workspace.openTextDocument(uri);
