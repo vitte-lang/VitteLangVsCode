@@ -5,6 +5,163 @@ and adheres to [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [Unreleased]
+### Added
+- Add status and project quick picks for compiler selection, project workflows and build targets; show the active server, verified CLI and project diagnostics from the status bar.
+- Add English/French strings for the status item, project/compiler/target pickers, module view and diagnostic summaries/views through `vitte.lang`; document remaining localization and accessibility work as CAP-UX-001.
+
+### Changed
+- Disable the startup command popup by default and make settings validation offer a direct Settings action.
+- Remove extension keybindings that captured common editor keys; command workflows remain available in the Command Palette and status menus.
+- Use theme-aware status colors and static progress indicators, and document supported workflows and capability limits in the getting-started guide.
+- Bump the capability matrix to 1.0.14 with platform/engine evidence and scoped UI/accessibility follow-up.
+
+## [2.3.10] — 2026-11-28
+### Added
+- Add release artifact verification for version, MIT license, changelog, production dependencies, icon, language server and editor resources.
+- Add isolated VSIX lifecycle smoke coverage for install, update, rollback, activation and uninstall, including a workspace path with spaces/non-ASCII characters and a sentinel project file.
+- Preserve a profile setting and an unrelated installed extension across each VSIX lifecycle operation.
+- Add CI jobs for Linux x64, macOS arm64 and Windows x64, plus VS Code 1.105.0 minimum-engine activation; keep platform status partial until the new jobs have passing runs.
+
+### Changed
+- Escape Tcl command substitutions in the experimental Expect/LLDB path before launching the debugger.
+- Keep process launch arguments separated from shell parsing and test argv, environment propagation and shutdown behavior.
+- Reduce optional cloud-suggestion payloads to cursor context, import names and selected source snippets; stop reading project settings and Git history for remote prompt context, and explain the payload before opt-in.
+- Use the installed local VSCE and invoke the Windows release gate through Node/npm without a shell or a network `npx` lookup.
+- Deduplicate module candidates reached through equivalent symlink roots while preserving stable workspace URI spelling.
+- Bump the capability matrix to 1.0.14 with partial status retained until the new platform CI jobs report green.
+
+## [2.3.9] — 2026-11-28
+### Added
+- Generate extension-owned Check/Build/Run task templates so workspace tasks use folder-scoped CLI, project root, environment, module paths, targets and manifest settings; keep compiler-repository Make build as an explicit separate task.
+- Add shared `vitte.build.env` support for CLI tasks and native debug compilation; forward project module roots, target, manifest and compiler arguments to the selected native debug compiler.
+- Offer native launch templates only after explicit opt-in on the Linux x86_64 / Ubuntu 24.04 candidate with CLI 0.1.1; external DAP adapters remain configurable elsewhere.
+- Explain that standalone Test Explorer discovery and structured execution results are unavailable until the CLI exposes reliable test metadata.
+- Keep native debugging explicitly opt-in, add a DWARF executable launch template, accept breakpoints from Vitte DWARF line tables, and terminate the owned debuggee explicitly.
+
+### Changed
+- Make `vitte.debug.nativeBackend` opt-in by default and reject native launches on unverified platforms rather than silently substituting a toolchain.
+- Report CLI-only options or conflicting Vitte project configuration on compiler-repository Make tasks instead of silently ignoring them; Check/Build use the active source CLI and Make build is an explicit separate task.
+- Reject LSP responses computed for an older document, workspace, configuration or source-tree revision; cancel stale workspace scans and clear diagnostics when linting is disabled.
+- Bound queued LSP requests, open-document indexing, workspace scans, lint work, semantic-token history, and live compiler diagnostic output. Verify cached index entries against current source before reuse.
+- Scope workspace source scans to their configured roots, prefer unsaved buffers, follow only in-root symlinks, and refresh compiler diagnostics after project/toolchain changes.
+- Bump the capability matrix to 1.0.12; record the remaining cancellation, race and cross-platform regression work as CAP-LSP-004.
+
+### Evidence
+- `src/utils/project.ts`: dynamic Vitte task templates and command planning.
+- `src/tasks/buildTasks.ts`: task execution, arguments, environment and test-target gating.
+- `src/debug/configurationProvider.ts` / `src/debug/nativeAdapter.ts`: scoped compiler and project settings passed through native launch.
+- Active native CLI `0.1.1`: `vitte test` has no test discovery or result contract; native DAP evidence is limited to Linux x86_64 / Ubuntu 24.04.
+- `npm run build`: TypeScript client/server compilation passes on the local macOS arm64 host; automated request-lifecycle race tests remain follow-up work.
+
+## [2.3.8] — 2026-11-27
+### Added
+- Detect the nearest CLI project configuration (`vitte.toml` or `.vitte/config`) and expose `Vitte: Detect Project` with the selected root and config path.
+- Isolate project roots, compiler discovery, compiler settings and module paths by workspace folder in multi-root workspaces.
+- Add active-file Check, build/run CLI arguments, target and module-root forwarding, compiler-repository Make target detection, and a Vitte problem matcher for task diagnostics.
+
+### Changed
+- Add progress and explicit exit status for command-driven check/build/run/test actions; retain standalone `vitte test` as unavailable.
+- Bump the capability matrix to 1.0.9 and document which JSON files activate the extension without being CLI configuration.
+
+### Evidence
+- `test/project.test.cjs`: project markers, command arguments, module roots, task matcher and Make target support.
+- `test/language.test.cjs`: per-document workspace folder selection in LSP project scopes.
+- Vitte compiler `0.1.1`: CLI `check`, `compile`, `run`, `--manifest-path`, `--target`, and `VITTE_MODULE_PATH`; its dispatcher rejects `--project-root`.
+
+## [2.3.7] — 2026-11-27
+### Added
+- Generate the packaged VS Code snippets from the shared catalog and verify every expanded snippet with the active parser.
+- Add canonical block-comment pairs, block-aware editor indentation, and short effect-focused titles for manual code actions.
+
+### Changed
+- Remove legacy `give` and `<<< >>>` examples, use canonical grouped imports, and keep text formatting edits disabled while typing.
+- Bump the capability matrix to 1.0.8; on-type formatting remains unavailable without a verified formatter contract.
+
+## [2.3.6] — 2026-11-27
+### Added
+- Run structured compiler diagnostics against the current unsaved source snapshot and preserve compiler metadata and exact source locations.
+- Mark diagnostic explanations as advisory and expose only compiler-marked machine-applicable error edits as quick fixes.
+- Add explicit unavailable explanations for import organization and document formatting until symbol-usage analysis and a canonical formatter exist.
+
+### Changed
+- Remove heuristic syntax diagnostics that duplicated or contradicted compiler results; editor lint now publishes only non-semantic advisories.
+- Remove text-based import, naming, style, contract and fix-all rewrites; keep symbol-aware rename as the only multi-location refactoring.
+- Stop advertising document/range formatting and remove the fake LSP formatter commands.
+- Bump the extension and language server to 2.3.6 and the capability matrix to 1.0.7.
+
+## [2.3.5] — 2026-11-27
+### Added
+- Expanded semantic tokens for source-indexed declarations/references, types, fields, variants, attributes, modifiers and operators, with delta updates and lexical masking.
+- Added conservative type/parameter inlay hints, reference code lenses, comment/block folding, syntax-aware selection ranges and unambiguous project-local import links.
+- Added provider regressions and documented each feature's tested source-derived scope and compiler API limitations in capability matrix 1.0.6.
+
+### Changed
+- Removed heuristic Run file and diagnostic Explain code lenses; test execution remains unavailable in compiler 0.1.1.
+- Keep return and import alias inlay hints disabled until the frontend can prove them.
+- Bump the extension and language server to 2.3.5.
+
+## [2.3.4] — 2026-11-27
+### Added
+- Symbol-aware rename for scoped source declarations, explicit imports, imported aliases and module aliases; comments, strings and shadowed bindings are excluded.
+- Multi-file rename preview with checks against unsaved buffer contents and versions, plus stale workspace detection before edits are returned or applied.
+- VS Code file rename handling that updates module declarations and imports only when one project-root mapping is proven; unsafe or incomplete cases explain why they were refused.
+
+### Changed
+- Remove the server's old `vitte.renameSymbol` demo command, which inserted a comment instead of renaming a symbol.
+- Bump the extension and language server to 2.3.4 and the capability matrix to 1.0.5.
+
+## [2.3.3] — 2026-11-27
+### Added
+- Source-derived hover details for signatures, docs, visibility, parameters, fields, variants, modules, builtins, and simple annotated/literal types.
+- Scoped definition/declaration, type definition, trait implementation, references, workspace symbols, and nested document outlines for breadcrumbs.
+- Explicit unavailable messages for unresolved and intrinsic-only navigation targets; bounded source scans and identity checks avoid misleading locations.
+
+### Changed
+- Keep call and type hierarchy unadvertised until the compiler provides verified relationship data; document this exclusion under CAP-LSP-001.
+- Bump the extension and language server to 2.3.3 and the capability matrix to 1.0.4.
+
+## [2.3.2] — 2026-11-27
+### Added
+- Context-aware language-server completion for visible local bindings, generic parameters, declarations, form fields, pick variants, supported attributes, callable values, imports and module paths found on disk.
+- Public export filtering, local/import aliases, supported trait methods, form-field and pick-variant completion, constructor and procedure snippets, and lazy completion documentation.
+- Signature help for nested/incomplete calls, generic procedures, imported aliases, callable values and named form initializer fields, including parameter docs.
+- Scoped `vitte.modulePaths` roots for filesystem-based imports and module discovery.
+
+### Changed
+- Keep completion and signature help explicitly partial in the capability matrix until the compiler exposes editor semantic queries; document that named procedure-call arguments are not in the active grammar.
+
+## [2.3.1] — 2026-11-27
+### Added
+- Lazy language-server startup for Vitte files and marked project workspaces, with Workspace Trust gates for project tools and debug sessions.
+- Explicit compiler selection, documented discovery precedence, version checks, validated project-root/build-argument settings, and actionable restart guidance.
+- VSIX manifest and payload checks for engine range, language identifiers, activation events, packaged server dependencies, grammar, snippets, and icon.
+
+### Fixed
+- Stop the language client, extension-owned helper processes, active task executions, and playground terminal during reload/deactivation.
+- Redact common credentials from extension, toolchain, build, benchmark, and plugin logs.
+- Remove placeholder enterprise report choices that only repeated generic compiler checks; unimplemented choices now explain their status and follow-up.
+
+## [2.3.0] — 2026-11-02
+### Fixed
+- Prevent semantic highlighting from hanging on ordinary `r` identifiers, including `return`.
+- Share lexical boundaries across completion, navigation, indexing, and semantic tokens, including nested block comments, zone comments, raw/triple strings, and inner attributes.
+- Preserve UTF-16 symbol offsets after non-BMP characters and exclude CRLF and empty lines from semantic token spans.
+- Correct snippets for `pick`, `match`, external procedures, imports, exports, aliases, and procedure contracts.
+- Fix existing lint errors in the native debugger and its tests while preserving empty environment-variable fallbacks.
+
+### Added
+- `return`, `ensures`, and unary `!` in language facts; null literal prefix suggestions.
+- Snippets for entry procedures, returns, `elif`, loops, deferred/unsafe blocks, assertions, static values, opaque types, and intrinsics.
+- TextMate and semantic support for hexadecimal floats, exponent-only decimals, trailing decimal points, uppercase radix prefixes, and ranges.
+- Headless regression tests with the real TextMate/Oniguruma tokenizer and a stdio LSP session (`npm run test:unit`).
+
+### Changed
+- Regenerated the bundled catalog with 226 current module import paths.
+- Remove unused runtime dependencies and restrict VSIX contents to runtime assets, excluding source/tests and workspace diagnostic caches.
+- Keep the dependency lockfile when cleaning build outputs.
+- Replace shell-specific build copying with a portable Node.js script that reports missing output.
+
 ## [2.2.0] — 2026-09-20
 ### Changed
 - Aligned TextMate highlighting, language facts, completions, snippets, comments, operators, literals, and primitive types with the canonical EBNF and Pest grammars.

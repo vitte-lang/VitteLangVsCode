@@ -1,3 +1,4 @@
+import { lexicalContextAt, maskNonCode, scanLexical } from "./lexical.js";
 // semantic.ts — simple, robuste, et plus complet
 // Améliorations clés:
 // - Lexer en un seul passage: collecte des plages commentaires et chaînes + masque code
@@ -19,7 +20,11 @@ import type {
   SemanticTokens,
 } from "vscode-languageserver/node";
 import type { TextDocument } from "vscode-languageserver-textdocument";
-import { RESERVED_WORDS, PRIMITIVE_TYPE_SET, BOOL_LITERAL_SET, NIL_LITERAL_SET } from "./languageFacts.js";
+import type { SourceSymbol } from "./sourceSymbols.js";
+import { RESERVED_WORDS, PRIMITIVE_TYPE_SET, BOOL_LITERAL_SET, NIL_LITERAL_SET, NUMBER_PATTERN } from "./languageFacts.js";
+import { resolveAliasType, resolveSourceSymbol, sourceIndex, visibleBindingsAt } from "./sourceSymbols.js";
+import { COMPILER_BUILTINS } from "./callableFacts.js";
+import { importedCompletionModel, readModuleExports, type CompletionEnvironment, type ImportedCompletionSymbol } from "./moduleResolver.js";
 
 /* ------------------------------ Legend stable ----------------------------- */
 // Garder l’ordre en phase avec server.ts
@@ -35,9 +40,28 @@ const TOKEN_TYPES = [
   "number",    // 8
   "string",    // 9
   "comment",   // 10
+  "operator",  // 11
+  "enumMember", // 12
+  "decorator", // 13
 ] as const;
 
-const TOKEN_MODIFIERS: string[] = [];
+const TOKEN_MODIFIERS = ["declaration", "definition", "readonly", "public", "async", "modification"];
+const MODIFIER_BIT = {
+  declaration: 1 << 0,
+  definition: 1 << 1,
+  readonly: 1 << 2,
+  public: 1 << 3,
+  async: 1 << 4,
+  modification: 1 << 5,
+} as const;
+
+interface SemanticSpan {
+  start: number;
+  end: number;
+  type: number;
+  modifiers: number;
+  priority: number;
+}
 
 const TYPE_INDEX = {
   namespace: 0,
@@ -51,6 +75,9 @@ const TYPE_INDEX = {
   number: 8,
   string: 9,
   comment: 10,
+  operator: 11,
+  enumMember: 12,
+  decorator: 13,
 } as const;
 
 export function getSemanticTokensLegend(): SemanticTokensLegend {
@@ -81,13 +108,23 @@ const HOVER_DOC: Record<string, string> = {
   continue: "Passe à l’itération suivante.",
   return: "Retourne depuis une fonction.",
   give: "Retourne depuis une procédure.",
+  requires: "Déclare une précondition de procédure.",
+  ensures: "Déclare une postcondition de procédure.",
+  elif: "Ajoute une branche conditionnelle.",
+  set: "Affecte une valeur à une cible modifiable.",
+  defer: "Déclare une action différée.",
   true: "Booléen vrai.",
   false: "Booléen faux.",
 };
 
-export function provideHover(doc: TextDocument, position: Position): Hover | null {
+export function provideHover(doc: TextDocument, position: Position, importedSymbols: readonly ImportedCompletionSymbol[] = []): Hover | null {
+  if (lexicalContextAt(doc.getText(), doc.offsetAt(position)) !== "code") return null;
   const w = wordAt(doc, position);
   if (!w) return null;
+  const resolved = resolveSourceSymbol(doc, position)?.symbol;
+  if (resolved) return hoverForSourceSymbol(resolved);
+  const imported = importedSymbols.find((symbol) => symbol.name === w);
+  if (imported) return hoverForImportedSymbol(imported);
   const info = HOVER_DOC[w];
   if (info) {
     return { contents: { kind: MarkupKind.Markdown, value: `**${w}** — ${info}` } };
@@ -101,12 +138,130 @@ export function provideHover(doc: TextDocument, position: Position): Hover | nul
   if (NIL_LITERAL_SET.has(w)) {
     return { contents: { kind: MarkupKind.Markdown, value: `**${w}** — Littéral nul.` } };
   }
-  return null;
+  const builtin = COMPILER_BUILTINS.find((candidate) => candidate.name === w);
+  if (builtin) return hoverMarkdown(`**proc ${builtin.name}(${builtin.parameters.join(", ")}) -> ${builtin.returnType}**\n\n${builtin.documentation}\n\nDéclaration intrinsèque du compilateur; aucune définition source navigable n’est fournie par Vitte 0.1.1.`);
+  return hoverMarkdown(`**${w}**\n\nType ou déclaration indisponible : aucune information sémantique fiable n’est fournie par le frontend actif pour cet identifiant.`);
+}
+
+export async function provideHoverWithImports(doc: TextDocument, position: Position, environment: CompletionEnvironment): Promise<Hover | null> {
+  if (lexicalContextAt(doc.getText(), doc.offsetAt(position)) !== "code") return null;
+  const span = wordAt(doc, position);
+  if (!span) return null;
+  const imports = await importedCompletionModel(doc, environment);
+  const index = sourceIndex(doc);
+  const offset = doc.offsetAt(position);
+  const prefix = maskNonCode(doc.getText().slice(0, offset));
+  const memberPrefix = /([A-Za-z_]\w*)\s*\.\s*$/.exec(prefix);
+  if (memberPrefix?.[1]) {
+    const receiver = visibleBindingsAt(index.symbols, memberPrefix[1], offset)[0];
+    const receiverName = receiver?.type?.match(/[A-Za-z_]\w*/)?.[0];
+    const resolvedType = resolveAliasType(index.model.types, receiverName) ?? receiverName;
+    const localField = index.symbols.find((symbol) => symbol.role === "field" && symbol.ownerType === resolvedType && symbol.name === span);
+    if (localField) return hoverForSourceSymbol(localField);
+    const importedType = imports.symbols.find((symbol) => symbol.name === receiverName && symbol.type);
+    const field = importedType?.type?.fields.find((candidate) => candidate.name === span);
+    if (importedType?.type && field) {
+      const sections = [`**${field.name}: ${field.type}**`, `Champ public de \`${importedType.name}\` dans \`${importedType.modulePath}\`.`];
+      if (field.documentation) sections.push(field.documentation);
+      return hoverMarkdown(sections.join("\n\n"));
+    }
+    const importedMethod = imports.symbols.find((symbol) => symbol.name === span && symbol.procedure?.ownerType === resolvedType);
+    if (importedMethod) return hoverForImportedSymbol(importedMethod);
+  }
+  const qualifiedPrefix = /([A-Za-z_]\w*)\s*::\s*$/.exec(prefix);
+  if (qualifiedPrefix?.[1]) {
+    const localVariant = index.symbols.find((symbol) => symbol.role === "variant" && symbol.ownerType === qualifiedPrefix[1] && symbol.name === span);
+    if (localVariant) return hoverForSourceSymbol(localVariant);
+    const importedType = imports.symbols.find((symbol) => symbol.name === qualifiedPrefix[1] && symbol.type);
+    const variant = importedType?.type?.variants.find((candidate) => candidate.name === span);
+    if (importedType?.type && variant) {
+      const payload = variant.payload.length ? `(${variant.payload.join(", ")})` : "";
+      const sections = [`**${variant.name}${payload}**`, `Variante publique de \`${importedType.name}\` dans \`${importedType.modulePath}\`.`];
+      if (variant.documentation) sections.push(variant.documentation);
+      return hoverMarkdown(sections.join("\n\n"));
+    }
+  }
+  const imported = imports.symbols.find((symbol) => symbol.name === span);
+  if (imported) return hoverForImportedSymbol(imported);
+  const module = imports.modules.find((candidate) => candidate.alias === span);
+  if (module) return hoverMarkdown(`**module ${module.alias}**\n\nChemin : \`${module.modulePath}\`\n\n${module.uri ? `Fichier : \`${module.uri}\`` : "Le fichier du module n’a pas été résolu."}`);
+  const code = maskNonCode(doc.getText());
+  const cursorOffset = doc.offsetAt(position);
+  const lineStart = code.lastIndexOf("\n", cursorOffset) + 1;
+  const linePrefix = code.slice(lineStart, cursorOffset);
+  const path = /\b(?:use|pull)\s+([A-Za-z_]\w*(?:(?:::|\/)[A-Za-z_]\w*)*)/.exec(linePrefix)?.[1];
+  if (path?.split(/::|\//).includes(span)) {
+    const moduleExports = await readModuleExports(path, doc.uri, environment);
+    if (moduleExports.moduleUri) return hoverMarkdown(`**module ${span}**\n\nChemin : \`${path}\`\n\nFichier : \`${moduleExports.moduleUri}\``);
+    return hoverMarkdown(`**${span}**\n\nModule indisponible : le fichier correspondant n’a pas été trouvé dans les racines configurées.`);
+  }
+  return provideHover(doc, position, imports.symbols);
+}
+
+function hoverForSourceSymbol(symbol: SourceSymbol): Hover {
+  const sections: string[] = [];
+  if (symbol.role === "procedure") {
+    sections.push(`**${symbol.signature ?? "proc " + symbol.name}**`);
+    sections.push(symbol.isPublic ? "Visibilité : publique." : "Visibilité : privée au module.");
+    if (symbol.ownerType || symbol.traitOwner) sections.push(`Méthode dans la portée de \`${symbol.ownerType ?? symbol.traitOwner}\`.`);
+  } else if (symbol.role === "type") {
+    sections.push(`**${symbol.detail ?? symbol.name}**`);
+    sections.push(symbol.isPublic ? "Visibilité : publique." : "Visibilité : privée au module.");
+  } else if (symbol.role === "field") {
+    sections.push(`**${symbol.name}: ${symbol.type ?? "type inconnu"}**`);
+    if (symbol.ownerType) sections.push(`Champ de \`${symbol.ownerType}\`.`);
+    sections.push(symbol.isPublic ? "Visibilité : publique avec son type." : "Visibilité : privée au module.");
+  } else if (symbol.role === "variant") {
+    sections.push(`**${symbol.name}${symbol.detail && symbol.detail !== symbol.type ? `(${symbol.detail})` : ""}**`);
+    if (symbol.type) sections.push(`Variante de \`${symbol.type}\`.`);
+    sections.push(symbol.isPublic ? "Visibilité : publique avec son type." : "Visibilité : privée au module.");
+  } else if (symbol.role === "parameter") {
+    sections.push(`**paramètre ${symbol.name}${symbol.type ? ": " + symbol.type : ""}**`);
+    if (!symbol.type) sections.push("Type du paramètre indisponible dans la déclaration.");
+  } else if (symbol.role === "binding") {
+    sections.push(`**${symbol.detail ?? symbol.name}**`);
+    sections.push(symbol.type ? `Type annoté ou déduit de l’initialiseur : \`${symbol.type}\`.` : "Type non déduit par le frontend actif.");
+  } else if (symbol.role === "module") {
+    sections.push(`**module ${symbol.name}**`);
+    if (symbol.detail) sections.push(`Chemin : \`${symbol.detail}\`.`);
+  } else if (symbol.role === "implementation") {
+    sections.push(`**${symbol.detail ?? symbol.name}**`);
+  }
+  if (symbol.documentation) sections.push(symbol.documentation);
+  return hoverMarkdown(sections.join("\n\n"));
+}
+
+function hoverForImportedSymbol(symbol: ImportedCompletionSymbol): Hover {
+  const sections: string[] = [];
+  if (symbol.procedure) {
+    const procedure = symbol.procedure;
+    const generics = procedure.generics.length ? `<${procedure.generics.join(", ")}>` : "";
+    const parameters = procedure.parameters.map((parameter) => (parameter.mode ? parameter.mode + " " : "") + parameter.name + (parameter.type ? ": " + parameter.type : "")).join(", ");
+    sections.push(`**proc ${symbol.name}${generics}(${parameters})${procedure.returnType ? " -> " + procedure.returnType : ""}**`);
+    sections.push("Visibilité : publique via l’import explicite.");
+  } else if (symbol.type) {
+    const type = symbol.type;
+    const generics = type.generics.length ? `<${type.generics.join(", ")}>` : "";
+    sections.push(`**${type.kind} ${symbol.name}${generics}${type.aliasTarget ? " = " + type.aliasTarget : ""}**`);
+    sections.push("Visibilité : publique via l’import explicite.");
+  } else {
+    sections.push(`**const ${symbol.name}${symbol.constantType ? ": " + symbol.constantType : ""}**`);
+    sections.push("Visibilité : publique via l’import explicite.");
+  }
+  if (symbol.originalName !== symbol.name) sections.push(`Alias de \`${symbol.originalName}\`.`);
+  if (symbol.documentation) sections.push(symbol.documentation);
+  sections.push(`Module : \`${symbol.modulePath}\`.`);
+  return hoverMarkdown(sections.join("\n\n"));
+}
+
+function hoverMarkdown(value: string): Hover {
+  return { contents: { kind: MarkupKind.Markdown, value } };
 }
 
 /* --------------------------- Semantic tokeniser --------------------------- */
 
 const KW = RESERVED_WORDS;
+const WORD_OPERATORS = new Set(["and", "or", "not", "is"]);
 
 // Cache basique par document/version
 const semCache = new WeakMap<TextDocument, { version: number; tokens: SemanticTokens }>();
@@ -116,82 +271,127 @@ export function buildSemanticTokens(doc: TextDocument): SemanticTokens {
   if (cached && cached.version === doc.version) return cached.tokens;
 
   const text = doc.getText();
-  const lex = scanLex(text); // { mask, strings, comments }
+  const lex = scanLexical(text);
   const nlIdx = buildLineIndex(text);
 
   // On collecte d’abord tous les spans, puis on trie, puis on émet
-  interface Span { start: number; end: number; type: number; }
-  const spans: Span[] = [];
+  const spans: SemanticSpan[] = [];
 
   // 1) commentaires et chaînes (priorité forte)
-  for (const [s, e] of lex.comments) insertSpan(spans, s, e, TYPE_INDEX.comment);
-  for (const [s, e] of lex.strings) insertSpan(spans, s, e, TYPE_INDEX.string);
+  for (const span of lex.spans) insertSpan(spans, span.start, span.end, TYPE_INDEX[span.kind], 0, 100);
 
   // 2) nombres en zones de code
-  for (const m of matchAll(/\b\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?(?:[eE][+-]?\d+)?\b/g, text)) {
+  for (const m of matchAll(NUMBER_PATTERN, text)) {
     if (!lex.mask[m.index]) continue;
-    insertSpan(spans, m.index, m.index + m[0].length, TYPE_INDEX.number);
+    insertSpan(spans, m.index, m.index + m[0].length, TYPE_INDEX.number, 0, 30);
+  }
+
+  // Attributes are syntax names even when they spell a language keyword.
+  for (const m of matchAll(/#!?\[\s*([A-Za-z_]\w*(?:(?:::\s*[A-Za-z_]\w*)*)?)/g, text)) {
+    const raw = m[1] ?? "";
+    const base = m.index + m[0].indexOf(raw);
+    for (const segment of matchAll(/[A-Za-z_]\w*/g, raw)) {
+      const start = base + segment.index;
+      if (lex.mask[start]) insertSpan(spans, start, start + segment[0].length, TYPE_INDEX.decorator, 0, 70);
+    }
   }
 
   // 3) codes diagnostics en zones de code (ex: VITTE-1001)
   for (const m of matchAll(/\bVITTE-[A-Z0-9][A-Z0-9_-]*\b/g, text)) {
     if (!lex.mask[m.index]) continue;
-    insertSpan(spans, m.index, m.index + m[0].length, TYPE_INDEX.macro);
+    insertSpan(spans, m.index, m.index + m[0].length, TYPE_INDEX.macro, 0, 50);
   }
 
   // 4) mots-clés en zones de code
   for (const m of matchAll(/\b[A-Za-z_]\w*\b/g, text)) {
     if (!lex.mask[m.index]) continue;
     if (!KW.has(m[0])) continue;
-    insertSpan(spans, m.index, m.index + m[0].length, TYPE_INDEX.keyword);
+    const type = WORD_OPERATORS.has(m[0])
+      ? TYPE_INDEX.operator
+      : PRIMITIVE_TYPE_SET.has(m[0]) ? TYPE_INDEX.type : TYPE_INDEX.keyword;
+    const modifiers = m[0] === "pub" || m[0] === "export"
+      ? MODIFIER_BIT.public
+      : m[0] === "async" ? MODIFIER_BIT.async
+        : m[0] === "mut" ? MODIFIER_BIT.modification : 0;
+    insertSpan(spans, m.index, m.index + m[0].length, type, modifiers, 40);
   }
 
-  // 5) déclarations: colorer uniquement le nom
-  addPathDeclSpans(text, lex.mask, /\bspace\s+([A-Za-z_][\w./:]*)/g, 1, TYPE_INDEX.namespace, spans);
-  addPathDeclSpans(text, lex.mask, /\b(?:use|pull)\s+([A-Za-z_][\w./:]*)/g, 1, TYPE_INDEX.namespace, spans);
-  addDeclSpans(text, lex.mask, /\bform\s+([A-Za-z_]\w*)/g, 1, TYPE_INDEX.type, spans);
-  addDeclSpans(text, lex.mask, /\bpick\s+([A-Za-z_]\w*)/g, 1, TYPE_INDEX.type, spans);
-  addDeclSpans(text, lex.mask, /\btrait\s+([A-Za-z_]\w*)/g, 1, TYPE_INDEX.type, spans);
-  addDeclSpans(text, lex.mask, /\btype\s+([A-Za-z_]\w*)/g, 1, TYPE_INDEX.type, spans);
-  addDeclSpans(text, lex.mask, /\bproc\s+([A-Za-z_]\w*)\s*\(/g, 1, TYPE_INDEX.function, spans);
-  addDeclSpans(text, lex.mask, /\b(?:let|make|const)\s+([A-Za-z_]\w*)/g, 1, TYPE_INDEX.variable, spans);
-
-  // 6) paramètres de fonctions
-  for (const m of matchAll(/\bproc\s+[A-Za-z_]\w*\s*\(([^)]*)\)/g, text)) {
-    if (!lex.mask[m.index]) continue;
-    const params = (m[1] ?? "").split(",");
-    const base = m.index + m[0].indexOf("(") + 1;
-    let offset = 0;
-    for (const p of params) {
-      const mm = /\s*([A-Za-z_]\w*)/.exec(p);
-      if (!mm) { offset += p.length + 1; continue; }
-      const name = mm[1];
-      const local = p.indexOf(name);
-      const off = base + offset + (local >= 0 ? local : 0);
-      if (name && lex.mask[off]) insertSpan(spans, off, off + name.length, TYPE_INDEX.parameter);
-      offset += p.length + 1; // +1 pour la virgule
+  // Compiler-independent source symbols give declarations and resolvable local
+  // references stable roles; unresolved names retain lexical fallback below.
+  const index = sourceIndex(doc);
+  const knownSymbolNames = new Set(index.symbols.map((symbol) => symbol.name));
+  for (const symbol of index.symbols) {
+    const type = semanticTypeForRole(symbol.role);
+    if (type === undefined) continue;
+    let modifiers = MODIFIER_BIT.declaration | MODIFIER_BIT.definition;
+    if (symbol.isPublic) modifiers |= MODIFIER_BIT.public;
+    modifiers |= bindingModifiers(text, symbol);
+    if (symbol.role === "procedure") {
+      const prefix = text.slice(Math.max(0, symbol.start - 48), symbol.start);
+      if (/\basync\s*$/.test(prefix)) modifiers |= MODIFIER_BIT.async;
     }
+    upsertSpan(spans, symbol.nameStart, symbol.nameEnd, type, modifiers, 90);
   }
 
-  // 7) champs nommés dans les forms
-  for (const m of matchAll(/\bform\s+[A-Za-z_]\w*\s*\{([\s\S]*?)\}/g, text)) {
-    const body = m[1] ?? "";
-    const bodyStart = m.index + m[0].indexOf("{") + 1;
-    for (const fm of matchAll(/\bfield\s+([A-Za-z_]\w*)/g, body)) {
-      const name = fm[1];
-      const off = bodyStart + fm.index + fm[0].lastIndexOf(name);
-      if (lex.mask[off]) insertSpan(spans, off, off + name.length, TYPE_INDEX.property);
-    }
+  // Resolved references use the declaration's role and lexical fallback only
+  // applies when the active source index cannot prove a target.
+  for (const m of matchAll(/[A-Za-z_]\w*/g, text)) {
+    const start = m.index;
+    if (!lex.mask[start]) continue;
+    if (!knownSymbolNames.has(m[0])) continue;
+    const symbol = resolveSourceSymbol(doc, doc.positionAt(start))?.symbol;
+    if (!symbol) continue;
+    const type = semanticTypeForRole(symbol.role);
+    if (type === undefined) continue;
+    const modifiers = bindingModifiers(text, symbol);
+    insertSpan(spans, start, start + m[0].length, type, modifiers, 80);
   }
 
-  // Tri global et émission
-  spans.sort((a, b) => a.start - b.start || a.end - b.end);
+  addIdentifierSpans(text, lex.mask, spans);
+  for (const m of matchAll(/(?:\.\.=?|\?\?|\?\.|::|->|=>|==|!=|<=|>=|&&|\|\||<<|>>|\+=|-=|\*=|\/=|%=|[=+\-*\/%&|^!~<>.])/g, text)) {
+    if (lex.mask[m.index]) insertSpan(spans, m.index, m.index + m[0].length, TYPE_INDEX.operator, 0, 5);
+  }
+
+  // Resolve overlaps after collection. This keeps classification O(n log n)
+  // instead of scanning every previous token for each identifier.
+  spans.sort((a, b) => a.start - b.start || b.priority - a.priority || b.end - a.end);
   const builder = new SemanticTokensBuilder();
-  for (const s of spans) pushMultiline(builder, nlIdx, s.start, s.end, s.type);
+  let previousEnd = -1;
+  for (const s of spans) {
+    if (s.start < previousEnd) continue;
+    pushMultiline(builder, text, nlIdx, s.start, s.end, s.type, s.modifiers);
+    previousEnd = s.end;
+  }
 
   const tokens = builder.build();
   semCache.set(doc, { version: doc.version, tokens });
   return tokens;
+}
+
+function addIdentifierSpans(
+  text: string,
+  mask: Uint8Array,
+  spans: SemanticSpan[],
+) {
+  for (const m of matchAll(/[A-Za-z_]\w*/g, text)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const name = m[0];
+    if (!mask[start] || KW.has(name) || PRIMITIVE_TYPE_SET.has(name)) continue;
+
+    let beforeOffset = start - 1;
+    while (beforeOffset >= 0 && /\s/.test(text[beforeOffset])) beforeOffset--;
+    let afterOffset = end;
+    while (afterOffset < text.length && /\s/.test(text[afterOffset])) afterOffset++;
+    const previousPair = text.slice(Math.max(0, beforeOffset - 1), beforeOffset + 1);
+    const after = text[afterOffset] ?? "";
+    let type: number;
+    if (/^[A-Z]/.test(name)) type = TYPE_INDEX.type;
+    else if (after === "(") type = TYPE_INDEX.function;
+    else if (text[beforeOffset] === "." || previousPair === "::") type = TYPE_INDEX.property;
+    else type = TYPE_INDEX.variable;
+    insertSpan(spans, start, end, type, 0, 10);
+  }
 }
 
 /* --------------------------------- utils ---------------------------------- */
@@ -203,98 +403,6 @@ function wordAt(doc: TextDocument, pos: Position): string | null {
   while (s > 0 && /[A-Za-z0-9_]/.test(text.charAt(s - 1))) s--;
   while (e < text.length && /[A-Za-z0-9_]/.test(text.charAt(e))) e++;
   return e > s ? text.slice(s, e) : null;
-}
-
-// Scan lexical: collecte commentaires/chaînes et construit un masque code
-function scanLex(text: string): { mask: Uint8Array; strings: [number, number][]; comments: [number, number][] } {
-  const n = text.length;
-  const mask = new Uint8Array(n); // 1 = code, 0 = non-code
-  const strings: [number, number][] = [];
-  const comments: [number, number][] = [];
-
-  let i = 0;
-  const markCode = (from: number, to: number) => { for (let k = from; k < to; k++) mask[k] = 1; };
-
-  while (i < n) {
-    const c = text.charCodeAt(i);
-    const c2 = i + 1 < n ? text.charCodeAt(i + 1) : 0;
-
-    // line comment #... (ignore attributes #[...])
-    if (c === 0x23 /* # */ && c2 !== 0x5b /* [ */) {
-      const start = i;
-      i += 1;
-      while (i < n && text.charCodeAt(i) !== 0x0a) i++;
-      comments.push([start, i]);
-      continue;
-    }
-    // line comment //...
-    if (c === 0x2f && c2 === 0x2f) {
-      const start = i;
-      i += 2;
-      while (i < n && text.charCodeAt(i) !== 0x0a) i++;
-      comments.push([start, i]);
-      continue;
-    }
-    // block comment /* ... */
-    if (c === 0x2f && c2 === 0x2a) {
-      const start = i;
-      i += 2;
-      while (i < n) {
-        if (text.charCodeAt(i) === 0x2a && i + 1 < n && text.charCodeAt(i + 1) === 0x2f) { i += 2; break; }
-        i++;
-      }
-      comments.push([start, i]);
-      continue;
-    }
-    // raw string r#*"..."#*
-    if (c === 0x72 /* r */) {
-      let j = i + 1, hashes = 0;
-      while (j < n && text.charCodeAt(j) === 0x23 /* # */) { hashes++; j++; }
-      if (j < n && text.charCodeAt(j) === 0x22 /* " */) {
-        const start = i; j++;
-        for (; j < n; j++) {
-          if (text.charCodeAt(j) === 0x22) {
-            let k = j + 1, ok = true;
-            for (let h = 0; h < hashes; h++) { if (k >= n || text.charCodeAt(k) !== 0x23) { ok = false; break; } k++; }
-            if (ok) { j = k; break; }
-          }
-        }
-        strings.push([start, j]);
-        i = j;
-        continue;
-      }
-    }
-    // normal string "..." ou '...'
-    if (c === 0x22 || c === 0x27) {
-      const start = i;
-      const quote = c; i++;
-      while (i < n) {
-        if (text.charCodeAt(i) === 0x5c /* \\ */) { i += 2; continue; }
-        if (text.charCodeAt(i) === quote) { i++; break; }
-        i++;
-      }
-      strings.push([start, i]);
-      continue;
-    }
-
-    // code chunk jusqu’au prochain début de com/str
-    const start = i;
-    while (i < n) {
-      const a = text.charCodeAt(i);
-      const b = i + 1 < n ? text.charCodeAt(i + 1) : 0;
-      if (
-        (a === 0x2f && (b === 0x2f || b === 0x2a)) ||
-        a === 0x22 ||
-        a === 0x27 ||
-        a === 0x72 ||
-        (a === 0x23 && b !== 0x5b)
-      ) break;
-      i++;
-    }
-    markCode(start, i);
-  }
-
-  return { mask, strings, comments };
 }
 
 // Index des débuts de lignes pour conversion rapide offset→(line, char)
@@ -318,81 +426,53 @@ function offsetToLC(nlIdx: number[], off: number): [line: number, char: number] 
 
 function pushMultiline(
   builder: SemanticTokensBuilder,
+  text: string,
   nlIdx: number[],
   startOff: number,
   endOff: number,
   tokenType: number,
+  tokenModifiers: number,
 ) {
-  const [sLine, sChar] = offsetToLC(nlIdx, startOff);
-  const [eLine, eChar] = offsetToLC(nlIdx, endOff);
-  if (sLine === eLine) {
-    builder.push(sLine, sChar, endOff - startOff, tokenType, 0);
-    return;
-  }
-  // première ligne
-  const lineEnd = nlIdx[sLine + 1] ?? endOff;
-  builder.push(sLine, sChar, lineEnd - startOff, tokenType, 0);
-  // lignes intermédiaires
-  for (let ln = sLine + 1; ln < eLine; ln++) {
-    const ls = nlIdx[ln];
-    const le = (nlIdx[ln + 1] ?? endOff) - 1; // exclure saut de ligne
-    if (le > ls) builder.push(ln, 0, le - ls, tokenType, 0);
-  }
-  // dernière ligne
-  builder.push(eLine, 0, eChar, tokenType, 0);
-}
-
-function addDeclSpans(
-  text: string,
-  mask: Uint8Array,
-  rx: RegExp,
-  group: number,
-  tokenTypeIndex: number,
-  spans: { start: number; end: number; type: number }[]
-) {
-  rx.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = rx.exec(text))) {
-    const name = m[group];
-    if (!name || !/^[A-Za-z_]\w*$/.test(name)) continue;
-    const nameOff = (m.index ?? 0) + m[0].indexOf(name);
-    if (!mask[nameOff]) continue;
-    insertSpan(spans, nameOff, nameOff + name.length, tokenTypeIndex);
+  const [sLine] = offsetToLC(nlIdx, startOff);
+  const [eLine] = offsetToLC(nlIdx, endOff);
+  for (let line = sLine; line <= eLine; line++) {
+    const start = Math.max(startOff, nlIdx[line]);
+    let end = Math.min(endOff, nlIdx[line + 1] ?? text.length);
+    while (end > start && (text[end - 1] === "\n" || text[end - 1] === "\r")) end--;
+    if (end > start) builder.push(line, start - nlIdx[line], end - start, tokenType, tokenModifiers);
   }
 }
 
-function addPathDeclSpans(
-  text: string,
-  mask: Uint8Array,
-  rx: RegExp,
-  group: number,
-  tokenTypeIndex: number,
-  spans: { start: number; end: number; type: number }[]
-) {
-  rx.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = rx.exec(text))) {
-    const raw = m[group];
-    if (!raw) continue;
-    const base = (m.index ?? 0) + m[0].indexOf(raw);
-    const segRx = /[A-Za-z_]\w*/g;
-    let seg: RegExpExecArray | null;
-    while ((seg = segRx.exec(raw))) {
-      const off = base + seg.index;
-      const name = seg[0];
-      if (!mask[off]) continue;
-      insertSpan(spans, off, off + name.length, tokenTypeIndex);
-    }
+function semanticTypeForRole(role: SourceSymbol["role"]): number | undefined {
+  switch (role) {
+    case "module": return TYPE_INDEX.namespace;
+    case "type":
+    case "implementation": return TYPE_INDEX.type;
+    case "procedure": return TYPE_INDEX.function;
+    case "binding":
+    case "global": return TYPE_INDEX.variable;
+    case "parameter": return TYPE_INDEX.parameter;
+    case "field": return TYPE_INDEX.property;
+    case "variant": return TYPE_INDEX.enumMember;
   }
 }
 
-function insertSpan(spans: { start: number; end: number; type: number }[], start: number, end: number, type: number) {
+function bindingModifiers(text: string, symbol: SourceSymbol): number {
+  let modifiers = symbol.detail?.startsWith("const ") ? MODIFIER_BIT.readonly : 0;
+  if (symbol.role === "binding" || symbol.role === "global") {
+    const declarationPrefix = text.slice(symbol.start, symbol.nameStart);
+    if (/\bmut\s*$/.test(declarationPrefix)) modifiers |= MODIFIER_BIT.modification;
+  }
+  return modifiers;
+}
+
+function upsertSpan(spans: SemanticSpan[], start: number, end: number, type: number, modifiers: number, priority = 90): void {
+  insertSpan(spans, start, end, type, modifiers, priority);
+}
+
+function insertSpan(spans: SemanticSpan[], start: number, end: number, type: number, modifiers = 0, priority = 20) {
   if (end <= start) return;
-  // éviter les chevauchements: si recouvrement détecté, on ignore la nouvelle plage
-  for (const s of spans) {
-    if (!(end <= s.start || start >= s.end)) return;
-  }
-  spans.push({ start, end, type });
+  spans.push({ start, end, type, modifiers, priority });
 }
 
 function* matchAll(rx: RegExp, s: string): Generator<RegExpMatchArray & { index: number }> {

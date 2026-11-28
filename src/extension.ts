@@ -1,3 +1,6 @@
+import { workspaceBinaryRoots, detectVitteProject, expandToolPath, resolveProjectRoot } from "./utils/project";
+import { clearCompilerSuggestions, normalizeCompilerDiagnostics, storeCompilerSuggestions } from "./utils/compilerDiagnostics";
+import { writeCompilerSourceSnapshot } from "./utils/compilerSourceSnapshot";
 /*
  * extension.ts — VS Code client for Vitte/Vit
  * - Full LSP client (start/stop/restart, traces, status, watchers)
@@ -9,12 +12,19 @@
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
+import { createHash } from "node:crypto";
 import * as cp from "node:child_process";
 import * as vscode from "vscode";
 import { PlaygroundPanel } from "./providers/playgroundPanel";
 import { registerBuildTasks } from "./tasks/buildTasks";
 import { registerBenchTasks } from "./tasks/benchTasks";
-import { registerRuntimeLocatorCommand } from "./debug/runtimeLocator";
+import {
+  clearRuntimeLocatorCache,
+  isSupportedVitteCompilerVersion,
+  locateVitteRuntime,
+  registerRuntimeLocatorCommand,
+  VITTE_COMPILER_EVIDENCE_VERSION,
+} from "./debug/runtimeLocator";
 import { registerDebugFactory } from "./debug/adapterFactory";
 import { registerDebugConfigurationProvider } from "./debug/configurationProvider";
 import { registerTelemetry } from "./utils/telemetry";
@@ -38,10 +48,10 @@ import type {
   LanguageClientOptions,
   ServerOptions,
   DocumentSelector,
-  ProvideDocumentFormattingEditsSignature,
 } from "vscode-languageclient/node";
 import {
   summarizeWorkspaceDiagnostics,
+  summarizeDiagnosticsForUris,
   buildWorkspaceDiagnosticsReport,
   summarizeDiagnosticsByDirectory,
   diagnosticsLevel,
@@ -56,24 +66,107 @@ import {
   resetSuggestionLearningState,
   getSuggestionLearningSnapshot,
   type SuggestionTuning,
-  buildLocalCompletionBatch,
-  buildPrefixOnlyLocalBatch,
   getCompletionRequestKey,
-  getCompletionContextKey,
-  getCompletionDocumentKey,
 } from "./utils/suggestions";
 import { LocalInlineEngine, type LocalInlineEngineOptions } from "./utils/localInlineEngine";
 import { AiInlinePipeline, type AiInlinePipelineOptions } from "./utils/aiInlinePipeline";
+import { spawnManaged, stopManagedProcesses } from "./utils/managedProcesses";
+import { requireTrustedWorkspace } from "./utils/workspaceTrust";
+import { stopVitteTasks } from "./tasks/buildTasks";
+import { redactLogText } from "./utils/logRedaction";
+import { uiText } from "./utils/uiText";
+
+interface CapabilityRow {
+  id: string;
+  label: string;
+  status: string;
+  description?: string;
+  limitation?: string;
+  evidence?: string[];
+  followUp?: string;
+  setting?: string;
+  advertised?: boolean;
+  enabled?: boolean;
+  product?: string;
+  platform?: string;
+}
+
+interface CapabilityMatrixPayload {
+  matrixVersion: string;
+  versions: { compilerEvidence: string };
+  editorFeatures: CapabilityRow[];
+  compilerFrontends: CapabilityRow[];
+  cliCommands: CapabilityRow[];
+  platforms: CapabilityRow[];
+  followUps: CapabilityRow[];
+}
+
+async function readBundledCapabilityMatrix(context: vscode.ExtensionContext): Promise<CapabilityMatrixPayload> {
+  const matrixPath = path.join(context.extensionPath, "server", "out", "src", "capability-matrix.json");
+  const parsed = JSON.parse(await fs.promises.readFile(matrixPath, "utf8")) as CapabilityMatrixPayload;
+  if (!parsed.matrixVersion || !parsed.versions?.compilerEvidence || !Array.isArray(parsed.editorFeatures)) {
+    throw new Error("the packaged capability matrix is invalid");
+  }
+  return parsed;
+}
+
+function capabilityRows(title: string, entries: CapabilityRow[]): vscode.QuickPickItem[] {
+  const statusLabels: Record<string, string> = {
+    implemented: "Implemented and tested",
+    partial: "Partial / experimental",
+    planned: "Planned",
+    unavailable: "Unavailable",
+  };
+  return [
+    { label: title, kind: vscode.QuickPickItemKind.Separator },
+    ...entries.map((entry) => {
+      const status = statusLabels[entry.status] ?? entry.status;
+      const enabled = entry.enabled === undefined ? "" : entry.enabled ? " · enabled" : " · disabled";
+      const advertised = entry.advertised === false ? " · not advertised" : "";
+      const detail = [
+        entry.description,
+        entry.limitation ? `Limitation: ${entry.limitation}` : undefined,
+        entry.product || entry.platform ? `Platform: ${[entry.product, entry.platform].filter(Boolean).join(" — ")}` : undefined,
+        entry.followUp ? `Follow-up: ${entry.followUp}` : undefined,
+        entry.evidence?.length ? `Evidence: ${entry.evidence.join("; ")}` : "No automated evidence recorded.",
+      ].filter(Boolean).join("\n");
+      return {
+        label: `${entry.label}  ·  ${status}`,
+        description: `${entry.id}${enabled}${advertised}`,
+        detail,
+      };
+    }),
+  ];
+}
 
 let client: LanguageClient | undefined;
 let output: vscode.OutputChannel;
 let statusItem: vscode.StatusBarItem;
+let completionTimeoutNoticeShown = false;
+type CompilerRuntimeStatus = "checking" | "supported" | "missing" | "unsupported";
+const compilerRuntimeStatusByFolder = new Map<string, CompilerRuntimeStatus>();
+const compilerRuntimeDetailsByFolder = new Map<string, { path?: string | undefined; version?: string | undefined }>();
+const compilerValidationByFolder = new Map<string, Promise<boolean>>();
+const compilerValidationGenerationByFolder = new Map<string, number>();
+const lastCompilerWarningByFolder = new Map<string, string>();
+let trustNoticeShown = false;
+let startupCommandPromptShown = false;
+let cloudOptInPromptShown = false;
+let optionalEngineWorkspaceRoot: string | undefined;
+let localInlineEngineInitialized = false;
+let aiInlinePipelineInitialized = false;
 
 let statusBaseIcon = "$(rocket)";
 const STATUS_LABEL = "Vitte";
 let statusLanguageSuffix = "";
 let statusBaseTooltip = "Vitte Language Server";
+let statusCompilerText = "";
+let statusCompilerTooltip = "Compiler: not checked";
+let statusProjectText = "";
+let statusProjectTooltip = "Project: no active workspace folder";
+let statusProjectName = "";
 let statusHealthIcon = "";
+let statusHealthColor: vscode.ThemeColor | undefined;
 let statusHealthTooltip = "";
 let statusOverrideText: string | undefined;
 let statusOverrideTooltip: string | undefined;
@@ -85,10 +178,8 @@ const OFFLINE_STATUS_BG = new vscode.ThemeColor("statusBarItem.warningBackground
 let offlineRetryTimer: NodeJS.Timeout | undefined;
 let offlineRetryMs = 60000;
 let lastActivationContext: vscode.ExtensionContext | undefined;
-let editorLintCollection: vscode.DiagnosticCollection | undefined;
 let syntaxLintCollection: vscode.DiagnosticCollection | undefined;
 let offlineSince: number | undefined;
-const formatOnSaveInFlight = new Set<string>();
 const syntaxLintTimers = new Map<string, NodeJS.Timeout>();
 const syntaxLintSeq = new Map<string, number>();
 const syntaxLintProcByDoc = new Map<string, cp.ChildProcess>();
@@ -105,9 +196,6 @@ let configRestartTimer: NodeJS.Timeout | undefined;
 let extensionShuttingDown = false;
 let activationStartedAt = Date.now();
 const completionLatencyWindowMs: number[] = [];
-const completionStreamingCachePrefix = new Map<string, { items: vscode.CompletionItem[]; ts: number }>();
-const completionStreamingCacheContext = new Map<string, { items: vscode.CompletionItem[]; ts: number }>();
-const completionStreamingCacheDocument = new Map<string, { items: vscode.CompletionItem[]; ts: number }>();
 const completionStreamingInFlight = new Map<string, Promise<void>>();
 const completionPagingState = new Map<string, { page: number; ts: number }>();
 const completionAstFingerprintByDoc = new Map<string, string>();
@@ -126,14 +214,10 @@ let localInlineEngine: LocalInlineEngine | undefined;
 let aiInlinePipeline: AiInlinePipeline | undefined;
 const localInlineReindexTimers = new Map<string, NodeJS.Timeout>();
 let suggestionEngineModeSuffix = "local";
-let completionIdlePrefetchTimer: NodeJS.Timeout | undefined;
-let completionPrefetchInFlight = false;
-let completionPrefetchExpectedKey: string | undefined;
 const typingSpeedByDoc = new Map<string, { lastEditAt: number; intervalEwmaMs: number }>();
 const completionRequestStartedAt = new Map<string, number>();
 const completionRequestRefreshed = new Map<string, boolean>();
 const completionFirstUsableMarked = new Set<string>();
-const completionLspNegativeCache = new Map<string, { timeouts: number; until: number }>();
 const completionStreamingFirstPaintMs: number[] = [];
 const completionStreamingEnrichMs: number[] = [];
 const completionFirstUsableMs: number[] = [];
@@ -151,10 +235,6 @@ let completionPendingRejectedItems: vscode.CompletionItem[] = [];
 const completionShownBySource = new Map<string, number>();
 const completionAcceptedBySource = new Map<string, number>();
 const completionStickyAcceptedByDoc = new Map<string, string[]>();
-let completionCacheRequestCount = 0;
-let completionCacheHitCount = 0;
-let completionPrefetchRequestCount = 0;
-let completionPrefetchHitCount = 0;
 let completionColdStartCount = 0;
 const completionColdStartMs: number[] = [];
 const completionStableListMs: number[] = [];
@@ -162,11 +242,7 @@ const completionNoRefreshStrictMs: number[] = [];
 const completionShadowAgreement: number[] = [];
 const completionShadowDrift: number[] = [];
 const completionOpenedAtByDoc = new Map<string, number>();
-let completionCacheEvictionCount = 0;
-let completionCachePressureEvents = 0;
-let lastCachePressureLogAt = 0;
 let completionFallbackTimeoutCount = 0;
-let completionFallbackNegativeCacheCount = 0;
 let completionFallbackOfflineCount = 0;
 let completionFallbackCancelCount = 0;
 let lastDiagSchemaSignature = "";
@@ -388,95 +464,6 @@ function shouldKeepSuggestionWithDiagnosticContext(
   return false;
 }
 
-function mapEstimatedMb(map: Map<string, { items: vscode.CompletionItem[]; ts: number }>): number {
-  let bytes = 0;
-  for (const [k, v] of map) {
-    bytes += k.length * 2;
-    bytes += 16;
-    for (const it of v.items) {
-      const lbl = typeof it.label === "string" ? it.label : it.label.label;
-      bytes += lbl.length * 2 + 64;
-    }
-  }
-  return bytes / (1024 * 1024);
-}
-
-function touchMapEntry<K, V>(map: Map<K, V>, key: K, value: V): void {
-  if (map.has(key)) map.delete(key);
-  map.set(key, value);
-}
-
-function evictLruEntries<K, V>(map: Map<K, V>, maxEntries: number): number {
-  let evicted = 0;
-  while (map.size > maxEntries) {
-    const oldest = map.keys().next().value;
-    if (oldest === undefined) break;
-    map.delete(oldest);
-    evicted += 1;
-  }
-  return evicted;
-}
-
-function trimCompletionCaches(maxEntries: number, softMemoryMb: number): void {
-  const beforePrefix = completionStreamingCachePrefix.size;
-  const beforeContext = completionStreamingCacheContext.size;
-  const beforeDocument = completionStreamingCacheDocument.size;
-  completionCacheEvictionCount += evictLruEntries(completionStreamingCachePrefix, maxEntries);
-  completionCacheEvictionCount += evictLruEntries(completionStreamingCacheContext, maxEntries);
-  completionCacheEvictionCount += evictLruEntries(completionStreamingCacheDocument, maxEntries);
-
-  const rssMb = process.memoryUsage().rss / (1024 * 1024);
-  const cacheMb = mapEstimatedMb(completionStreamingCachePrefix)
-    + mapEstimatedMb(completionStreamingCacheContext)
-    + mapEstimatedMb(completionStreamingCacheDocument);
-  if (rssMb <= softMemoryMb && cacheMb <= Math.max(8, softMemoryMb * 0.25)) return;
-
-  completionCachePressureEvents += 1;
-  let target = Math.max(32, Math.floor(maxEntries * 0.8));
-  if (rssMb > softMemoryMb * 1.5) {
-    target = Math.max(32, Math.floor(maxEntries * 0.6));
-  }
-  if (rssMb > softMemoryMb * 2.0) {
-    target = Math.max(16, Math.floor(maxEntries * 0.35));
-  }
-  completionCacheEvictionCount += evictLruEntries(completionStreamingCachePrefix, target);
-  completionCacheEvictionCount += evictLruEntries(completionStreamingCacheContext, target);
-  completionCacheEvictionCount += evictLruEntries(completionStreamingCacheDocument, target);
-
-  const evictedTotal = (beforePrefix - completionStreamingCachePrefix.size)
-    + (beforeContext - completionStreamingCacheContext.size)
-    + (beforeDocument - completionStreamingCacheDocument.size);
-  if (evictedTotal > 0 && (Date.now() - lastCachePressureLogAt) > 30000) {
-    lastCachePressureLogAt = Date.now();
-    obsLog("completion.cache.pressure.trim", "warn", {
-      rssMb: Number(rssMb.toFixed(1)),
-      cacheMb: Number(cacheMb.toFixed(1)),
-      maxEntries,
-      target,
-      evictedTotal,
-      pressureEvents: completionCachePressureEvents,
-    });
-  }
-}
-
-function getValidCacheItems(
-  map: Map<string, { items: vscode.CompletionItem[]; ts: number }>,
-  key: string,
-  ttlMs: number,
-): vscode.CompletionItem[] {
-  const now = Date.now();
-  const entry = map.get(key);
-  if (!entry) return [];
-  if ((now - entry.ts) > ttlMs) {
-    map.delete(key);
-    return [];
-  }
-  // touch for LRU behavior
-  map.delete(key);
-  map.set(key, entry);
-  return entry.items;
-}
-
 function clearCacheMapByUriPrefix(
   map: Map<string, unknown>,
   uriPrefix: string,
@@ -498,9 +485,6 @@ function clearSetByUriPrefix(
 function invalidateCompletionCachesForDocument(document: vscode.TextDocument): void {
   const uriPrefix = `${document.uri.toString()}#`;
   const inlinePrefix = `${document.uri.toString()}::`;
-  clearCacheMapByUriPrefix(completionStreamingCachePrefix, uriPrefix);
-  clearCacheMapByUriPrefix(completionStreamingCacheContext, uriPrefix);
-  clearCacheMapByUriPrefix(completionStreamingCacheDocument, uriPrefix);
   clearCacheMapByUriPrefix(completionStreamingInFlight, uriPrefix);
   clearCacheMapByUriPrefix(completionPagingState, uriPrefix);
   clearCacheMapByUriPrefix(completionTop1StableByKey, uriPrefix);
@@ -514,9 +498,6 @@ function invalidateCompletionCachesForDocument(document: vscode.TextDocument): v
 }
 
 function resetSuggestionRuntimeState(): void {
-  completionStreamingCachePrefix.clear();
-  completionStreamingCacheContext.clear();
-  completionStreamingCacheDocument.clear();
   completionStreamingInFlight.clear();
   completionPagingState.clear();
   completionLoadNextPageKey = undefined;
@@ -526,7 +507,6 @@ function resetSuggestionRuntimeState(): void {
   inlineSuggestionCycleByKey.clear();
   inlineNextEditBoostByDoc.clear();
   completionStickyAcceptedByDoc.clear();
-  completionLspNegativeCache.clear();
   completionRequestStartedAt.clear();
   completionRequestRefreshed.clear();
   completionFirstUsableMarked.clear();
@@ -552,16 +532,8 @@ function resetSuggestionRuntimeState(): void {
   completionPendingRejectedItems = [];
   completionShownBySource.clear();
   completionAcceptedBySource.clear();
-  completionCacheRequestCount = 0;
-  completionCacheHitCount = 0;
-  completionPrefetchRequestCount = 0;
-  completionPrefetchHitCount = 0;
   completionColdStartCount = 0;
-  completionCacheEvictionCount = 0;
-  completionCachePressureEvents = 0;
-  lastCachePressureLogAt = 0;
   completionFallbackTimeoutCount = 0;
-  completionFallbackNegativeCacheCount = 0;
   completionFallbackOfflineCount = 0;
   completionFallbackCancelCount = 0;
   completionTraceActiveByKey.clear();
@@ -623,76 +595,6 @@ function scheduleAstCacheInvalidation(document: vscode.TextDocument, invalidateO
     completionAstRefreshTimers.delete(key);
   }, invalidateOnChange ? 220 : 60);
   completionAstRefreshTimers.set(key, timer);
-}
-
-function scheduleCompletionIdlePrefetch(editor: vscode.TextEditor | undefined): void {
-  if (!editor) return;
-  const cfg = vscode.workspace.getConfiguration("vitte");
-  const enabled = cfg.get<boolean>("suggestions.idlePrefetch", true);
-  if (!enabled) return;
-  const radius = Math.max(0, Math.min(6, cfg.get<number>("suggestions.prefetchLineRadius", 1)));
-  const directional = cfg.get<boolean>("suggestions.prefetchDirectional", true);
-  if (completionIdlePrefetchTimer) clearTimeout(completionIdlePrefetchTimer);
-  completionIdlePrefetchTimer = setTimeout(() => {
-    void (async () => {
-      if (completionPrefetchInFlight) return;
-      completionPrefetchInFlight = true;
-      try {
-        const doc = editor.document;
-        const base = editor.selection.active;
-        const positions: vscode.Position[] = [];
-        const direction = cfg.get<"forward" | "backward">("suggestions.prefetchDirection", "forward");
-        const deltas = directional
-          ? (direction === "forward"
-            ? [0, 1, 2, -1, 3, -2]
-            : [0, -1, -2, 1, -3, 2])
-          : [];
-        if (directional) {
-          for (const d of deltas) {
-            if (Math.abs(d) > radius) continue;
-            const line = base.line + d;
-            if (line < 0 || line >= doc.lineCount) continue;
-            const lineLen = doc.lineAt(line).text.length;
-            const character = Math.min(base.character, lineLen);
-            positions.push(new vscode.Position(line, character));
-          }
-        } else {
-          for (let delta = -radius; delta <= radius; delta += 1) {
-            const line = base.line + delta;
-            if (line < 0 || line >= doc.lineCount) continue;
-            const lineLen = doc.lineAt(line).text.length;
-            const character = Math.min(base.character, lineLen);
-            positions.push(new vscode.Position(line, character));
-          }
-        }
-        completionPrefetchRequestCount += positions.length;
-        for (const pos of positions) {
-          completionPrefetchExpectedKey = getCompletionRequestKey(doc, pos);
-          await vscode.commands.executeCommand<vscode.CompletionList | vscode.CompletionItem[]>(
-            "vscode.executeCompletionItemProvider",
-            doc.uri,
-            pos,
-          );
-        }
-      } catch {
-        // Best-effort prefetch.
-      } finally {
-        completionPrefetchExpectedKey = undefined;
-        completionPrefetchInFlight = false;
-      }
-    })();
-  }, 180);
-}
-
-function seedDedupKey(item: vscode.CompletionItem): string {
-  const label = (typeof item.label === "string" ? item.label : item.label.label).trim().toLowerCase();
-  const kind = String(item.kind ?? 0);
-  const insert = typeof item.insertText === "string"
-    ? item.insertText
-    : item.insertText instanceof vscode.SnippetString
-      ? item.insertText.value
-      : "";
-  return `${label}|${kind}|${insert.replace(/\s+/g, " ").trim().toLowerCase()}`;
 }
 
 function pushWindowSample(target: number[], value: number, max = 256): void {
@@ -966,7 +868,7 @@ function inlineNextEditCandidate(document: vscode.TextDocument, position: vscode
 function readLocalInlineEngineOptions(): LocalInlineEngineOptions {
   const cfg = vscode.workspace.getConfiguration("vitte");
   return {
-    enabled: cfg.get<boolean>("suggestions.localEngine.enabled", true),
+    enabled: cfg.get<boolean>("suggestions.localEngine.enabled", false),
     maxFiles: Math.max(50, Math.min(50000, cfg.get<number>("suggestions.localEngine.maxFiles", 6000))),
     maxFileSizeKB: Math.max(16, Math.min(8192, cfg.get<number>("suggestions.localEngine.maxFileSizeKB", 256))),
     maxSuggestions: Math.max(1, Math.min(24, cfg.get<number>("suggestions.localEngine.inlineTopK", 8))),
@@ -1017,7 +919,7 @@ function readAiInlinePipelineOptions(): AiInlinePipelineOptions {
 
 function updateSuggestionEngineModeSuffix(): void {
   const cfg = vscode.workspace.getConfiguration("vitte");
-  const inline = cfg.get<boolean>("suggestions.ghostTextTop1Stable", true);
+  const inline = cfg.get<boolean>("suggestions.ghostTextTop1Stable", false);
   const ai = cfg.get<boolean>("suggestions.aiPipeline.enabled", false);
   const backend = cfg.get<boolean>("suggestions.aiPipeline.backendEnabled", false);
   const localOnly = cfg.get<boolean>("suggestions.aiPipeline.localOnly", true);
@@ -1039,7 +941,7 @@ async function ensureCloudOptInIfNeeded(): Promise<void> {
   const optIn = cfg.get<boolean>("suggestions.aiPipeline.cloudOptIn", false);
   if (!enabled || !backend || localOnly || optIn) return;
   const choice = await vscode.window.showWarningMessage(
-    "Vitte AI cloud backend is configured but disabled until explicit opt-in.",
+    "Cloud suggestions send up to 320 characters before the cursor, import names, and selected local source snippets (up to 700 characters each) to the configured endpoint. Enable only if this workspace's code may be shared.",
     "Enable Cloud",
     "Keep Local-Only",
   );
@@ -1104,21 +1006,16 @@ function getStreamingCompletionStats(): {
   acceptanceRate: number;
   cancelRate: number;
   acceptanceBySource: string;
-  cacheHitRate: number;
-  prefetchHitRate: number;
   coldStartCount: number;
   coldStartP50Ms: number;
   coldStartP95Ms: number;
   stableListP50Ms: number;
   stableListP95Ms: number;
-  cacheEvictions: number;
-  cachePressureEvents: number;
   firstUsableP50Ms: number;
   firstUsableP95Ms: number;
   noRefreshStrictP50Ms: number;
   noRefreshStrictP95Ms: number;
   fallbackTimeoutCount: number;
-  fallbackNegativeCacheCount: number;
   fallbackOfflineCount: number;
   fallbackCancelCount: number;
   shadowAgreementP50: number;
@@ -1128,8 +1025,6 @@ function getStreamingCompletionStats(): {
 } {
   const total = Math.max(1, completionStreamingTotalCount);
   const totalShown = Math.max(1, completionSuggestionShownCount);
-  const cacheReq = Math.max(1, completionCacheRequestCount);
-  const prefetchReq = Math.max(1, completionPrefetchRequestCount);
   const acceptanceBySource = ["local", "cache", "lsp", "plugin", "unknown"]
     .map((src) => {
       const shown = completionShownBySource.get(src) ?? 0;
@@ -1157,21 +1052,16 @@ function getStreamingCompletionStats(): {
     acceptanceRate: completionSuggestionAcceptedCount / totalShown,
     cancelRate: completionSuggestionCanceledCount / totalShown,
     acceptanceBySource,
-    cacheHitRate: completionCacheHitCount / cacheReq,
-    prefetchHitRate: completionPrefetchHitCount / prefetchReq,
     coldStartCount: completionColdStartCount,
     coldStartP50Ms: percentileLocal(completionColdStartMs, 0.5),
     coldStartP95Ms: percentileLocal(completionColdStartMs, 0.95),
     stableListP50Ms: percentileLocal(completionStableListMs, 0.5),
     stableListP95Ms: percentileLocal(completionStableListMs, 0.95),
-    cacheEvictions: completionCacheEvictionCount,
-    cachePressureEvents: completionCachePressureEvents,
     firstUsableP50Ms: percentileLocal(completionFirstUsableMs, 0.5),
     firstUsableP95Ms: percentileLocal(completionFirstUsableMs, 0.95),
     noRefreshStrictP50Ms: percentileLocal(completionNoRefreshStrictMs, 0.5),
     noRefreshStrictP95Ms: percentileLocal(completionNoRefreshStrictMs, 0.95),
     fallbackTimeoutCount: completionFallbackTimeoutCount,
-    fallbackNegativeCacheCount: completionFallbackNegativeCacheCount,
     fallbackOfflineCount: completionFallbackOfflineCount,
     fallbackCancelCount: completionFallbackCancelCount,
     shadowAgreementP50: percentileLocal(completionShadowAgreement, 0.5),
@@ -1200,24 +1090,34 @@ export interface ExtensionApi {
     restart: true;
     runAction: true;
     serverResolutionTestHook: true;
+    shutdownTestHook: true;
   };
   getStatusText(): string;
   getStatusTooltip(): string;
   getClientState(): ClientState | undefined;
   runAction(action: string): Promise<void>;
   restart(): Promise<void>;
+  shutdownForTest(): Promise<void>;
+  resolveRuntimeForTest(uri: string): Promise<{ found: boolean; cliPath?: string }>;
   resolveServerModuleForTest(ctx: Pick<vscode.ExtensionContext, "asAbsolutePath">): string;
 }
 
 const LANGUAGES = ["vitte", "vit"] as const;
+const VITTE_FILE_EXTENSION = /\.(?:vit|vitl|vitte)$/i;
+const SUPPORTED_SERVER_VERSION = "2.3.0";
 const WATCH_PATTERNS = [
-  "**/*.{vitte,vit}",
+  "**/*.{vitte,vit,vitl}",
   "**/vitte.toml",
+  "**/.vitte/config",
+  "**/vitte.config.json",
+  "**/.vitte/config.json",
   "**/.vitteconfig"
 ] as const;
 const LANGUAGE_SET = new Set<string>(LANGUAGES);
 const RESTART_RELEVANT_CONFIG_KEYS = [
   "vitte.serverPath",
+  "vitte.lsp.path",
+  "vitte.lsp.args",
   "vitte.server.offline",
   "vitte.server.offlinePermanent",
   "vitte.requestTimeoutMs",
@@ -1228,11 +1128,123 @@ const RESTART_RELEVANT_CONFIG_KEYS = [
   "vitte.indexerCacheEnabled",
   "vitte.channel",
   "vitte.features",
-  "vitte.lsp.path",
-  "vitte.lang",
+  "vitte.compiler.path",
+  "vitte.toolchain.root",
+  "vitte.toolchainPath",
+  "vitte.project.root",
   "vitte.policy.path",
   "vitte.policy.json",
 ] as const;
+
+function isRelevantVitteContext(): boolean {
+  if (process.env.VSCODE_TESTING === "1") return true;
+  if (vscode.workspace.textDocuments.some(isVitteDocument)) return true;
+
+  const activationMarkers = ["vitte.config.json", path.join(".vitte", "config.json")];
+  return (vscode.workspace.workspaceFolders ?? []).some((folder) => {
+    const cfg = vscode.workspace.getConfiguration("vitte", folder.uri);
+    const configuredRoot = cfg.get<string>("project.root", "").trim();
+    if (configuredRoot) {
+      try {
+        if (fs.statSync(expandToolPath(configuredRoot, folder.uri.fsPath)).isDirectory()) return true;
+      } catch { /* invalid override is reported by settings validation */ }
+    }
+    return Boolean(detectVitteProject(folder.uri.fsPath))
+      || activationMarkers.some((marker) => fs.existsSync(path.join(folder.uri.fsPath, marker)));
+  });
+}
+
+async function hasRelevantVitteContext(): Promise<boolean> {
+  if (isRelevantVitteContext()) return true;
+  const exclusions = "**/{node_modules,.git,out,build,target}/**";
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    for (const pattern of ["**/vitte.toml", "**/.vitte/config", "**/vitte.config.json", "**/.vitte/config.json"]) {
+      try {
+        if ((await vscode.workspace.findFiles(new vscode.RelativePattern(folder, pattern), exclusions, 1)).length > 0) return true;
+      } catch { /* unsupported workspace providers can still activate through a Vitte source file */ }
+    }
+  }
+  return false;
+}
+
+async function initializeOptionalSuggestionEngines(context: vscode.ExtensionContext): Promise<void> {
+  if (!vscode.workspace.isTrusted || !isRelevantVitteContext()) return;
+
+  const configuredRoot = vscode.workspace.getConfiguration("vitte").get<string>("project.root", "").trim();
+  const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  const root = configuredRoot ? expandToolPath(configuredRoot, workspaceRoot) : workspaceRoot;
+  if (optionalEngineWorkspaceRoot !== root) {
+    localInlineEngine?.dispose();
+    localInlineEngine = undefined;
+    localInlineEngineInitialized = false;
+    aiInlinePipeline?.dispose();
+    aiInlinePipeline = undefined;
+    aiInlinePipelineInitialized = false;
+    optionalEngineWorkspaceRoot = root;
+  }
+
+  const localOptions = readLocalInlineEngineOptions();
+  if (!localOptions.enabled) {
+    localInlineEngine?.dispose();
+    localInlineEngine = undefined;
+    localInlineEngineInitialized = false;
+  } else {
+    localInlineEngine ??= new LocalInlineEngine(localOptions);
+  }
+  if (localInlineEngine && !localInlineEngineInitialized) {
+    await localInlineEngine.initialize(context);
+    localInlineEngineInitialized = true;
+  }
+
+  const aiOptions = readAiInlinePipelineOptions();
+  if (!aiOptions.enabled) {
+    aiInlinePipeline?.dispose();
+    aiInlinePipeline = undefined;
+    aiInlinePipelineInitialized = false;
+  } else {
+    aiInlinePipeline ??= new AiInlinePipeline(aiOptions);
+  }
+  if (aiInlinePipeline && !aiInlinePipelineInitialized) {
+    await aiInlinePipeline.initialize();
+    aiInlinePipelineInitialized = true;
+  }
+  updateSuggestionEngineModeSuffix();
+}
+
+async function ensureLanguageServices(context: vscode.ExtensionContext, reason: string): Promise<boolean> {
+  if (extensionShuttingDown) return false;
+  if (!(await hasRelevantVitteContext())) {
+    setStatusBase("$(circle-slash)", uiText("Vitte language server: waiting for a Vitte project", "Serveur de langage Vitte : en attente d’un projet Vitte"));
+    return false;
+  }
+  if (!vscode.workspace.isTrusted) {
+    setOfflineStatus("Workspace is untrusted; Vitte language services and project tools are paused.", false);
+    if (!trustNoticeShown) {
+      trustNoticeShown = true;
+      output.appendLine(`[workspace-trust] paused language services after ${reason}; no project tool was executed`);
+      void vscode.window.showWarningMessage(
+        "Vitte language services are paused in Restricted Mode. Trust this workspace to start the language server and compiler diagnostics.",
+        "Manage Workspace Trust",
+      ).then((choice) => choice === "Manage Workspace Trust"
+        ? vscode.commands.executeCommand("workbench.action.manageTrust")
+        : undefined);
+    }
+    return false;
+  }
+
+  trustNoticeShown = false;
+  await initializeOptionalSuggestionEngines(context);
+  if (!cloudOptInPromptShown) {
+    cloudOptInPromptShown = true;
+    void ensureCloudOptInIfNeeded();
+  }
+  const started = await startClient(context);
+  if (started && !startupCommandPromptShown && vscode.workspace.getConfiguration("vitte").get<boolean>("notifications.showStartupCommands", false)) {
+    startupCommandPromptShown = true;
+    void showStartupCommandPrompt(context);
+  }
+  return started;
+}
 
 interface CommandMenuEntry {
   label: string;
@@ -1270,16 +1282,30 @@ function obsLog(event: string, lvl: ObsLevel = "info", data?: Record<string, unk
     lvl,
   };
   if (requestId) entry.requestId = requestId;
-  if (data && Object.keys(data).length > 0) entry.data = data;
+  if (data && Object.keys(data).length > 0) entry.data = redactStructuredLogData(data) as Record<string, unknown>;
   obsHistory.push(entry);
   if (obsHistory.length > OBS_HISTORY_MAX) {
     obsHistory.splice(0, obsHistory.length - OBS_HISTORY_MAX);
   }
   try {
-    output.appendLine(`[obs] ${JSON.stringify(entry)}`);
+    output.appendLine(`[obs] ${redactLogText(JSON.stringify(entry))}`);
   } catch {
     // noop: output channel may not be ready during very early activation
   }
+}
+
+function redactStructuredLogData(value: unknown): unknown {
+  if (typeof value === "string") return redactLogText(value);
+  if (Array.isArray(value)) return value.map(redactStructuredLogData);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      key,
+      /(?:access[_-]?token|refresh[_-]?token|authorization|password|passwd|secret|api[_-]?key)/i.test(key)
+        ? "[redacted]"
+        : redactStructuredLogData(item),
+    ]));
+  }
+  return value;
 }
 
 function readNumberSetting(cfg: vscode.WorkspaceConfiguration, key: string, fallback: number): number {
@@ -1289,7 +1315,8 @@ function readNumberSetting(cfg: vscode.WorkspaceConfiguration, key: string, fall
 }
 
 function validateRuntimeSettings(): string[] {
-  const cfg = vscode.workspace.getConfiguration("vitte");
+  const activeUri = vscode.window.activeTextEditor?.document.uri;
+  const cfg = vscode.workspace.getConfiguration("vitte", activeUri);
   const issues: string[] = [];
 
   const topN = readNumberSetting(cfg, "suggestions.topN", 50);
@@ -1330,20 +1357,69 @@ function validateRuntimeSettings(): string[] {
     issues.push(`vitte.syntax.liveDiagnosticsDelayMs (${liveDelayMs}) is outside supported range [60..2000].`);
   }
 
+  const activeFolder = activeUri ? vscode.workspace.getWorkspaceFolder(activeUri) : undefined;
+  const workspaceRoot = activeFolder?.uri.fsPath ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  const resolveConfiguredPath = (raw: string): string => expandToolPath(raw, workspaceRoot);
   const serverPath = cfg.get<string>("serverPath", "").trim();
-  if (serverPath && !fs.existsSync(serverPath)) {
-    issues.push(`vitte.serverPath points to a missing file: ${serverPath}`);
+  if (serverPath) {
+    const resolved = resolveConfiguredPath(serverPath);
+    try {
+      if (!fs.statSync(resolved).isFile()) issues.push("vitte.serverPath must point to a JavaScript module file.");
+      else if (!/\.(?:c?js|mjs)$/i.test(resolved)) issues.push("vitte.serverPath must use .js, .cjs, or .mjs.");
+    } catch { issues.push(`vitte.serverPath does not exist: ${resolved}`); }
+  }
+  for (const key of ["lsp.path", "compiler.path"] as const) {
+    const raw = cfg.get<string>(key, "").trim();
+    if (!raw) continue;
+    const resolved = resolveConfiguredPath(raw);
+    try {
+      if (!fs.statSync(resolved).isFile()) issues.push(`vitte.${key} must point to a file.`);
+      else if (process.platform !== "win32" && (fs.statSync(resolved).mode & 0o111) === 0) {
+        issues.push(`vitte.${key} is not executable: ${resolved}`);
+      }
+    } catch { issues.push(`vitte.${key} does not exist: ${resolved}`); }
   }
   const toolchainRoot = cfg.get<string>("toolchain.root", "").trim();
-  if (toolchainRoot && !fs.existsSync(toolchainRoot)) {
-    issues.push(`vitte.toolchain.root points to a missing directory: ${toolchainRoot}`);
+  if (toolchainRoot) {
+    const resolved = resolveConfiguredPath(toolchainRoot);
+    try {
+      if (!fs.statSync(resolved).isDirectory()) issues.push("vitte.toolchain.root must point to a directory.");
+      else {
+        const compiler = path.join(resolved, "bin", process.platform === "win32" ? "vitte.exe" : "vitte");
+        if (!fs.existsSync(compiler)) issues.push(`vitte.toolchain.root must contain ${path.join("bin", process.platform === "win32" ? "vitte.exe" : "vitte")}.`);
+      }
+    }
+    catch { issues.push(`vitte.toolchain.root does not exist: ${resolved}`); }
+  }
+  const projectRoot = cfg.get<string>("project.root", "").trim();
+  if (projectRoot) {
+    const resolved = resolveConfiguredPath(projectRoot);
+    try { if (!fs.statSync(resolved).isDirectory()) issues.push("vitte.project.root must point to a directory."); }
+    catch { issues.push(`vitte.project.root does not exist: ${resolved}`); }
+  }
+  const effectiveProjectRoot = resolveProjectRoot(projectRoot, workspaceRoot, activeUri?.fsPath) ?? workspaceRoot;
+  const manifestPath = cfg.get<string>("project.manifestPath", "").trim();
+  if (manifestPath) {
+    const resolved = expandToolPath(manifestPath, effectiveProjectRoot);
+    try { if (!fs.statSync(resolved).isFile()) issues.push("vitte.project.manifestPath must point to a file."); }
+    catch { issues.push(`vitte.project.manifestPath does not exist: ${resolved}`); }
+  }
+  for (const key of ["lsp.args", "build.args", "modulePaths"] as const) {
+    const value = cfg.get<unknown>(key, []);
+    if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+      issues.push(`vitte.${key} must be an array of strings.`);
+    }
+  }
+  const trace = cfg.get<string>("trace.server", "off");
+  if (!(["off", "messages", "verbose"] as const).includes(trace as "off" | "messages" | "verbose")) {
+    issues.push("vitte.trace.server must be off, messages, or verbose.");
   }
 
   return issues;
 }
 
 function reportSettingsIssues(outputChannel: vscode.OutputChannel, phase: "activate" | "config"): void {
-  const issues = validateRuntimeSettings();
+  const issues = validateRuntimeSettings().map(redactLogText);
   const digest = issues.join(" | ");
   if (digest === lastSettingsIssueDigest) return;
   lastSettingsIssueDigest = digest;
@@ -1352,7 +1428,11 @@ function reportSettingsIssues(outputChannel: vscode.OutputChannel, phase: "activ
     outputChannel.appendLine(`[settings:${phase}] ${issue}`);
   }
   const suffix = issues.length > 1 ? ` (+${issues.length - 1} more)` : "";
-  void vscode.window.showWarningMessage(`Vitte settings validation: ${issues[0]}${suffix}`);
+  const openSettings = uiText("Open Vitte Settings", "Ouvrir les paramètres Vitte");
+  void vscode.window.showWarningMessage(uiText(`Vitte settings validation: ${issues[0]}${suffix}`, `Validation des paramètres Vitte : ${issues[0]}${suffix}`), openSettings)
+    .then((choice) => choice === openSettings
+      ? vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio vitte")
+      : undefined);
 }
 
 interface CommandShortcutConfig {
@@ -1371,16 +1451,20 @@ interface CommandMessageItem extends vscode.MessageItem {
 const DEFAULT_COMMAND_SHORTCUTS: readonly CommandShortcutConfig[] = [
   { label: "Build", command: "vitte.build", icon: "$(tools)", tooltip: "Build the workspace (vitte.build)", statusBar: true, startup: true },
   { label: "Run", command: "vitte.run", icon: "$(debug-start)", tooltip: "Build and run the entry point (vitte.run)", statusBar: true, startup: true },
-  { label: "Test", command: "vitte.test", icon: "$(beaker)", tooltip: "Execute the test suite (vitte.test)", statusBar: true, startup: true },
 ] as const;
 
 const COMMAND_MENU_ENTRIES: readonly CommandMenuEntry[] = [
+  { label: "Project actions", description: "Project detection, scaffolding and build commands", command: "vitte.projectActions" },
+  { label: "Select compiler", description: "Choose an installed or custom Vitte CLI", command: "vitte.selectRuntime" },
+  { label: "Select build target", description: "Set or clear vitte.build.target", command: "vitte.selectTarget" },
+  { label: "Status and project health", description: "Server, compiler, diagnostics and project actions", command: "vitte.showStatusMenu" },
   { label: "Project Assistant", description: "Create project/module/package", command: "vitte.projectAssistant" },
   { label: "New Project", description: "Scaffold a new Vitte project", command: "vitte.newProject" },
   { label: "New Module", description: "Scaffold a new module file", command: "vitte.newModule" },
   { label: "New Package", description: "Scaffold a new package", command: "vitte.newPackage" },
   { label: "Generate VS Code Config", description: "Create .vscode/tasks.json + launch.json", command: "vitte.generateWorkspaceConfig" },
-  { label: "Doctor", description: "check + lint + fmt + test + perf", command: "vitte.doctor" },
+  { label: "Doctor", description: "Run the compiler check supported by this workspace", command: "vitte.doctor" },
+  { label: "Capabilities and support", description: "Show tested editor, compiler, CLI and platform support", command: "vitte.showCapabilities" },
   { label: "Clean workspace", description: "Remove build outputs", command: "vitte.clean" },
   { label: "Bench workspace", description: "Run vitte.bench", command: "vitte.bench" },
   { label: "Bench extension CI", description: "Activation/memory/completion latency snapshot", command: "vitte.benchExtensionCi" },
@@ -1405,13 +1489,114 @@ const COMMAND_MENU_ENTRIES: readonly CommandMenuEntry[] = [
   { label: "Detect toolchain", description: "Scan for Vitte runtimes", command: "vitte.detectToolchain" },
 ];
 
+async function showVitteStatusMenu(): Promise<void> {
+  const serverState = client?.state === ClientState.Running ? uiText("Ready", "Prêt") : client?.state === ClientState.Starting ? uiText("Starting", "Démarrage") : uiText("Not running", "Arrêté");
+  const folder = activeStatusFolder();
+  const choices: CommandMenuItem[] = [
+    { label: uiText(`Server: ${serverState}`, `Serveur : ${serverState}`), description: statusBaseTooltip, command: "vitte.showServerLog" },
+    { label: uiText(`Compiler: ${statusCompilerText || "not selected"}`, `Compilateur : ${statusCompilerText || "non sélectionné"}`), description: statusCompilerTooltip, command: "vitte.selectRuntime" },
+    { label: uiText(`Project: ${statusProjectText || "choose a workspace folder"}`, `Projet : ${statusProjectText || "choisir un dossier de travail"}`), description: statusProjectTooltip, command: "vitte.projectActions" },
+    { label: uiText("Select compiler…", "Sélectionner le compilateur…"), description: uiText("Choose a Vitte CLI for this workspace folder", "Choisir un CLI Vitte pour ce dossier"), command: "vitte.selectRuntime" },
+    { label: uiText("Select build target…", "Sélectionner la cible…"), description: uiText("Set vitte.build.target for this workspace folder", "Définir vitte.build.target pour ce dossier"), command: "vitte.selectTarget" },
+    { label: uiText("Project actions…", "Actions du projet…"), description: uiText("Detect, scaffold, check, build or run a Vitte project", "Détecter, créer, vérifier, compiler ou exécuter un projet Vitte"), command: "vitte.projectActions" },
+    { label: uiText("Show capabilities", "Afficher les capacités"), description: uiText("See tested features and toolchain limits", "Voir les fonctions vérifiées et les limites de la chaîne d’outils"), command: "vitte.showCapabilities" },
+    { label: uiText("Restart language server", "Redémarrer le serveur de langage"), command: "vitte.restartServer" },
+    { label: uiText("Open server log", "Ouvrir le journal du serveur"), command: "vitte.showServerLog" },
+  ];
+  const selection = await vscode.window.showQuickPick(choices, {
+    title: folder ? uiText(`Vitte status — ${folder.name}`, `État Vitte — ${folder.name}`) : uiText("Vitte status", "État Vitte"),
+    placeHolder: uiText("Choose a toolchain, project action or support details", "Choisissez une chaîne d’outils, une action de projet ou les détails d’assistance"),
+    matchOnDescription: true,
+  });
+  if (selection) await vscode.commands.executeCommand(selection.command);
+}
+
+async function showVitteProjectActions(): Promise<void> {
+  const choices: CommandMenuItem[] = [
+    { label: uiText("Detect project", "Détecter le projet"), description: uiText("Inspect the active folder and CLI project configuration", "Examiner le dossier actif et la configuration du projet CLI"), command: "vitte.detectProject" },
+    { label: uiText("Project assistant", "Assistant de projet"), description: uiText("Create a project, module or package", "Créer un projet, un module ou un paquet"), command: "vitte.projectAssistant" },
+    { label: uiText("New project", "Nouveau projet"), command: "vitte.newProject" },
+    { label: uiText("New module", "Nouveau module"), command: "vitte.newModule" },
+    { label: uiText("New package", "Nouveau paquet"), command: "vitte.newPackage" },
+    { label: uiText("Generate VS Code tasks and launch configuration", "Générer les tâches et la configuration de lancement VS Code"), command: "vitte.generateWorkspaceConfig" },
+    { label: "Check", description: uiText("Run the active toolchain's check command", "Lancer la vérification de la chaîne d’outils active"), command: "vitte.check" },
+    { label: "Build", description: uiText("Build using the active compiler and project settings", "Compiler avec les réglages du projet et le compilateur actifs"), command: "vitte.build" },
+    { label: "Run", description: uiText("Build and run using the active compiler and project settings", "Compiler et exécuter avec les réglages du projet et le compilateur actifs"), command: "vitte.run" },
+    { label: uiText("Test compiler repository", "Tester le dépôt du compilateur"), description: uiText("Available only when the active compiler checkout has a Make test target", "Disponible si le dépôt du compilateur actif possède une cible Make test"), command: "vitte.test" },
+    { label: uiText("Select build target…", "Sélectionner la cible…"), command: "vitte.selectTarget" },
+    { label: uiText("Show capabilities", "Afficher les capacités"), command: "vitte.showCapabilities" },
+  ];
+  const selection = await vscode.window.showQuickPick(choices, {
+    title: uiText("Vitte project actions", "Actions du projet Vitte"),
+    placeHolder: uiText("Choose a project command", "Choisissez une commande de projet"),
+    matchOnDescription: true,
+  });
+  if (selection) await vscode.commands.executeCommand(selection.command);
+}
+
+async function selectVitteBuildTarget(requestedFolderUri?: unknown): Promise<void> {
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  let folder = typeof requestedFolderUri === "string"
+    ? folders.find((item) => item.uri.toString() === requestedFolderUri)
+    : activeStatusFolder();
+  if (!folder && folders.length === 1) folder = folders[0];
+  if (!folder && folders.length > 1) {
+    const picked = await vscode.window.showQuickPick(folders.map((item) => ({
+      label: item.name,
+      description: item.uri.fsPath,
+      folder: item,
+    })), {
+      title: uiText("Select Vitte project folder", "Sélectionner le dossier du projet Vitte"),
+      placeHolder: uiText("Build target settings are scoped to a workspace folder", "La cible de compilation est définie par dossier de travail"),
+      matchOnDescription: true,
+    });
+    folder = picked?.folder;
+  }
+
+  const config = vscode.workspace.getConfiguration("vitte", folder?.uri);
+  const current = config.get<string>("build.target", "").trim();
+  const choices: (vscode.QuickPickItem & { target?: string; input?: boolean })[] = current
+    ? [{ label: uiText(`Keep current target: ${current}`, `Conserver la cible actuelle : ${current}`), description: uiText("No setting change", "Aucun changement"), target: current }]
+    : [];
+  choices.push(
+    { label: uiText("Use host default", "Utiliser la cible de l’hôte"), description: uiText("Clear vitte.build.target", "Effacer vitte.build.target"), target: "" },
+    { label: uiText("Enter target triple…", "Saisir un triplet cible…"), description: uiText("Passed unchanged to the selected CLI as --target", "Transmis tel quel au CLI sélectionné avec --target"), input: true },
+  );
+  const selected = await vscode.window.showQuickPick(choices, {
+    title: uiText("Vitte build target", "Cible de compilation Vitte"),
+    placeHolder: uiText("The selected compiler validates whether a target is supported", "Le compilateur sélectionné vérifie si la cible est prise en charge"),
+  });
+  if (!selected || selected.target === current) return;
+  let target = selected.target;
+  if (selected.input) {
+    target = await vscode.window.showInputBox({
+      title: uiText("Vitte build target", "Cible de compilation Vitte"),
+      prompt: uiText("Enter a target triple or platform accepted by your Vitte CLI", "Saisissez un triplet cible ou une plateforme acceptée par le CLI Vitte"),
+      value: current,
+      ignoreFocusOut: true,
+      validateInput: (value) => value.trim().length === 0
+        ? uiText("Enter a target, or cancel and choose Use host default.", "Saisissez une cible ou annulez et choisissez la cible de l’hôte.")
+        : /[\r\n\0]/.test(value) ? uiText("Target must be a single line.", "La cible doit tenir sur une seule ligne.") : undefined,
+    });
+    if (target === undefined) return;
+    target = target.trim();
+  }
+  const targetScope = folder
+    ? vscode.ConfigurationTarget.WorkspaceFolder
+    : folders.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  await config.update("build.target", target ?? "", targetScope);
+  const targetText = typeof target === "string" && target.length > 0 ? target : "host default";
+  const targetTextFr = typeof target === "string" && target.length > 0 ? target : "hôte";
+  vscode.window.setStatusBarMessage(uiText(`Vitte build target: ${targetText}`, `Cible Vitte : ${targetTextFr}`), 3500);
+}
+
 let fileWatchers: vscode.FileSystemWatcher[] = [];
 let commandButtonItems: vscode.StatusBarItem[] = [];
 let commandMenuButton: vscode.StatusBarItem | undefined;
 const DIAGNOSTICS_REFRESH_KEY = "vitte.quickActions.diagRefresh";
 
 function logServerResolution(message: string): void {
-  const text = `[vitte] ${message}`;
+  const text = `[vitte] ${redactLogText(message)}`;
   output?.appendLine(text);
 }
 
@@ -1474,11 +1659,12 @@ function applyStatusBar(): void {
   let tooltipParts: string[];
 
   if (statusOverrideText !== undefined) {
-    text = statusOverrideText;
+    text = `${statusOverrideText}${statusCompilerText ? ` · ${statusCompilerText}` : ""}`;
     tooltipParts = [statusOverrideTooltip ?? statusBaseTooltip];
   } else {
     const suffix = statusLanguageSuffix ? ` (${statusLanguageSuffix})` : "";
-    text = `${statusBaseIcon} ${STATUS_LABEL}${suffix}`;
+    const compiler = statusCompilerText ? ` · ${statusCompilerText}` : "";
+    text = `${statusBaseIcon} ${STATUS_LABEL}${suffix}${compiler}`;
     tooltipParts = [statusBaseTooltip];
     if (statusOverrideTooltip) {
       tooltipParts.push(statusOverrideTooltip);
@@ -1492,25 +1678,31 @@ function applyStatusBar(): void {
     text = `${text} [${suggestionEngineModeSuffix}]`;
   }
   if (syntaxParsingInFlight > 0) {
-    text = `${text} $(sync~spin)`;
-    tooltipParts.push(`Parsing… (${syntaxParsingInFlight})`);
+    text = `${text} $(sync)`;
+    tooltipParts.push(uiText(`Parsing… (${syntaxParsingInFlight})`, `Analyse en cours… (${syntaxParsingInFlight})`));
   }
 
   if (statusHealthTooltip) {
     tooltipParts.push(statusHealthTooltip);
   }
+  if (statusCompilerTooltip) tooltipParts.push(statusCompilerTooltip);
+  if (statusProjectTooltip) tooltipParts.push(statusProjectTooltip);
 
   statusItem.text = text;
   statusItem.tooltip = tooltipParts.filter(Boolean).join("\n");
   statusItem.accessibilityInformation = {
-    label: text.replace(/\$\([^)]+\)/g, "").trim(),
+    label: [
+      statusBaseTooltip,
+      statusCompilerText,
+      statusProjectText,
+    ].filter(Boolean).join("; "),
     role: "status"
   };
   if (offlineReason) {
     statusItem.color = OFFLINE_STATUS_COLOR;
     statusItem.backgroundColor = OFFLINE_STATUS_BG;
   } else {
-    statusItem.color = undefined;
+    statusItem.color = statusHealthColor;
     statusItem.backgroundColor = undefined;
   }
 }
@@ -1538,12 +1730,6 @@ function isOfflineEnabled(): boolean {
   return vscode.workspace.getConfiguration("vitte").get<boolean>("server.offline", false);
 }
 
-function shouldFormatOnSave(doc: vscode.TextDocument): boolean {
-  if (!LANGUAGE_SET.has(doc.languageId)) return false;
-  if (doc.isUntitled) return false;
-  return vscode.workspace.getConfiguration("vitte").get<boolean>("format.onSave", false);
-}
-
 function isOfflinePermanent(): boolean {
   return vscode.workspace.getConfiguration("vitte").get<boolean>("server.offlinePermanent", false);
 }
@@ -1552,16 +1738,16 @@ function isOfflineEffective(): boolean {
   return isOfflineEnabled() || isOfflinePermanent();
 }
 
-function setOfflineStatus(reason: string): void {
+function setOfflineStatus(reason: string, notify = true): void {
   offlineReason = reason;
   offlineSince = offlineSince ?? Date.now();
-  setStatusBase("$(circle-slash)", "Vitte LSP: offline");
-  const forced = isOfflinePermanent() ? "Offline permanent (user-forced)" : "Offline";
-  const since = offlineSince ? ` since ${new Date(offlineSince).toLocaleTimeString()}` : "";
+  setStatusBase("$(circle-slash)", uiText("Vitte language server: offline", "Serveur de langage Vitte : hors ligne"));
+  const forced = isOfflinePermanent() ? uiText("Offline permanent (user-forced)", "Hors ligne permanent (forcé par l’utilisateur)") : uiText("Offline", "Hors ligne");
+  const since = offlineSince ? uiText(` since ${new Date(offlineSince).toLocaleTimeString()}`, ` depuis ${new Date(offlineSince).toLocaleTimeString()}`) : "";
   setStatusOverride(`$(circle-slash) Vitte ${forced.toUpperCase()}`, `${reason}${since}`);
   void setServerOnlineContext(false);
   logOfflineReason(reason);
-  void showOfflineBanner(reason);
+  if (notify) void showOfflineBanner(reason);
   scheduleOfflineRetry();
   void vscode.commands.executeCommand("vitte.offline.refresh");
 }
@@ -1581,14 +1767,16 @@ async function showOfflineBanner(reason: string): Promise<void> {
   const mute = vscode.workspace.getConfiguration("vitte").get<boolean>("server.offlineMuteBanner", false);
   if (mute) return;
   offlineBannerShown = true;
+  const explain = uiText("Explain Offline", "Expliquer l’état hors ligne");
+  const openSettings = uiText("Open Settings", "Ouvrir les paramètres");
   const selection = await vscode.window.showWarningMessage(
-    `Vitte server offline: ${reason}`,
-    "Explain Offline",
-    "Open Settings"
+    uiText(`Vitte server offline: ${reason}`, `Serveur Vitte hors ligne : ${reason}`),
+    explain,
+    openSettings
   );
-  if (selection === "Explain Offline") {
+  if (selection === explain) {
     await vscode.commands.executeCommand("vitte.offline.explain");
-  } else if (selection === "Open Settings") {
+  } else if (selection === openSettings) {
     void vscode.commands.executeCommand("workbench.action.openSettings", "vitte.server");
   }
 }
@@ -1607,13 +1795,15 @@ async function setOfflineMode(enabled: boolean, reason?: string): Promise<void> 
     cancelOfflineRetry();
     statusItem.color = undefined;
     statusItem.backgroundColor = undefined;
-    setStatusBase("$(rocket)", "Vitte Language Server");
+    if (client?.state === ClientState.Running) setStatusBase("$(check)", uiText("Vitte language server: ready", "Serveur de langage Vitte : prêt"));
+    else setStatusBase("$(rocket)", uiText("Vitte language server: stopped; ready to start", "Serveur de langage Vitte : arrêté, prêt à démarrer"));
     await setServerOnlineContext(true);
   }
 }
 
 function scheduleOfflineRetry(): void {
   if (extensionShuttingDown) return;
+  if (!vscode.workspace.isTrusted) return;
   if (isOfflineEffective()) return;
   const cfg = vscode.workspace.getConfiguration("vitte");
   const enabled = cfg.get<boolean>("server.autoRetry", true);
@@ -1658,7 +1848,7 @@ async function appendOfflineLog(reason: string): Promise<void> {
     const dir = path.join(base, ".vitte");
     await fs.promises.mkdir(dir, { recursive: true });
     const file = path.join(dir, "offline.log");
-    const line = `${new Date().toISOString()} ${reason}\n`;
+    const line = `${new Date().toISOString()} ${redactLogText(reason)}\n`;
     await fs.promises.appendFile(file, line, "utf8");
   } catch { /* noop */ }
 }
@@ -1669,20 +1859,110 @@ function clampNumber(value: number, min: number, max: number, fallback: number):
 }
 
 function refreshDiagnosticsStatus(): void {
-  const summary = summarizeWorkspaceDiagnostics();
+  const folder = activeStatusFolder();
+  const uris = folder
+    ? vscode.languages.getDiagnostics()
+      .filter(([uri]) => vscode.workspace.getWorkspaceFolder(uri)?.uri.toString() === folder.uri.toString())
+      .map(([uri]) => uri)
+    : [];
+  const summary = folder ? summarizeDiagnosticsForUris(uris) : summarizeWorkspaceDiagnostics();
   const level = diagnosticsLevel(summary);
   switch (level) {
     case "error":
       statusHealthIcon = "$(error)";
+      statusHealthColor = new vscode.ThemeColor("statusBarItem.errorForeground");
       break;
     case "warning":
       statusHealthIcon = "$(warning)";
+      statusHealthColor = new vscode.ThemeColor("statusBarItem.warningForeground");
       break;
     default:
       statusHealthIcon = "$(pass-filled)";
+      statusHealthColor = undefined;
   }
-  statusHealthTooltip = formatDiagnosticsSummary(summary);
+  statusHealthTooltip = folder
+    ? formatProjectDiagnostics(summary)
+    : formatDiagnosticsSummary(summary);
+  if (folder) {
+    statusProjectText = `${statusProjectName || folder.name}: ${projectHealthLabel(summary)}`;
+  }
   applyStatusBar();
+}
+
+function activeStatusFolder(): vscode.WorkspaceFolder | undefined {
+  const activeUri = vscode.window.activeTextEditor?.document.uri;
+  if (activeUri) return vscode.workspace.getWorkspaceFolder(activeUri);
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  return folders.length === 1 ? folders[0] : undefined;
+}
+
+function projectHealthLabel(summary: { errors: number; warnings: number }): string {
+  if (summary.errors > 0) return uiText(`${summary.errors} error${summary.errors === 1 ? "" : "s"}`, `${summary.errors} erreur${summary.errors === 1 ? "" : "s"}`);
+  if (summary.warnings > 0) return uiText(`${summary.warnings} warning${summary.warnings === 1 ? "" : "s"}`, `${summary.warnings} avertissement${summary.warnings === 1 ? "" : "s"}`);
+  return uiText("healthy", "sain");
+}
+
+function formatProjectDiagnostics(summary: { errors: number; warnings: number; info: number; hints: number }): string {
+  const parts = [
+    summary.errors ? uiText(`${summary.errors} error${summary.errors === 1 ? "" : "s"}`, `${summary.errors} erreur${summary.errors === 1 ? "" : "s"}`) : "",
+    summary.warnings ? uiText(`${summary.warnings} warning${summary.warnings === 1 ? "" : "s"}`, `${summary.warnings} avertissement${summary.warnings === 1 ? "" : "s"}`) : "",
+    summary.info ? uiText(`${summary.info} info${summary.info === 1 ? "" : "s"}`, `${summary.info} info${summary.info === 1 ? "" : "s"}`) : "",
+    summary.hints ? uiText(`${summary.hints} hint${summary.hints === 1 ? "" : "s"}`, `${summary.hints} suggestion${summary.hints === 1 ? "" : "s"}`) : "",
+  ].filter(Boolean);
+  return uiText(
+    `Project diagnostics: ${parts.length ? parts.join(", ") : "no issues"}`,
+    `Diagnostics du projet : ${parts.length ? parts.join(", ") : "aucun problème"}`,
+  );
+}
+
+function refreshStatusContext(): void {
+  const folder = activeStatusFolder();
+  if (!folder) {
+    statusCompilerText = "";
+    statusCompilerTooltip = uiText("Compiler: select a workspace folder", "Compilateur : sélectionnez un dossier de travail");
+    statusProjectText = "";
+    statusProjectTooltip = uiText("Project: select a Vitte workspace folder", "Projet : sélectionnez un dossier Vitte");
+    statusProjectName = "";
+    refreshDiagnosticsStatus();
+    return;
+  }
+
+  const key = folder.uri.toString();
+  const runtimeStatus = compilerRuntimeStatusByFolder.get(key);
+  if (runtimeStatus === "supported") {
+    const details = compilerRuntimeDetailsByFolder.get(key);
+    const version = details?.version;
+    statusCompilerText = version ? `CLI ${version}` : uiText("CLI ready", "CLI prêt");
+    const compilerPath = details?.path ? `\nPath: ${details.path}` : "";
+    statusCompilerTooltip = uiText(
+      `Compiler: Vitte CLI ${version ?? "version unknown"} (tested)${compilerPath}`,
+      `Compilateur : CLI Vitte ${version ?? "version inconnue"} (vérifié)${compilerPath ? `\nChemin : ${details?.path}` : ""}`,
+    );
+  } else if (runtimeStatus === "unsupported") {
+    statusCompilerText = uiText("CLI unverified", "CLI non vérifié");
+    const compilerPath = compilerRuntimeDetailsByFolder.get(key)?.path;
+    const pathLine = compilerPath ? `\nPath: ${compilerPath}` : "";
+    statusCompilerTooltip = uiText(
+      `Compiler: not verified; evidence targets ${VITTE_COMPILER_EVIDENCE_VERSION}${pathLine}`,
+      `Compilateur : non vérifié ; les preuves ciblent ${VITTE_COMPILER_EVIDENCE_VERSION}${compilerPath ? `\nChemin : ${compilerPath}` : ""}`,
+    );
+  } else if (runtimeStatus === "missing") {
+    statusCompilerText = uiText("CLI missing", "CLI introuvable");
+    statusCompilerTooltip = uiText("Compiler: not found. Run Vitte: Select Compiler or configure vitte.compiler.path.", "Compilateur : introuvable. Lancez Vitte : Select Compiler ou configurez vitte.compiler.path.");
+  } else {
+    statusCompilerText = runtimeStatus === "checking" ? uiText("CLI checking", "Vérification du CLI") : uiText("CLI not checked", "CLI non vérifié");
+    statusCompilerTooltip = uiText("Compiler: use Vitte: Select Compiler or Vitte: Detect Toolchain.", "Compilateur : utilisez Vitte : Select Compiler ou Vitte : Detect Toolchain.");
+  }
+
+  const config = vscode.workspace.getConfiguration("vitte", folder.uri);
+  const configuredRoot = config.get<string>("project.root", "").trim();
+  const activeUri = vscode.window.activeTextEditor?.document.uri;
+  const project = detectVitteProject(activeUri?.fsPath ?? folder.uri.fsPath);
+  const root = resolveProjectRoot(configuredRoot, folder.uri.fsPath, activeUri?.fsPath) ?? folder.uri.fsPath;
+  const source = configuredRoot ? "vitte.project.root" : project ? path.basename(project.configFile) : uiText("workspace folder", "dossier de travail");
+  statusProjectTooltip = uiText(`Project: ${root}\nDetected from: ${source}`, `Projet : ${root}\nDétecté depuis : ${source}`);
+  statusProjectName = path.basename(root) || folder.name;
+  refreshDiagnosticsStatus();
 }
 
 function ensureFileWatchers(context: vscode.ExtensionContext): vscode.FileSystemWatcher[] {
@@ -1690,6 +1970,33 @@ function ensureFileWatchers(context: vscode.ExtensionContext): vscode.FileSystem
     fileWatchers = WATCH_PATTERNS.map((pattern) => {
       const watcher = vscode.workspace.createFileSystemWatcher(pattern);
       context.subscriptions.push(watcher);
+      if (pattern === "**/*.{vitte,vit,vitl}") {
+        const refreshSource = (uri: vscode.Uri): void => {
+          const doc = vscode.workspace.textDocuments.find((candidate) => candidate.uri.toString() === uri.toString());
+          if (doc && isVitteDocument(doc)) scheduleLiveSyntaxDiagnostics(doc, "change");
+        };
+        context.subscriptions.push(watcher.onDidChange(refreshSource));
+        context.subscriptions.push(watcher.onDidCreate(refreshSource));
+        context.subscriptions.push(watcher.onDidDelete(refreshSource));
+      } else {
+        const refreshProject = (uri: vscode.Uri): void => {
+          const folder = vscode.workspace.getWorkspaceFolder(uri);
+          if (!folder) return;
+          const affected = vscode.workspace.textDocuments.filter((doc) =>
+            isVitteDocument(doc) && vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.toString() === folder.uri.toString(),
+          );
+          clearRuntimeLocatorCache();
+          for (const doc of affected) {
+            scheduleLiveSyntaxDiagnostics(doc, "config");
+            void validateCompilerRuntime(folder.uri).finally(() => {
+              if (vscode.workspace.textDocuments.includes(doc)) scheduleLiveSyntaxDiagnostics(doc, "config");
+            });
+          }
+        };
+        context.subscriptions.push(watcher.onDidChange(refreshProject));
+        context.subscriptions.push(watcher.onDidCreate(refreshProject));
+        context.subscriptions.push(watcher.onDidDelete(refreshProject));
+      }
       return watcher;
     });
   }
@@ -1724,9 +2031,9 @@ function updateCommandButtons(context: vscode.ExtensionContext): void {
   commandMenuButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, priority--);
   commandMenuButton.text = "$(list-selection) Vitte";
   commandMenuButton.command = "vitte.showCommandMenu";
-  commandMenuButton.tooltip = "Show additional Vitte commands";
-  commandMenuButton.name = "Vitte Command Menu";
-  commandMenuButton.accessibilityInformation = { label: "Vitte command menu", role: "button" };
+  commandMenuButton.tooltip = uiText("Show additional Vitte commands", "Afficher les autres commandes Vitte");
+  commandMenuButton.name = uiText("Vitte Command Menu", "Menu des commandes Vitte");
+  commandMenuButton.accessibilityInformation = { label: uiText("Vitte command menu", "Menu des commandes Vitte"), role: "button" };
   commandMenuButton.show();
   context.subscriptions.push(commandMenuButton);
 }
@@ -1738,9 +2045,6 @@ async function showStartupCommandPrompt(context: vscode.ExtensionContext): Promi
   const diagSummary = summarizeWorkspaceDiagnostics();
   const diagState = readDiagnosticsRefreshState(context);
   const recommendedCommands = new Set<string>();
-  if (diagSummary.errors > 0) {
-    recommendedCommands.add("vitte.test");
-  }
   if (diagState.stale || diagSummary.warnings > 0) {
     recommendedCommands.add("vitte.diagnostics.refresh");
   }
@@ -1772,10 +2076,10 @@ async function showStartupCommandPrompt(context: vscode.ExtensionContext): Promi
   }
   if (items.length === 0) return;
 
-  const moreItem: CommandMessageItem = { title: "More…" };
-  const dismissItem: CommandMessageItem = { title: "Dismiss", isCloseAffordance: true };
+  const moreItem: CommandMessageItem = { title: uiText("More…", "Autres commandes…") };
+  const dismissItem: CommandMessageItem = { title: uiText("Dismiss", "Ignorer"), isCloseAffordance: true };
   const selection = await vscode.window.showInformationMessage<CommandMessageItem>(
-    "Vitte is ready — run a command:",
+    uiText("Vitte is ready — run a command:", "Vitte est prêt — choisissez une commande :"),
     ...items,
     moreItem,
     dismissItem
@@ -1798,6 +2102,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   } catch {
     output = vscode.window.createOutputChannel("Vitte Language Server");
   }
+  const projectOutput = vscode.window.createOutputChannel("Vitte Project");
   output.appendLine("[activate] begin");
   output.appendLine("[activate] Vitte extension activated");
   obsLog("extension.activate.begin", "info", { extensionVersion: getExtensionVersion(context.extension) });
@@ -1806,25 +2111,72 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   } catch {
     statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   }
-  statusItem.name = "Vitte LSP";
-  statusItem.command = "vitte.showServerLog";
-  context.subscriptions.push(output, statusItem);
+  statusItem.name = uiText("Vitte language server, compiler and project status", "État du serveur de langage, du compilateur et du projet Vitte");
+  statusItem.command = "vitte.showStatusMenu";
+  context.subscriptions.push(output, statusItem, projectOutput);
   if (process.env.VSCODE_TESTING === "1") {
     ensureTestingWorkspaceFolder(context);
   }
-  setStatusBase("$(rocket)", "Vitte Language Server");
-  refreshDiagnosticsStatus();
+  setStatusBase(
+    isRelevantVitteContext() ? "$(gear)" : "$(circle-slash)",
+    isRelevantVitteContext()
+      ? uiText("Vitte language server: starting", "Serveur de langage Vitte : démarrage")
+      : uiText("Vitte language server: waiting for a Vitte project", "Serveur de langage Vitte : en attente d’un projet Vitte"),
+  );
+  refreshStatusContext();
   statusItem.show();
   reportSettingsIssues(output, "activate");
-  localInlineEngine = new LocalInlineEngine(readLocalInlineEngineOptions());
-  await localInlineEngine.initialize(context);
-  aiInlinePipeline = new AiInlinePipeline(readAiInlinePipelineOptions());
-  await aiInlinePipeline.initialize();
-  void ensureCloudOptInIfNeeded();
   updateSuggestionEngineModeSuffix();
   updateCommandButtons(context);
-  void showStartupCommandPrompt(context);
   void setServerOnlineContext(false);
+
+  context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => {
+    trustNoticeShown = false;
+    clearRuntimeLocatorCache();
+    void ensureLanguageServices(context, "workspace trust granted");
+  }));
+  context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
+    optionalEngineWorkspaceRoot = undefined;
+    clearRuntimeLocatorCache();
+    for (const key of new Set([
+      ...compilerRuntimeStatusByFolder.keys(),
+      ...compilerValidationByFolder.keys(),
+      ...(vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.toString()),
+    ])) {
+      compilerValidationGenerationByFolder.set(key, (compilerValidationGenerationByFolder.get(key) ?? 0) + 1);
+    }
+    compilerRuntimeStatusByFolder.clear();
+    compilerRuntimeDetailsByFolder.clear();
+    compilerValidationByFolder.clear();
+    lastCompilerWarningByFolder.clear();
+    refreshStatusContext();
+    for (const document of vscode.workspace.textDocuments) {
+      if (isVitteDocument(document)) {
+        const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+        if (folder) void validateCompilerRuntime(folder.uri);
+      }
+    }
+    if (isRelevantVitteContext()) {
+      void ensureLanguageServices(context, "workspace folders changed");
+    } else {
+      const previousClient = client;
+      void (async () => {
+        await stopLanguageClient(previousClient);
+        if (client === previousClient) client = undefined;
+        if (healthCheckTimer) clearInterval(healthCheckTimer);
+        healthCheckTimer = undefined;
+        localInlineEngine?.dispose();
+        localInlineEngine = undefined;
+        localInlineEngineInitialized = false;
+        aiInlinePipeline?.dispose();
+        aiInlinePipeline = undefined;
+        aiInlinePipelineInitialized = false;
+        await stopVitteTasks();
+        PlaygroundPanel.disposeCurrent();
+        await stopManagedProcesses();
+      })();
+    }
+  }));
 
   // Register command shortcuts early so they're available even if later init fails.
   context.subscriptions.push(
@@ -1846,9 +2198,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     })
   );
 
-  void startClient(context).catch((err) => {
+  void ensureLanguageServices(context, "activation").catch((err) => {
     const message = err instanceof Error ? err.message : String(err);
-    output.appendLine(`[activate] startClient failed: ${message}`);
+    output.appendLine(`[activate] language-service startup failed: ${message}`);
   });
   if (isOfflineEffective()) {
     void showOfflineBanner(offlineReason ?? (isOfflinePermanent()
@@ -1856,12 +2208,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       : "Offline mode is enabled (vitte.server.offline)."));
   }
 
-  editorLintCollection = vscode.languages.createDiagnosticCollection("vitte-lint");
   syntaxLintCollection = vscode.languages.createDiagnosticCollection("vitte-syntax");
-  context.subscriptions.push(editorLintCollection);
   context.subscriptions.push(syntaxLintCollection);
   context.subscriptions.push(vscode.workspace.onDidOpenTextDocument((doc) => {
-    updateEditorLint(doc);
+    if (isVitteDocument(doc)) void ensureLanguageServices(context, "Vitte document opened");
+    if (isVitteDocument(doc)) {
+      const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+      if (folder) void validateCompilerRuntime(folder.uri);
+    }
     scheduleLiveSyntaxDiagnostics(doc, "open");
     completionOpenedAtByDoc.set(doc.uri.toString(), Date.now());
     scheduleAstCacheInvalidation(doc, false);
@@ -1878,7 +2232,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     } else {
       typingSpeedByDoc.set(docKey, { lastEditAt: now, intervalEwmaMs: 180 });
     }
-    updateEditorLint(e.document);
+    // Drop compiler data immediately: any existing result and fix now refers to
+    // an older buffer version. The next CLI run checks a source snapshot.
+    clearCompilerSuggestions(docKey);
+    syntaxLintCollection?.delete(e.document.uri);
     scheduleLiveSyntaxDiagnostics(e.document, "change");
     scheduleAstCacheInvalidation(e.document, true);
     scheduleLocalInlineEngineUpdate(e.document);
@@ -1898,9 +2255,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     }
   }));
   context.subscriptions.push(vscode.workspace.onDidCloseTextDocument((doc) => {
-    editorLintCollection?.delete(doc.uri);
     syntaxLintCollection?.delete(doc.uri);
     const key = doc.uri.toString();
+    clearCompilerSuggestions(key);
     const syntaxTimer = syntaxLintTimers.get(key);
     if (syntaxTimer) {
       clearTimeout(syntaxTimer);
@@ -1932,7 +2289,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     }
   }));
   for (const doc of vscode.workspace.textDocuments) {
-    updateEditorLint(doc);
+    if (isVitteDocument(doc)) {
+      const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+      if (folder) void validateCompilerRuntime(folder.uri);
+    }
     scheduleLiveSyntaxDiagnostics(doc, "open");
     completionOpenedAtByDoc.set(doc.uri.toString(), Date.now());
     scheduleAstCacheInvalidation(doc, false);
@@ -1942,7 +2302,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   // Debug & runtime tooling
   registerDebugConfigurationProvider(context);
   registerDebugFactory(context);
-  registerRuntimeLocatorCommand(context);
+  registerRuntimeLocatorCommand(context, output);
   registerBuildTasks(context);
   registerBenchTasks(context);
   registerQuickActions(context);
@@ -1965,6 +2325,98 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   context.subscriptions.push(
     vscode.commands.registerCommand("vitte.showServerLog", () => {
       output.show(true);
+    }),
+    vscode.commands.registerCommand("vitte.showStatusMenu", () => showVitteStatusMenu()),
+    vscode.commands.registerCommand("vitte.projectActions", () => showVitteProjectActions()),
+    vscode.commands.registerCommand("vitte.selectTarget", (folderUri?: unknown) => selectVitteBuildTarget(folderUri)),
+    vscode.commands.registerCommand("vitte.detectProject", async () => {
+      const activeUri = vscode.window.activeTextEditor?.document.uri;
+      const activeFolder = activeUri ? vscode.workspace.getWorkspaceFolder(activeUri) : undefined;
+      const folders = vscode.workspace.workspaceFolders ?? [];
+      let folder = activeFolder ?? (folders.length === 1 ? folders[0] : undefined);
+      if (!folder && folders.length > 1) {
+        const selected = await vscode.window.showQuickPick(folders.map(item => ({ label: item.name, description: item.uri.fsPath, folder: item })), {
+          placeHolder: "Select the workspace folder whose Vitte project to inspect",
+        });
+        folder = selected?.folder;
+      }
+      if (!folder) {
+        void vscode.window.showInformationMessage("Vitte: open a workspace folder to inspect project detection.");
+        return;
+      }
+      const cfg = vscode.workspace.getConfiguration("vitte", folder.uri);
+      const configuredRoot = cfg.get<string>("project.root", "").trim();
+      const activePath = activeFolder?.uri.toString() === folder.uri.toString() ? activeUri?.fsPath : undefined;
+      const detected = detectVitteProject(activePath ?? folder.uri.fsPath);
+      const root = resolveProjectRoot(configuredRoot, folder.uri.fsPath, activePath) ?? folder.uri.fsPath;
+      const selectedProject = configuredRoot ? detectVitteProject(root) : detected;
+      projectOutput.clear();
+      projectOutput.appendLine(`Workspace folder: ${folder.uri.fsPath}`);
+      projectOutput.appendLine(`Project root: ${root}`);
+      projectOutput.appendLine(`Detection: ${configuredRoot ? "vitte.project.root setting" : selectedProject ? "nearest CLI project configuration" : "workspace-folder fallback"}`);
+      projectOutput.appendLine(`Configuration: ${selectedProject?.configFile ?? "none"}`);
+      projectOutput.appendLine("CLI configuration files: vitte.toml and .vitte/config.");
+      projectOutput.appendLine("vitte.config.json and .vitte/config.json can activate editor support but are not loaded by the active CLI.");
+      projectOutput.show(true);
+    }),
+    vscode.commands.registerCommand("vitte.showCapabilities", async () => {
+      const requestId = nextRequestId("capabilities");
+      let matrix: CapabilityMatrixPayload;
+      let fromLanguageServer = false;
+      try {
+        if (client?.state === ClientState.Running) {
+          matrix = await client.sendRequest<CapabilityMatrixPayload>("vitte/capabilityMatrix");
+          fromLanguageServer = true;
+        } else {
+          matrix = await readBundledCapabilityMatrix(context);
+        }
+      } catch (error) {
+        try {
+          matrix = await readBundledCapabilityMatrix(context);
+        } catch (fallbackError) {
+          const message = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+          void vscode.window.showErrorMessage(`Vitte: capability matrix is unavailable (${message}).`);
+          obsLog("command.showCapabilities.failed", "error", { message }, requestId);
+          return;
+        }
+        const detail = error instanceof Error ? error.message : String(error);
+        void vscode.window.showWarningMessage(`Vitte language server is unavailable; showing packaged capability baseline. (${detail})`);
+      }
+
+      const runtime = await locateVitteRuntime();
+      const cfg = vscode.workspace.getConfiguration("vitte");
+      matrix.editorFeatures = matrix.editorFeatures.map((feature) => feature.id === "inline-suggestions"
+        ? { ...feature, enabled: cfg.get<boolean>("suggestions.ghostTextTop1Stable", false) }
+        : feature);
+      const evidenceVersion = matrix.versions.compilerEvidence;
+      const activeVersion = runtime.versions?.cli;
+      const toolchainNotice = !runtime.found
+        ? "No Vitte CLI detected; compiler-specific behavior is unavailable in this workspace."
+        : activeVersion
+          ? activeVersion.includes(evidenceVersion)
+            ? `Detected CLI ${activeVersion}; its version matches matrix ${evidenceVersion}, but the CLI exposes no build fingerprint, so only the listed tests confirm behavior.`
+            : `Detected CLI ${activeVersion}; evidence targets ${evidenceVersion}, so compiler behavior for this CLI has not been confirmed.`
+          : `Vitte CLI detected, but its version could not be read; evidence targets ${evidenceVersion}.`;
+      const sourceNotice = fromLanguageServer
+        ? "Live language-server capability data"
+        : "Packaged baseline; live settings were not available";
+      const rows: vscode.QuickPickItem[] = [
+        { label: `Matrix ${matrix.matrixVersion}`, description: `${sourceNotice} · ${toolchainNotice}`, kind: vscode.QuickPickItemKind.Separator },
+        ...capabilityRows("Editor features", matrix.editorFeatures),
+        ...capabilityRows("Compiler frontends", matrix.compilerFrontends),
+        ...capabilityRows("CLI commands", matrix.cliCommands),
+        ...capabilityRows("Platforms", matrix.platforms),
+        ...capabilityRows("Follow-up work", matrix.followUps),
+      ];
+      const selected = await vscode.window.showQuickPick(rows, {
+        placeHolder: `${sourceNotice} · ${toolchainNotice} Select a row for its scope and evidence.`,
+        matchOnDescription: true,
+        matchOnDetail: true,
+      });
+      if (selected && "detail" in selected && selected.detail) {
+        void vscode.window.showInformationMessage(selected.detail);
+      }
+      obsLog("command.showCapabilities.done", "info", { matrixVersion: matrix.matrixVersion, fromLanguageServer }, requestId);
     }),
     vscode.commands.registerCommand("vitte.showServerMetrics", async () => {
       const requestId = nextRequestId("metrics");
@@ -2166,13 +2618,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     }),
     vscode.commands.registerCommand("vitte.inline.toggle", async () => {
       const cfg = vscode.workspace.getConfiguration("vitte");
-      const current = cfg.get<boolean>("suggestions.ghostTextTop1Stable", true);
+      const current = cfg.get<boolean>("suggestions.ghostTextTop1Stable", false);
       await cfg.update("suggestions.ghostTextTop1Stable", !current, vscode.ConfigurationTarget.Workspace);
       updateSuggestionEngineModeSuffix();
-      void vscode.window.showInformationMessage(`Vitte inline suggestions: ${!current ? "enabled" : "disabled"}.`);
+      if (!current) {
+        const choice = await vscode.window.showWarningMessage(
+          "Vitte inline suggestions are experimental and may propose heuristic code that has not been checked by the compiler.",
+          "Show Capabilities",
+        );
+        if (choice === "Show Capabilities") await vscode.commands.executeCommand("vitte.showCapabilities");
+      } else {
+        void vscode.window.showInformationMessage("Vitte inline suggestions disabled.");
+      }
     }),
-    vscode.commands.registerCommand("vitte.suggestions.refreshContext", async () => {
-      await aiInlinePipeline?.refreshWorkspaceContext();
+    vscode.commands.registerCommand("vitte.suggestions.refreshContext", () => {
       for (const doc of vscode.workspace.textDocuments) {
         if (!isVitteDocument(doc)) continue;
         void aiInlinePipeline?.upsert(doc.uri.toString(), doc.getText());
@@ -2392,13 +2851,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       const forcedBin = (options && typeof options === "object" && "bin" in options)
         ? (options as { bin?: unknown }).bin
         : undefined;
+      const compilerHelp = options && typeof options === "object" && "help" in options
+        ? (options as { help?: unknown }).help
+        : undefined;
       const bin = typeof forcedBin === "string" && forcedBin.trim().length > 0 ? forcedBin.trim() : "vitte";
       const resolved = { bin, cwd: folder };
       const rawCodeText = typeof rawCode === "string" || typeof rawCode === "number" ? String(rawCode) : "";
       const baseMessageText = typeof baseMessage === "string" && baseMessage.length > 0 ? baseMessage : "Syntax error";
       const code = normalizeDiagCode(rawCodeText);
       const baseCode = explainableDiagCode(code) ?? code;
-      const explain = baseCode ? resolveDiagnosticHelp(baseCode, lang, resolved, helpSource, explainTimeoutMs) : undefined;
+      const explain = typeof compilerHelp === "string" && compilerHelp.trim().length > 0
+        ? { help: compilerHelp, source: "local" as const }
+        : baseCode ? resolveDiagnosticHelp(baseCode, lang, resolved, helpSource, explainTimeoutMs) : undefined;
       return baseCode ? formatVitteDiagnosticMessage(baseMessageText, baseCode, explain) : baseMessageText;
     }),
     vscode.commands.registerCommand("vitte.test.getDiagnosticHelpObservability", () => diagnosticHelpObservabilitySnapshot()),
@@ -2423,29 +2887,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     vscode.commands.registerCommand("vitte.runAction", async () => {
       const pick = await vscode.window.showQuickPick([
         {
-          label: "Format document",
-          description: "editor.action.formatDocument",
-          detail: "Apply the configured formatter to the active file.",
+          label: "Format document (unavailable)",
+          description: "No canonical compatible Vitte formatter is installed.",
+          detail: "Vitte 0.1.1 does not implement `vitte fmt`; no edits will be applied.",
           action: "format",
         },
         {
-          label: "Organize imports",
-          description: "editor.action.organizeImports",
-          detail: "Trie et nettoie les imports du document courant.",
+          label: "Organize imports (unavailable)",
+          description: "Import usage and candidate uniqueness are not compiler-resolved.",
+          detail: "No imports will be changed. See Vitte: Show Capabilities.",
           action: "organizeImports",
         },
         {
-          label: "Fix all",
-          description: "source.fixAll",
-          detail: "Run available quick fixes.",
-          action: "fixAll",
+          label: "Show Vitte capabilities",
+          description: "Versioned editor and toolchain support matrix",
+          action: "capabilities",
         }
       ], { title: "Vitte: run a quick action" });
       if (!pick) return;
       await runBuiltinAction(pick.action);
     }),
     vscode.commands.registerCommand("vitte.runActionWithArgs", async () => {
-      const action = await vscode.window.showInputBox({ prompt: "Action (format | organizeImports | fixAll)", value: "format" });
+      const action = await vscode.window.showInputBox({ prompt: "Action (format | organizeImports | capabilities)", value: "format" });
       if (!action) return;
       await runBuiltinAction(action.trim());
     }),
@@ -2465,6 +2928,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       });
       if (!newName || newName === oldName) return;
 
+      let workspaceSnapshot: RenameWorkspaceSnapshot;
+      try {
+        workspaceSnapshot = await captureRenameWorkspaceSnapshot(doc.uri);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Vitte rename refused: ${String(error)}`);
+        return;
+      }
+
       const renameEdit = await vscode.commands.executeCommand<vscode.WorkspaceEdit>(
         "vscode.executeDocumentRenameProvider",
         doc.uri,
@@ -2473,29 +2944,51 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       );
       if (!renameEdit) return;
 
-      const conflicts = await detectRenameConflicts(renameEdit, newName);
-      if (conflicts.length > 0) {
-        const preview = conflicts.slice(0, 8).join(", ");
-        void vscode.window.showErrorMessage(
-          `Rename blocked: symbol '${newName}' already exists in ${conflicts.length} file(s): ${preview}${conflicts.length > 8 ? "…" : ""}`
-        );
+      const changedDuringResolve = await validateRenameWorkspaceSnapshot(workspaceSnapshot, doc.uri);
+      if (changedDuringResolve) {
+        void vscode.window.showErrorMessage(`Vitte rename cancelled: ${changedDuringResolve}`);
         return;
       }
 
       const preview = summarizeWorkspaceEditDetailed(renameEdit);
+      let snapshots: Map<string, RenameDocumentSnapshot>;
+      try {
+        snapshots = await captureWorkspaceEditSnapshots(renameEdit);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Vitte rename refused: ${String(error)}`);
+        return;
+      }
+      const staleEdit = await validateWorkspaceEditSnapshot(renameEdit, oldName, newName, snapshots);
+      if (staleEdit) {
+        void vscode.window.showErrorMessage(`Vitte rename refused: ${staleEdit}`);
+        return;
+      }
+      const previewItems = await buildRenamePreviewItems(renameEdit, oldName, newName);
+      const selection = await vscode.window.showQuickPick<RenamePreviewItem>(previewItems, {
+        title: `Vitte rename preview · ${preview.fileCount} file(s), ${preview.editCount} edit(s)`,
+        placeHolder: "Review every affected file and edit; choose Apply all to continue",
+        matchOnDescription: true,
+        matchOnDetail: true,
+      });
+      if (selection?.action !== "apply") return;
       const choice = await vscode.window.showInformationMessage(
-        `Rename preview: ${preview.fileCount} file(s), ${preview.editCount} edit(s). ${preview.details.join(" | ")}`,
+        `Apply rename '${oldName}' → '${newName}' in ${preview.fileCount} file(s)?`,
+        { modal: true },
         "Apply",
         "Cancel"
       );
       if (choice !== "Apply") return;
 
-      const snapshots = await captureWorkspaceEditSnapshots(renameEdit);
+      const changedDuringPreview = await validateRenameWorkspaceSnapshot(workspaceSnapshot, doc.uri)
+        ?? await validateWorkspaceEditSnapshot(renameEdit, oldName, newName, snapshots);
+      if (changedDuringPreview) {
+        void vscode.window.showErrorMessage(`Vitte rename cancelled: ${changedDuringPreview}`);
+        return;
+      }
       try {
         const ok = await vscode.workspace.applyEdit(renameEdit);
-        if (!ok) throw new Error("applyEdit returned false");
+        if (!ok) throw new Error("VS Code rejected the workspace edit");
       } catch (err) {
-        await rollbackWorkspaceEditSnapshots(snapshots);
         await writeRenameReport({
           ts: new Date().toISOString(),
           oldName,
@@ -2506,7 +2999,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
           error: String(err),
           files: preview.details,
         });
-        void vscode.window.showErrorMessage(`Vitte rename rollback: ${String(err)}`);
+        void vscode.window.showErrorMessage(`Vitte rename was not applied: ${String(err)}`);
         return;
       }
       await writeRenameReport({
@@ -2563,7 +3056,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   await ensureBaselineContributedCommands(context);
 
   // Refresh status depending on the active editor
-  context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(updateStatusText));
+  context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((editor) => {
+    updateStatusText(editor);
+    refreshStatusContext();
+  }));
   context.subscriptions.push(vscode.languages.registerInlineCompletionItemProvider(
     LANGUAGES.map((id) => ({ language: id, scheme: "file" })),
     {
@@ -2575,7 +3071,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       ): Promise<vscode.InlineCompletionItem[] | vscode.InlineCompletionList> {
         const started = Date.now();
         const cfg = vscode.workspace.getConfiguration("vitte");
-        const enabled = cfg.get<boolean>("suggestions.ghostTextTop1Stable", true);
+        const enabled = cfg.get<boolean>("suggestions.ghostTextTop1Stable", false);
         if (!enabled) return [];
         const cacheTtlMs = Math.max(50, Math.min(1000, cfg.get<number>("suggestions.inlineCacheTtlMs", INLINE_CACHE_TTL_MS)));
         const key = `${document.uri.toString()}::${position.line}:${position.character}`;
@@ -2646,19 +3142,55 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       },
     },
   ));
-  context.subscriptions.push(vscode.window.onDidChangeTextEditorSelection((e) => {
-    scheduleCompletionIdlePrefetch(e.textEditor);
-  }));
-  scheduleCompletionIdlePrefetch(vscode.window.activeTextEditor ?? undefined);
   updateStatusText(vscode.window.activeTextEditor ?? undefined);
+  refreshStatusContext();
 
   // Relance si config Vitte change
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration("vitte.notifications.showStartupCommands")) {
+      const enabled = vscode.workspace.getConfiguration("vitte").get<boolean>("notifications.showStartupCommands", false);
+      if (!enabled) startupCommandPromptShown = false;
+      else if (!startupCommandPromptShown && client?.state === ClientState.Running) {
+        startupCommandPromptShown = true;
+        void showStartupCommandPrompt(context);
+      }
+    }
     if (e.affectsConfiguration("vitte.commandShortcuts")) {
       updateCommandButtons(context);
     }
     if (e.affectsConfiguration("vitte")) {
       reportSettingsIssues(output, "config");
+      const runtimeSettingKeys = ["vitte.compiler.path", "vitte.toolchain.root", "vitte.toolchainPath", "vitte.project.root", "vitte.lsp.path"] as const;
+      if (runtimeSettingKeys.some((key) => e.affectsConfiguration(key))) {
+        clearRuntimeLocatorCache();
+        const affectedFolders = (vscode.workspace.workspaceFolders ?? []).filter((folder) =>
+          runtimeSettingKeys.some((key) => e.affectsConfiguration(key, folder.uri)),
+        );
+        for (const folder of affectedFolders) {
+          const key = folder.uri.toString();
+          compilerRuntimeStatusByFolder.delete(key);
+          compilerRuntimeDetailsByFolder.delete(key);
+          compilerValidationGenerationByFolder.set(key, (compilerValidationGenerationByFolder.get(key) ?? 0) + 1);
+          compilerValidationByFolder.delete(key);
+          lastCompilerWarningByFolder.delete(key);
+          void validateCompilerRuntime(folder.uri);
+        }
+        for (const document of vscode.workspace.textDocuments) {
+          if (isVitteDocument(document)) {
+            const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+            if (!folder || !affectedFolders.some((item) => item.uri.toString() === folder.uri.toString())) continue;
+            // Invalidate diagnostics produced by the previous toolchain now,
+            // then rerun once the replacement executable has been validated.
+            scheduleLiveSyntaxDiagnostics(document, "config");
+            if (folder) {
+              void validateCompilerRuntime(folder.uri).finally(() => {
+                if (vscode.workspace.textDocuments.includes(document)) scheduleLiveSyntaxDiagnostics(document, "config");
+              });
+            }
+          }
+        }
+      }
+      refreshStatusContext();
       if (shouldRestartForConfigChange(e)) {
         scheduleConfigRestart(context, "config-change");
       } else {
@@ -2670,27 +3202,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
         setOfflineStatus("Offline permanent (user-forced).");
       }
     }
-    if (e.affectsConfiguration("vitte.lint") || e.affectsConfiguration("vitte.features.lint") || e.affectsConfiguration("vitte.server.offline") || e.affectsConfiguration("vitte.server.offlinePermanent")) {
-      for (const doc of vscode.workspace.textDocuments) updateEditorLint(doc);
-    }
     if (e.affectsConfiguration("vitte.syntax.liveDiagnostics") || e.affectsConfiguration("vitte.lang")) {
       for (const doc of vscode.workspace.textDocuments) scheduleLiveSyntaxDiagnostics(doc, "config");
     }
     if (e.affectsConfiguration("vitte.suggestions.localEngine")) {
       localInlineEngine?.dispose();
-      localInlineEngine = new LocalInlineEngine(readLocalInlineEngineOptions());
-      void localInlineEngine.initialize(context);
-      for (const doc of vscode.workspace.textDocuments) {
-        scheduleLocalInlineEngineUpdate(doc);
-      }
+      localInlineEngine = undefined;
+      localInlineEngineInitialized = false;
+      void initializeOptionalSuggestionEngines(context).then(() => {
+        for (const doc of vscode.workspace.textDocuments) scheduleLocalInlineEngineUpdate(doc);
+      });
     }
     if (e.affectsConfiguration("vitte.suggestions.aiPipeline")) {
       aiInlinePipeline?.dispose();
-      aiInlinePipeline = new AiInlinePipeline(readAiInlinePipelineOptions());
-      void aiInlinePipeline.initialize();
-      for (const doc of vscode.workspace.textDocuments) {
-        if (isVitteDocument(doc)) void aiInlinePipeline.upsert(doc.uri.toString(), doc.getText());
-      }
+      aiInlinePipeline = undefined;
+      aiInlinePipelineInitialized = false;
+      void initializeOptionalSuggestionEngines(context).then(() => {
+        for (const doc of vscode.workspace.textDocuments) {
+          if (isVitteDocument(doc)) void aiInlinePipeline?.upsert(doc.uri.toString(), doc.getText());
+        }
+      });
       updateSuggestionEngineModeSuffix();
     }
     if (e.affectsConfiguration("vitte.suggestions.ghostTextTop1Stable") || e.affectsConfiguration("vitte.suggestions.granularity")) {
@@ -2698,11 +3229,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     }
   }));
 
-  // Views are registered in best-effort mode so missing contributed view IDs
-  // do not interrupt extension activation.
-  // Register diagnostics/package views in best-effort mode.
-  // View registration may be skipped when the contribution is absent, but command
-  // registration remains available for tests and command palette usage.
+  // Register contributed views independently so a view-specific failure does
+  // not prevent language services and the remaining views from activating.
   safeRegisterView("vitteDiagnostics", () => registerDiagnosticsView(context));
   // safeRegisterView("vitteModules", () => registerModuleExplorerView(context));
   // safeRegisterView("vitteMetrics", () => registerMetricsView(context, () => client, getStreamingCompletionStats));
@@ -2723,24 +3251,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   //   }
   // ));
   context.subscriptions.push(vscode.languages.onDidChangeDiagnostics(() => refreshDiagnosticsStatus()));
-  context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(async (doc) => {
-    if (!shouldFormatOnSave(doc)) return;
-    if (formatOnSaveInFlight.has(doc.uri.toString())) return;
-    const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === doc.uri.toString());
-    if (!editor) return;
-    formatOnSaveInFlight.add(doc.uri.toString());
-    try {
-      await vscode.window.showTextDocument(editor.document, { preview: false, preserveFocus: true });
-      await vscode.commands.executeCommand("editor.action.formatDocument");
-      if (editor.document.isDirty) {
-        await editor.document.save();
-      }
-    } catch (err) {
-      output.appendLine(`[format.onSave] ${String(err)}`);
-    } finally {
-      formatOnSaveInFlight.delete(doc.uri.toString());
-    }
-  }));
   context.subscriptions.push(vscode.workspace.onDidSaveTextDocument((doc) => {
     scheduleLiveSyntaxDiagnostics(doc, "save");
     scheduleLocalInlineEngineUpdate(doc);
@@ -2753,8 +3263,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     setOfflineStatus("Offline permanent (user-forced).");
   }
 
-  startHealthChecks(context);
-
   if (process.env.VSCODE_TESTING === "1") {
     const api: ExtensionApi = {
       apiVersion: "1.0.0",
@@ -2764,6 +3272,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
         restart: true,
         runAction: true,
         serverResolutionTestHook: true,
+        shutdownTestHook: true,
       },
       getStatusText: () => statusItem?.text ?? "",
       getStatusTooltip: () => {
@@ -2781,6 +3290,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       restart: async () => {
         await requestClientRestart(context, "test-api");
       },
+      shutdownForTest: async () => {
+        await deactivate();
+      },
+      resolveRuntimeForTest: async (uri) => {
+        const runtime = await locateVitteRuntime(undefined, vscode.Uri.parse(uri));
+        return { found: runtime.found, ...(runtime.cliPath ? { cliPath: runtime.cliPath } : {}) };
+      },
       resolveServerModuleForTest: (ctx) => resolveServerModule(ctx as vscode.ExtensionContext),
     };
     return api;
@@ -2791,16 +3307,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
 
 export async function deactivate(): Promise<void> {
   extensionShuttingDown = true;
-  try { await client?.stop(); } catch { /* noop */ }
+  await stopLanguageClient(client);
+  await stopVitteTasks();
+  PlaygroundPanel.disposeCurrent();
   client = undefined;
   cancelOfflineRetry();
   if (configRestartTimer) {
     clearTimeout(configRestartTimer);
     configRestartTimer = undefined;
-  }
-  if (completionIdlePrefetchTimer) {
-    clearTimeout(completionIdlePrefetchTimer);
-    completionIdlePrefetchTimer = undefined;
   }
   for (const timer of localInlineReindexTimers.values()) {
     try { clearTimeout(timer); } catch { /* noop */ }
@@ -2850,24 +3364,42 @@ export async function deactivate(): Promise<void> {
   reliabilityNextDelayMs = 30000;
   recentStops.length = 0;
   offlineBannerShown = false;
+  trustNoticeShown = false;
+  startupCommandPromptShown = false;
+  cloudOptInPromptShown = false;
+  optionalEngineWorkspaceRoot = undefined;
+  localInlineEngineInitialized = false;
+  aiInlinePipelineInitialized = false;
+  compilerRuntimeStatusByFolder.clear();
+  compilerValidationByFolder.clear();
+  lastCompilerWarningByFolder.clear();
+  clearRuntimeLocatorCache();
   for (const watcher of fileWatchers) {
     try { watcher.dispose(); } catch { /* noop */ }
   }
   fileWatchers = [];
+  await stopManagedProcesses();
 }
 
 /* --------------------------------- LSP ----------------------------------- */
 
+interface ServerLaunchResolution {
+  options: ServerOptions;
+  source: "bundled" | "custom-module" | "external-executable";
+  path: string;
+}
+
+function resolveConfiguredServerPath(raw: string): string {
+  const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  const resolved = expandToolPath(raw.trim(), workspaceRoot);
+  let stats: fs.Stats;
+  try { stats = fs.statSync(resolved); }
+  catch { throw new Error(`Configured language-server path does not exist: ${resolved}. Update vitte.serverPath or vitte.lsp.path.`); }
+  if (!stats.isFile()) throw new Error(`Configured language-server path is not a file: ${resolved}.`);
+  return resolved;
+}
+
 function resolveServerModule(context: vscode.ExtensionContext): string {
-  // Permet d’overrider via settings: vitte.serverPath
-  const cfgPath = vscode.workspace.getConfiguration("vitte").get<string>("serverPath");
-  if (cfgPath) {
-    if (fs.existsSync(cfgPath)) {
-      logServerResolution(`Using custom server: ${cfgPath}`);
-      return cfgPath;
-    }
-    logServerResolution(`Custom server path not found: ${cfgPath}`);
-  }
   const nested = context.asAbsolutePath(path.join("server", "out", "src", "server.js"));
   if (fs.existsSync(nested)) {
     logServerResolution(`Using packaged server (server/out/src): ${nested}`);
@@ -2883,15 +3415,154 @@ function resolveServerModule(context: vscode.ExtensionContext): string {
     logServerResolution(`Using embedded server: ${bundled}`);
     return bundled;
   }
-  const message = "Module serveur Vitte introuvable (out/server.js ou server/out/server.js)";
+  const message = "Packaged Vitte language server is missing. Reinstall the extension or set vitte.serverPath / vitte.lsp.path.";
   logServerResolution(message);
   throw new Error(message);
+}
+
+function resolveServerOptions(context: vscode.ExtensionContext): ServerLaunchResolution {
+  const cfg = vscode.workspace.getConfiguration("vitte");
+  const moduleSetting = cfg.get<string>("serverPath", "").trim();
+  if (moduleSetting) {
+    const modulePath = resolveConfiguredServerPath(moduleSetting);
+    if (!/\.(?:c?js|mjs)$/i.test(modulePath)) {
+      throw new Error(`vitte.serverPath must point to a JavaScript LSP module (.js, .cjs or .mjs): ${modulePath}`);
+    }
+    logServerResolution(`Using custom language-server module: ${modulePath}`);
+    const debugOptions = { execArgv: ["--nolazy", "--inspect=6009"] };
+    return {
+      source: "custom-module",
+      path: modulePath,
+      options: {
+        run: { module: modulePath, transport: TransportKind.ipc },
+        debug: { module: modulePath, transport: TransportKind.ipc, options: debugOptions },
+      },
+    };
+  }
+
+  const executableSetting = cfg.get<string>("lsp.path", "").trim();
+  if (executableSetting) {
+    const executable = resolveConfiguredServerPath(executableSetting);
+    if (process.platform !== "win32") {
+      try { fs.accessSync(executable, fs.constants.X_OK); }
+      catch { throw new Error(`Configured language-server file is not executable: ${executable}`); }
+    }
+    const configuredArgs = cfg.get<unknown>("lsp.args", ["--stdio"]);
+    const args = Array.isArray(configuredArgs)
+      ? configuredArgs.filter((argument): argument is string => typeof argument === "string")
+      : ["--stdio"];
+    logServerResolution(`Using configured external language-server executable: ${executable}`);
+    return {
+      source: "external-executable",
+      path: executable,
+      options: {
+        run: { command: executable, args, transport: TransportKind.stdio },
+        debug: { command: executable, args, transport: TransportKind.stdio },
+      },
+    };
+  }
+
+  const modulePath = resolveServerModule(context);
+  logServerResolution(`Using packaged language server: ${modulePath}`);
+  const debugOptions = { execArgv: ["--nolazy", "--inspect=6009"] };
+  return {
+    source: "bundled",
+    path: modulePath,
+    options: {
+      run: { module: modulePath, transport: TransportKind.ipc },
+      debug: { module: modulePath, transport: TransportKind.ipc, options: debugOptions },
+    },
+  };
+}
+
+function compatibleServerVersion(version: string | undefined): boolean {
+  if (!version) return false;
+  const actual = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(version);
+  const expected = /^(\d+)\.(\d+)\.(\d+)$/.exec(SUPPORTED_SERVER_VERSION);
+  return Boolean(actual && expected && actual[1] === expected[1] && actual[2] === expected[2]);
+}
+
+function sanitizedErrorMessage(error: unknown): string {
+  return redactLogText(error instanceof Error ? error.message : error);
+}
+
+async function validateCompilerRuntime(scopeUri?: vscode.Uri): Promise<boolean> {
+  if (!vscode.workspace.isTrusted) return false;
+  const activeUri = scopeUri ?? vscode.window.activeTextEditor?.document.uri;
+  const folder = activeUri ? vscode.workspace.getWorkspaceFolder(activeUri) : undefined;
+  const fallbackFolders = vscode.workspace.workspaceFolders ?? [];
+  const selectedFolder = folder ?? (fallbackFolders.length === 1 ? fallbackFolders[0] : undefined);
+  if (!selectedFolder) return false;
+  const key = selectedFolder.uri.toString();
+  const inFlight = compilerValidationByFolder.get(key);
+  if (inFlight) return inFlight;
+
+  const validationGeneration = (compilerValidationGenerationByFolder.get(key) ?? 0) + 1;
+  compilerValidationGenerationByFolder.set(key, validationGeneration);
+  compilerRuntimeStatusByFolder.set(key, "checking");
+  refreshStatusContext();
+  const pending = (async () => {
+    const runtime = await locateVitteRuntime(undefined, selectedFolder.uri);
+    if (compilerValidationGenerationByFolder.get(key) !== validationGeneration || extensionShuttingDown) return false;
+    const version = runtime.versions?.cli;
+    compilerRuntimeDetailsByFolder.set(key, { path: runtime.cliPath, version });
+    let message: string | undefined;
+    if (!runtime.found) {
+      compilerRuntimeDetailsByFolder.set(key, {});
+      compilerRuntimeStatusByFolder.set(key, "missing");
+      message = `Vitte compiler was not found for “${selectedFolder.name}”. Set vitte.compiler.path or vitte.toolchain.root for this folder, or install Vitte on PATH.`;
+    } else if (!isSupportedVitteCompilerVersion(version)) {
+      compilerRuntimeStatusByFolder.set(key, "unsupported");
+      message = version
+        ? `Vitte ${version} in “${selectedFolder.name}” is not verified by this extension; compiler evidence targets ${VITTE_COMPILER_EVIDENCE_VERSION}.`
+        : `Vitte compiler version for “${selectedFolder.name}” could not be determined; compiler evidence targets ${VITTE_COMPILER_EVIDENCE_VERSION}.`;
+    } else {
+      compilerRuntimeStatusByFolder.set(key, "supported");
+      output.appendLine(`[toolchain:${redactLogText(selectedFolder.name)}] compiler version verified: ${version}`);
+      refreshStatusContext();
+      for (const document of vscode.workspace.textDocuments) {
+        if (isVitteDocument(document) && vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() === key) scheduleLiveSyntaxDiagnostics(document, "config");
+      }
+      return true;
+    }
+
+    for (const document of vscode.workspace.textDocuments) {
+      if (isVitteDocument(document) && vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString() === key) syntaxLintCollection?.delete(document.uri);
+    }
+    refreshStatusContext();
+    if (message && message !== lastCompilerWarningByFolder.get(key)) {
+      lastCompilerWarningByFolder.set(key, message);
+      output.appendLine(`[toolchain] ${redactLogText(message)}`);
+      const selection = await vscode.window.showWarningMessage(
+        `${message} The language server remains available for non-compiler editor features.`,
+        "Select Compiler",
+        "Open Settings",
+        "Show Capabilities",
+      );
+      if (selection === "Select Compiler") await vscode.commands.executeCommand("vitte.selectRuntime", selectedFolder.uri.toString());
+      else if (selection === "Open Settings") await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio vitte.compiler.path");
+      else if (selection === "Show Capabilities") await vscode.commands.executeCommand("vitte.showCapabilities");
+    }
+    return false;
+  })().finally(() => { if (compilerValidationByFolder.get(key) === pending) compilerValidationByFolder.delete(key); });
+  compilerValidationByFolder.set(key, pending);
+  return pending;
+}
+
+function compilerRuntimeStatusFor(uri: vscode.Uri): CompilerRuntimeStatus | undefined {
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  return folder ? compilerRuntimeStatusByFolder.get(folder.uri.toString()) : undefined;
 }
 
 async function startClient(context: vscode.ExtensionContext | undefined): Promise<boolean> {
   if (extensionShuttingDown) return false;
   if (client) return true; // already running
   if (!context) return false;
+  if (!isRelevantVitteContext()) return false;
+  if (!vscode.workspace.isTrusted) {
+    await requireTrustedWorkspace("starting the language server");
+    return false;
+  }
 
   if (isOfflineEffective()) {
     const reason = isOfflinePermanent()
@@ -2901,20 +3572,22 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
     return false;
   }
 
-  let serverModule: string;
+  let serverResolution: ServerLaunchResolution;
   try {
-    serverModule = resolveServerModule(context);
+    serverResolution = resolveServerOptions(context);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = sanitizedErrorMessage(err);
     setOfflineStatus(msg);
-    void vscode.window.showWarningMessage(`Vitte: server offline — ${msg}`);
+    output.appendLine(`[startup:error] ${msg}`);
+    void vscode.window.showErrorMessage(`Vitte language server could not start. ${msg}`, "Open Vitte Log", "Open Settings")
+      .then((choice) => {
+        if (choice === "Open Vitte Log") output.show(true);
+        else if (choice === "Open Settings") return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio vitte.serverPath");
+        return undefined;
+      });
     return false;
   }
-  const debugOptions = { execArgv: ["--nolazy", "--inspect=6009"] };
-  const serverOptions: ServerOptions = {
-    run:   { module: serverModule, transport: TransportKind.ipc },
-    debug: { module: serverModule, transport: TransportKind.ipc, options: debugOptions },
-  };
+  const serverOptions = serverResolution.options;
 
   const documentSelector: DocumentSelector = LANGUAGES.flatMap((id) => ([
     { scheme: "file", language: id },
@@ -2945,9 +3618,7 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
         ) => vscode.ProviderResult<vscode.CompletionItem[] | vscode.CompletionList>,
       ) => {
         const key = getCompletionRequestKey(document, position);
-        const contextKey = getCompletionContextKey(document, position);
-        const documentKey = getCompletionDocumentKey(document);
-        const isPrefetch = completionPrefetchExpectedKey === key;
+        const isPrefetch = false;
         if (completionLoadNextPageKey && (Date.now() - completionLoadNextPageIssuedAt) > 5000) {
           completionLoadNextPageKey = undefined;
           completionLoadNextPageIssuedAt = 0;
@@ -3014,12 +3685,6 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
         const pageResetMs = Math.max(500, Math.min(30000, cfg.get<number>("suggestions.pageResetMs", 5000)));
         const streamingEnabled = cfg.get<boolean>("suggestions.streaming", true);
         const firstPaintMs = cfg.get<number>("suggestions.streamingFirstPaintMs", 75);
-        const localBatchSize = cfg.get<number>("suggestions.streamingLocalBatchSize", 40);
-        const cachePrefixTtlMs = cfg.get<number>("suggestions.cachePrefixTtlMs", 1500);
-        const cacheContextTtlMs = cfg.get<number>("suggestions.cacheContextTtlMs", 4000);
-        const cacheDocumentTtlMs = cfg.get<number>("suggestions.cacheDocumentTtlMs", 12000);
-        const cacheMaxEntries = Math.max(32, Math.min(5000, cfg.get<number>("suggestions.cacheMaxEntries", 1200)));
-        const cacheSoftMemoryMb = Math.max(128, Math.min(8192, cfg.get<number>("suggestions.cacheSoftMemoryMb", 1536)));
         const shadowRankingEnabled = cfg.get<boolean>("suggestions.shadowRankingEnabled", false);
         const shadowRankingVariant = cfg.get<"default" | "prefix_heavy" | "scope_heavy">("suggestions.shadowRankingVariant", "scope_heavy");
         const autoRefresh = cfg.get<boolean>("suggestions.streamingAutoRefresh", true);
@@ -3041,9 +3706,6 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
         const workspaceBlacklistPatterns = cfg.get<string[]>("suggestions.workspaceBlacklistPatterns", []) ?? [];
         const stickyTopEnabled = cfg.get<boolean>("suggestions.stickyTopEnabled", true);
         const stickyTopCount = Math.max(1, Math.min(32, cfg.get<number>("suggestions.stickyTopCount", 8)));
-        const negativeCacheTimeoutThreshold = Math.max(1, Math.min(12, cfg.get<number>("suggestions.negativeCacheTimeoutThreshold", 3)));
-        const negativeCacheHoldMs = Math.max(300, Math.min(15000, cfg.get<number>("suggestions.negativeCacheHoldMs", 2500)));
-        const highLoadThreshold = Math.max(1, Math.min(16, cfg.get<number>("suggestions.highLoadThreshold", 6)));
 
         const toItems = (out: vscode.CompletionItem[] | vscode.CompletionList | null | undefined): vscode.CompletionItem[] => {
           if (!out) return [];
@@ -3163,75 +3825,47 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
             shownCount: 0,
           });
         }
-        if (!isPrefetch) completionCacheRequestCount += 1;
-        const cachedItemsPrefix = getValidCacheItems(completionStreamingCachePrefix, key, cachePrefixTtlMs).map((item) => withSourceBadge(item, "cache", true));
-        const cachedItemsContext = getValidCacheItems(completionStreamingCacheContext, contextKey, cacheContextTtlMs).map((item) => withSourceBadge(item, "cache", true));
-        const cachedItemsDocument = getValidCacheItems(completionStreamingCacheDocument, documentKey, cacheDocumentTtlMs).map((item) => withSourceBadge(item, "cache", true));
-        if (!isPrefetch && (cachedItemsPrefix.length > 0 || cachedItemsContext.length > 0 || cachedItemsDocument.length > 0)) {
-          completionCacheHitCount += 1;
-        }
-        if (!isPrefetch && cachedItemsPrefix.length > 0 && completionPrefetchRequestCount > 0) {
-          completionPrefetchHitCount += 1;
-        }
-        const load = os.loadavg()[0] ?? 0;
-        const highLoad = load >= highLoadThreshold;
-        const localItems = highLoad
-          ? buildPrefixOnlyLocalBatch(document, position, Math.max(8, Math.min(localBatchSize, 20)))
-          : buildLocalCompletionBatch(document, position, localBatchSize);
-        const negativeCacheKey = `${document.languageId}`;
-        const neg = completionLspNegativeCache.get(negativeCacheKey);
-        const negativeCacheActive = !!neg && neg.until > Date.now();
-        const seedMap = new Map<string, vscode.CompletionItem>();
-        for (const item of [...cachedItemsPrefix, ...cachedItemsContext, ...cachedItemsDocument, ...localItems]) {
-          seedMap.set(seedDedupKey(item), item);
-        }
-        const seeded = [...seedMap.values()];
-
         const requestPromise = (async () => {
           if (token.isCancellationRequested) {
             markRequestCancelled();
             return { out: null, items: [] as vscode.CompletionItem[] };
           }
-          if (negativeCacheActive) {
-            if (!isPrefetch) completionFallbackNegativeCacheCount += 1;
-            if (!isPrefetch) {
-              const trace = completionTraceActiveByKey.get(key);
-              if (trace) trace.fallbackCause = "negative_cache";
+          const t0 = Date.now();
+          let out: vscode.CompletionItem[] | vscode.CompletionList | null | undefined;
+          try {
+            out = await Promise.race([
+              Promise.resolve(next(document, position, completionContext, token)),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), lspHardTimeoutMs)),
+            ]);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            output.appendLine(`[completion] language-server request failed: ${message}`);
+            if (!completionTimeoutNoticeShown) {
+              completionTimeoutNoticeShown = true;
+              void vscode.window.showWarningMessage("Vitte completion failed. No local or cached suggestions were substituted; check Vitte: Show Capabilities and Show Server Log.");
             }
             return { out: null, items: [] as vscode.CompletionItem[] };
           }
-          const t0 = Date.now();
-          const out = await Promise.race([
-            Promise.resolve(next(document, position, completionContext, token)),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), lspHardTimeoutMs)),
-          ]);
           const dt = Date.now() - t0;
           completionLatencyWindowMs.push(dt);
           if (completionLatencyWindowMs.length > 128) completionLatencyWindowMs.shift();
           if (!out && !isPrefetch) {
             completionStreamingTimeoutCount += 1;
             completionFallbackTimeoutCount += 1;
+            if (!completionTimeoutNoticeShown) {
+              completionTimeoutNoticeShown = true;
+              void vscode.window.showWarningMessage("Vitte completion timed out. No local or cached suggestions were substituted; check Vitte: Show Capabilities and Show Server Log.");
+            }
             const trace = completionTraceActiveByKey.get(key);
             if (trace) trace.fallbackCause = "timeout";
-            const prev = completionLspNegativeCache.get(negativeCacheKey);
-            const timeouts = (prev?.timeouts ?? 0) + 1;
-            const until = timeouts >= negativeCacheTimeoutThreshold ? Date.now() + negativeCacheHoldMs : 0;
-            completionLspNegativeCache.set(negativeCacheKey, { timeouts, until });
-          } else if (!isPrefetch) {
-            completionLspNegativeCache.delete(negativeCacheKey);
           }
           const items = toItems(out).map((item) => withSourceBadge(item, "lsp"));
-          const ts = Date.now();
-          touchMapEntry(completionStreamingCachePrefix, key, { items, ts });
-          touchMapEntry(completionStreamingCacheContext, contextKey, { items, ts });
-          touchMapEntry(completionStreamingCacheDocument, documentKey, { items, ts });
-          trimCompletionCaches(cacheMaxEntries, cacheSoftMemoryMb);
           return { out, items };
         })();
 
         if (!streamingEnabled) {
           const { out, items } = await requestPromise;
-          const result = finalize(items.length > 0 ? items : seeded, !out || Array.isArray(out) ? false : Boolean(out.isIncomplete));
+          const result = finalize(items, !out || Array.isArray(out) ? false : Boolean(out.isIncomplete));
           if (!isPrefetch) completeCompletionRequestMetrics(key, Date.now(), requestStartedAt);
           return result;
         }
@@ -3249,7 +3883,8 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
               }
             }
             const isIncomplete = !out || Array.isArray(out) ? false : out.isIncomplete;
-            if (isPrefetch || !autoRefresh || items.length === 0) return;
+            const timedOutBeforePaint = completionTraceActiveByKey.get(key)?.fallbackCause === "timeout";
+            if (isPrefetch || !autoRefresh || items.length === 0 || (!isIncomplete && !timedOutBeforePaint)) return;
             const editor = vscode.window.activeTextEditor;
             if (!editor || editor.document.uri.toString() !== requestUri) return;
             if (editor.selection.active.line !== position.line) return;
@@ -3257,7 +3892,7 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
             if (completionStreamingRefreshGuard) return;
             completionStreamingRefreshGuard = true;
             try {
-              if (isIncomplete || items.length > seeded.length) {
+              if (isIncomplete) {
                 completionStreamingRefreshCount += 1;
                 if (isIncomplete) {
                   completionStreamingIncompleteRefreshCount += 1;
@@ -3336,8 +3971,12 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
             trace.fallbackCause = "timeout";
           }
           pushWindowSample(completionStreamingFirstPaintMs, Date.now() - now);
+          if (!completionTimeoutNoticeShown) {
+            completionTimeoutNoticeShown = true;
+            void vscode.window.showWarningMessage("Vitte completion is taking longer than the response budget. No cached or heuristic results are shown; a late language-server response will trigger a refresh.");
+          }
         }
-        return finalize(seeded, true);
+        return finalize([], false);
       },
       resolveCompletionItem: async (
         item: vscode.CompletionItem,
@@ -3359,17 +3998,6 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
         completionSuggestionPendingAccepted = false;
         return Promise.resolve(next(item, token));
       },
-      provideDocumentFormattingEdits: async (
-        doc: vscode.TextDocument,
-        options: vscode.FormattingOptions,
-        token: vscode.CancellationToken,
-        next: ProvideDocumentFormattingEditsSignature
-      ) => {
-        try { return await next(doc, options, token); } catch {
-          await vscode.commands.executeCommand("editor.action.formatDocument");
-          return [];
-        }
-      },
     },
     initializationOptions: {
       // Extension → Serveur: options d’init (libre)
@@ -3379,20 +4007,61 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
   client = new LanguageClient("vitte-lsp", "Vitte Language Server", serverOptions, clientOptions);
 
   client.onTelemetry((e: unknown) => {
-    output.appendLine(`[telemetry] ${JSON.stringify(e)}`);
+    output.appendLine(`[telemetry] ${redactLogText(JSON.stringify(e))}`);
     obsLog("lsp.telemetry", "info", { payloadType: typeof e });
   });
 
   wireClientState(client);
 
-  await client.start();
+  try {
+    await client.start();
+  } catch (error) {
+    const message = sanitizedErrorMessage(error);
+    output.appendLine(`[startup:error] language server start failed: ${message}`);
+    const failedClient = client;
+    client = undefined;
+    try { await failedClient.stop(); } catch { /* startup may not have reached Running */ }
+    setOfflineStatus("Vitte language server failed to start. Open the Vitte Language Server output for details.");
+    void vscode.window.showErrorMessage(
+      `Vitte language server failed to start: ${message}`,
+      "Open Vitte Log",
+      "Open Settings",
+    ).then((choice) => {
+      if (choice === "Open Vitte Log") output.show(true);
+      else if (choice === "Open Settings") return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio vitte.serverPath");
+      return undefined;
+    });
+    return false;
+  }
+
+  const serverVersion = client.initializeResult?.serverInfo?.version;
+  if (!compatibleServerVersion(serverVersion)) {
+    const message = serverVersion
+      ? `Configured Vitte language server ${serverVersion} is unsupported; this extension requires ${SUPPORTED_SERVER_VERSION.split(".").slice(0, 2).join(".")}.x.`
+      : `Configured Vitte language server did not report serverInfo.version; ${SUPPORTED_SERVER_VERSION.split(".").slice(0, 2).join(".")}.x is required.`;
+    output.appendLine(`[startup:error] ${message}`);
+    const incompatibleClient = client;
+    client = undefined;
+    try { await incompatibleClient.stop(); } catch { /* no-op */ }
+    setOfflineStatus(message);
+    void vscode.window.showErrorMessage(`${message} Clear vitte.serverPath or vitte.lsp.path to use the packaged server.`, "Open Vitte Log", "Open Settings")
+      .then((choice) => {
+        if (choice === "Open Vitte Log") output.show(true);
+        else if (choice === "Open Settings") return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio serverPath");
+        return undefined;
+      });
+    return false;
+  }
+  output.appendLine(`[lsp] ${serverResolution.source} server ${serverVersion} started`);
+  void validateCompilerRuntime();
+  startHealthChecks(context);
   return true;
 }
 
 async function restartClient(context: vscode.ExtensionContext | undefined): Promise<boolean> {
   if (client) {
     const previousClient = client;
-    setStatusBase("$(sync)", "Vitte LSP: restarting…");
+    setStatusBase("$(sync)", uiText("Vitte language server: restarting…", "Serveur de langage Vitte : redémarrage…"));
     // The restart command can run immediately after activation, while the
     // first client is still Starting. LanguageClient.stop() rejects in that
     // state; finish that start first so we do not orphan a live server.
@@ -3419,6 +4088,20 @@ async function restartClient(context: vscode.ExtensionContext | undefined): Prom
     return false;
   }
   return startClient(context);
+}
+
+async function stopLanguageClient(target: LanguageClient | undefined): Promise<void> {
+  if (!target) return;
+  if (target.state === ClientState.Starting) {
+    try { await target.start(); } catch { /* startup may fail during shutdown */ }
+  }
+  if (target.state === ClientState.Running) {
+    try { await target.stop(); } catch { /* let state polling finish cleanup */ }
+  } else if (target.state !== ClientState.Stopped) {
+    try { await target.stop(); } catch { /* it may not have started */ }
+  }
+  const deadline = Date.now() + 5000;
+  while (target.state !== ClientState.Stopped && Date.now() < deadline) await sleep(25);
 }
 
 async function requestClientRestart(
@@ -3510,8 +4193,8 @@ function startHealthChecks(context: vscode.ExtensionContext): void {
         }
       } catch (err) {
         healthFailures += 1;
-        output.appendLine(`[health] ping failure #${healthFailures}: ${String(err)}`);
-        obsLog("health.ping.failed", "error", { failures: healthFailures, message: String(err) });
+        output.appendLine(`[health] ping failure #${healthFailures}: ${redactLogText(err)}`);
+        obsLog("health.ping.failed", "error", { failures: healthFailures, message: redactLogText(err) });
         if (healthFailures < 2) return;
         if (healthRestartInFlight) return;
         const cfg = vscode.workspace.getConfiguration("vitte");
@@ -3559,17 +4242,17 @@ function wireClientState(c: LanguageClient): void {
       newState: ClientState[e.newState],
     });
     if (e.newState === ClientState.Starting) {
-      setStatusBase("$(gear)", "Vitte LSP: starting");
+      setStatusBase("$(gear)", uiText("Vitte language server: starting", "Serveur de langage Vitte : démarrage"));
       void setServerOnlineContext(false);
     } else if (e.newState === ClientState.Running) {
       offlineReason = undefined;
       offlineSince = undefined;
       offlineBannerShown = false;
       cancelOfflineRetry();
-      setStatusBase("$(check)", "Vitte LSP: running");
+      setStatusBase("$(check)", uiText("Vitte language server: ready", "Serveur de langage Vitte : prêt"));
       void setServerOnlineContext(true);
     } else if (e.newState === ClientState.Stopped) {
-      setStatusBase("$(debug-stop)", "Vitte LSP: stopped");
+      setStatusBase("$(debug-stop)", uiText("Vitte language server: stopped", "Serveur de langage Vitte : arrêté"));
       void setServerOnlineContext(false);
       const now = Date.now();
       recentStops.push(now);
@@ -3594,7 +4277,7 @@ function wireClientState(c: LanguageClient): void {
   });
 
   c.onNotification("vitte/log", (msg: unknown) => {
-    output.appendLine(typeof msg === "string" ? msg : JSON.stringify(msg));
+    output.appendLine(redactLogText(typeof msg === "string" ? msg : JSON.stringify(msg)));
     if (typeof msg === "string") {
       obsLog("lsp.log", "info", { message: msg.slice(0, 240) });
     } else if (msg && typeof msg === "object") {
@@ -3609,6 +4292,10 @@ function wireClientState(c: LanguageClient): void {
 /* ----------------------------- Actions utilitaires ------------------------ */
 
 async function runBuiltinAction(action: string): Promise<void> {
+  if (action === "capabilities") {
+    await vscode.commands.executeCommand("vitte.showCapabilities");
+    return;
+  }
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
     void vscode.window.showWarningMessage("Open a Vitte/Vit document before running this action.");
@@ -3621,16 +4308,22 @@ async function runBuiltinAction(action: string): Promise<void> {
   }
   switch (action) {
     case "format":
-      await vscode.commands.executeCommand("editor.action.formatDocument");
+      void vscode.window.showWarningMessage(
+        "Vitte formatting is unavailable: compiler 0.1.1 has no `vitte fmt`, and no canonical compatible formatter is bundled. No edits were applied.",
+        "Show Capabilities",
+      ).then(pick => pick === "Show Capabilities" ? vscode.commands.executeCommand("vitte.showCapabilities") : undefined);
       return;
     case "organizeImports":
-      await vscode.commands.executeCommand("editor.action.organizeImports");
+      void vscode.window.showInformationMessage(
+        "Organize imports and remove-unused-import actions are unavailable until Vitte can prove symbol usage and a unique import destination. No edits were applied.",
+        "Show Capabilities",
+      ).then(pick => pick === "Show Capabilities" ? vscode.commands.executeCommand("vitte.showCapabilities") : undefined);
       return;
     case "fixAll":
-      await vscode.commands.executeCommand("editor.action.codeAction", {
-        kind: vscode.CodeActionKind.SourceFixAll.value,
-        apply: "first"
-      });
+      void vscode.window.showInformationMessage(
+        "Vitte has no safe fix-all action. Apply only the individual compiler-marked machine-applicable fixes shown for each diagnostic.",
+        "Show Capabilities",
+      ).then(pick => pick === "Show Capabilities" ? vscode.commands.executeCommand("vitte.showCapabilities") : undefined);
       return;
     default:
       void vscode.window.showWarningMessage(`Action inconnue: ${action}`);
@@ -3785,7 +4478,7 @@ async function readOfflineLogTail(lines: number): Promise<string> {
 }
 
 function isVitteDocument(doc: vscode.TextDocument): boolean {
-  return LANGUAGE_SET.has(doc.languageId as typeof LANGUAGES[number]);
+  return LANGUAGE_SET.has(doc.languageId as typeof LANGUAGES[number]) || VITTE_FILE_EXTENSION.test(doc.uri.path);
 }
 
 function shouldRunLiveSyntaxDiagnostics(doc: vscode.TextDocument): boolean {
@@ -3803,11 +4496,14 @@ function isLiveSyntaxTarget(doc: vscode.TextDocument): boolean {
   return vscode.window.visibleTextEditors.some((e) => e.document.uri.toString() === key);
 }
 
-function normalizeDiagSeverityToken(severity: string | undefined): string {
+function normalizeDiagSeverityToken(severity: string | number | undefined): string {
+  if (typeof severity === "number") {
+    return ({ 1: "error", 2: "warning", 3: "information", 4: "hint" } as Record<number, string>)[severity] ?? "";
+  }
   return (severity ?? "").trim().toLowerCase();
 }
 
-function mapDiagSeverity(severity: string | undefined): vscode.DiagnosticSeverity {
+function mapDiagSeverity(severity: string | number | undefined): vscode.DiagnosticSeverity {
   const token = normalizeDiagSeverityToken(severity);
   switch (token) {
     case "error":
@@ -4062,9 +4758,11 @@ function explainHelpFromVitte(
   code: string,
   lang: string,
   resolved: { bin: string; cwd: string },
-  explainTimeoutMs: number
+  explainTimeoutMs: number,
+  resourceUri?: vscode.Uri
 ): DiagnosticExplainPayload | undefined {
   if (!/^E\d{4}$/.test(code) && !/^VITTE-[A-Z]\d{4}$/.test(code)) return undefined;
+  if (!vscode.workspace.isTrusted || !resourceUri || compilerRuntimeStatusFor(resourceUri) !== "supported") return undefined;
   const versionSignature = resolveVitteVersionSignature(resolved);
   const cachePath = vitteExplainHelpCachePath(resolved.cwd);
   loadVitteExplainHelpCache(cachePath, versionSignature);
@@ -4083,7 +4781,7 @@ function explainHelpFromVitte(
   try {
     const out = cp.spawnSync(
       resolved.bin,
-      ["--explain", code, `--lang=${lang}`],
+      ["explain", code],
       {
         cwd: resolved.cwd,
         shell: false,
@@ -4097,7 +4795,9 @@ function explainHelpFromVitte(
     const fix = lines.find((line) => /^Fix:\s*/i.test(line));
     const summary = lines.find((line) => /^Summary:\s*/i.test(line));
     const picked = (fix ?? summary ?? "").replace(/^(Fix|Summary):\s*/i, "").trim();
-    if (!picked) return undefined;
+    const guidanceIndex = lines.findIndex(line => line === "Guidance");
+    const guidance = guidanceIndex >= 0 ? lines.slice(guidanceIndex + 2).join(" ").trim() : "";
+    if (!picked && !guidance) return undefined;
     const exampleIndex = lines.findIndex((line) => /^Example:\s*/i.test(line));
     let example: string | undefined;
     if (exampleIndex >= 0) {
@@ -4114,9 +4814,9 @@ function explainHelpFromVitte(
         example = collected.join("\n");
       }
     }
-    touchVitteExplainHelpCache(key, picked, now, example);
+    touchVitteExplainHelpCache(key, picked || guidance, now, example);
     schedulePersistVitteExplainHelpCache(cachePath, versionSignature);
-    const payload: DiagnosticExplainPayload = { help: picked, source: "external" };
+    const payload: DiagnosticExplainPayload = { help: picked || guidance, source: "external" };
     if (example) payload.example = example;
     return payload;
   } catch {
@@ -4144,7 +4844,8 @@ function resolveDiagnosticHelp(
   lang: string,
   resolved: { bin: string; cwd: string },
   helpSource: DiagnosticHelpSource,
-  explainTimeoutMs: number
+  explainTimeoutMs: number,
+  resourceUri?: vscode.Uri
 ): DiagnosticExplainPayload | undefined {
   diagnosticHelpRequests += 1;
   if (helpSource === "local") {
@@ -4157,7 +4858,7 @@ function resolveDiagnosticHelp(
     return undefined;
   }
   if (helpSource === "vitte") {
-    const remote = explainHelpFromVitte(code, lang, resolved, explainTimeoutMs);
+    const remote = explainHelpFromVitte(code, lang, resolved, explainTimeoutMs, resourceUri);
     if (remote) {
       diagnosticHelpExplainResolved += 1;
       return remote;
@@ -4165,7 +4866,7 @@ function resolveDiagnosticHelp(
     diagnosticHelpUnresolved += 1;
     return undefined;
   }
-  const remote = explainHelpFromVitte(code, lang, resolved, explainTimeoutMs);
+  const remote = explainHelpFromVitte(code, lang, resolved, explainTimeoutMs, resourceUri);
   if (remote) {
     diagnosticHelpExplainResolved += 1;
     return remote;
@@ -4182,6 +4883,12 @@ function resolveDiagnosticHelp(
 function formatVitteDiagnosticMessage(base: string, code: string, explain?: DiagnosticExplainPayload): string {
   const help = explain?.help ?? vitteDiagnosticHelpForCode(code);
   if (!help) return base;
+  const existingHelp = base.split(/\r?\n/).some((line) => {
+    const match = /^\s*(?:help|aide)\s*:\s*(.*)$/i.exec(line);
+    return match?.[1]?.trim() === help.trim();
+  });
+  const flattened = (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase();
+  if (existingHelp || flattened(base).includes(flattened(help))) return base;
   const example = explain?.example?.trim();
   const lang = vscode.workspace.getConfiguration("vitte").get<string>("lang", "en").trim().toLowerCase();
   const isFr = lang.startsWith("fr");
@@ -4196,21 +4903,34 @@ function formatVitteDiagnosticMessage(base: string, code: string, explain?: Diag
 function extractDiagJson(stdout: string, stderr: string): string | undefined {
   const blobs = [stdout, stderr, `${stdout}\n${stderr}`];
   for (const text of blobs) {
-    const i = text.indexOf("{");
-    const j = text.lastIndexOf("}");
-    if (i < 0 || j <= i) continue;
-    const json = text.slice(i, j + 1);
-    if (json.includes("\"diag_schema\"") && json.includes("\"diagnostics\"")) {
-      return json;
-    }
+    const trimmed = text.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed) || (parsed !== null && typeof parsed === "object" && "diagnostics" in parsed)) return trimmed;
+    } catch { /* accept compiler output with a log line before its JSON */ }
+    const firstObject = text.indexOf("{");
+    const lastObject = text.lastIndexOf("}");
+    const firstArray = text.indexOf("[");
+    const lastArray = text.lastIndexOf("]");
+    const useArray = firstArray >= 0 && (firstObject < 0 || firstArray < firstObject) && lastArray > firstArray;
+    const start = useArray ? firstArray : firstObject;
+    const end = useArray ? lastArray : lastObject;
+    if (start < 0 || end <= start) continue;
+    const candidate = text.slice(start, end + 1);
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (Array.isArray(parsed) || (parsed !== null && typeof parsed === "object" && "diagnostics" in parsed)) return candidate;
+    } catch { /* this output did not contain a complete JSON diagnostic payload */ }
   }
   return undefined;
 }
 
 function normalizeDiagSchemaSignature(parsed: unknown): string {
+  if (Array.isArray(parsed)) return "vitte-lsp-array@1";
   if (!parsed || typeof parsed !== "object") return "invalid";
   const asRecord = parsed as Record<string, unknown>;
-  const schema = asRecord.diag_schema;
+  const schema = asRecord.diag_schema ?? asRecord.schema;
   if (schema === undefined || schema === null) return "missing";
   if (typeof schema === "string" || typeof schema === "number" || typeof schema === "boolean") {
     return String(schema);
@@ -4228,18 +4948,19 @@ function normalizeDiagSchemaSignature(parsed: unknown): string {
 function resolveVitteBinary(doc: vscode.TextDocument): { bin: string; cwd: string } | undefined {
   const folder = vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath;
   if (!folder) return undefined;
-  const cfg = vscode.workspace.getConfiguration("vitte");
+  const cfg = vscode.workspace.getConfiguration("vitte", doc.uri);
   const explicit = cfg.get<string>("compiler.path", "").trim();
   const root = cfg.get<string>("toolchain.root", "").trim() || cfg.get<string>("toolchainPath", "").trim();
+  const projectRoot = resolveProjectRoot(cfg.get<string>("project.root", ""), folder, doc.uri.fsPath) ?? folder;
   const candidates = [
-    explicit,
-    root ? path.join(root, "bin", compilerName("vittec")) : "",
-    lastActivationContext ? path.resolve(lastActivationContext.extensionPath, "..", "..", "bin", compilerName("vittec")) : "",
-    findExecutableOnPath("vittec"),
+    explicit ? expandToolPath(explicit, folder) : "",
+    root ? path.join(expandToolPath(root, folder), "bin", compilerName("vitte")) : "",
+    ...workspaceBinaryRoots([projectRoot, folder]).map(binRoot => path.join(binRoot, compilerName("vitte"))),
     findExecutableOnPath("vitte"),
   ].filter((candidate): candidate is string => typeof candidate === "string" && candidate.length > 0);
-  const bin = candidates.find((candidate) => fs.existsSync(candidate)) ?? "vittec";
-  return { bin, cwd: folder };
+  const bin = candidates.find(candidate => fs.existsSync(candidate));
+  if (!bin) return undefined;
+  return { bin, cwd: projectRoot };
 }
 
 function compilerName(name: string): string {
@@ -4262,53 +4983,124 @@ function findExecutableOnPath(name: string): string | undefined {
   return undefined;
 }
 
-function parseVitteTextDiagnostics(
-  doc: vscode.TextDocument,
-  text: string,
-  maxDiagnostics: number,
-): vscode.Diagnostic[] {
-  const diagnostics: vscode.Diagnostic[] = [];
-  const docPath = path.normalize(doc.uri.fsPath);
-  const docBase = path.basename(docPath);
-  const rx = /^(.*?):(\d+):(\d+):\s+([A-Z][A-Z0-9_-]*):\s+(.*)$/gm;
-  let match: RegExpExecArray | null;
-  while ((match = rx.exec(text)) !== null && diagnostics.length < maxDiagnostics) {
-    const file = match[1] ?? "";
-    const normalizedFile = path.normalize(file);
-    if (normalizedFile !== docPath && path.basename(normalizedFile) !== docBase) continue;
-    const line = Math.max(0, Number(match[2]) - 1);
-    const character = Math.max(0, Number(match[3]) - 1);
-    const code = normalizeDiagCode(match[4]);
-    const message = (match[5] ?? "Compiler diagnostic").trim();
-    const range = new vscode.Range(line, character, line, character + 1);
-    const diag = new vscode.Diagnostic(range, message, textDiagnosticSeverity(code));
-    const parseCode = prefixedDiagCode("COMPILER", code || "UNKNOWN");
-    const target = diagnosticDocUri(code);
-    diag.code = target ? { value: parseCode, target } : parseCode;
-    diag.source = "vittec";
-    diagnostics.push(diag);
+function remapDiagnosticSource(source: string | undefined, snapshot: string, original: string): string | undefined {
+  if (!source) return source;
+  let candidate = source;
+  if (source.startsWith("file://")) {
+    try { candidate = vscode.Uri.parse(source).fsPath; } catch { return source; }
   }
-  return diagnostics;
+  return path.resolve(candidate) === path.resolve(snapshot) ? original : source;
 }
 
-function textDiagnosticSeverity(code: string): vscode.DiagnosticSeverity {
-  if (/^(W|WARN|WARNING)[A-Z0-9_-]*/.test(code)) return vscode.DiagnosticSeverity.Warning;
-  if (/^(I|INFO|NOTE)[A-Z0-9_-]*/.test(code)) return vscode.DiagnosticSeverity.Information;
-  if (/^(H|HELP)[A-Z0-9_-]*/.test(code)) return vscode.DiagnosticSeverity.Hint;
-  return vscode.DiagnosticSeverity.Error;
+function remapSnapshotDiagnostics(
+  diagnostics: ReturnType<typeof normalizeCompilerDiagnostics>,
+  snapshot: string,
+  original: string,
+): ReturnType<typeof normalizeCompilerDiagnostics> {
+  return diagnostics.map(diagnostic => ({
+    ...diagnostic,
+    source: remapDiagnosticSource(diagnostic.source, snapshot, original),
+    labels: diagnostic.labels.map(label => ({ ...label, source: remapDiagnosticSource(label.source, snapshot, original) })),
+    related: diagnostic.related.map(location => ({ ...location, source: remapDiagnosticSource(location.source, snapshot, original) })),
+    suggestions: diagnostic.suggestions.map(suggestion => ({ ...suggestion, source: remapDiagnosticSource(suggestion.source, snapshot, original) })),
+  }));
 }
 
-function runLiveSyntaxDiagnosticsNow(doc: vscode.TextDocument, seq: number): void {
+function compilerRelatedInformation(
+  document: vscode.TextDocument,
+  locations: ReturnType<typeof normalizeCompilerDiagnostics>[number]["related"],
+  cwd: string,
+): vscode.DiagnosticRelatedInformation[] {
+  const result: vscode.DiagnosticRelatedInformation[] = [];
+  for (const related of locations) {
+    let uri = document.uri;
+    if (related.source && related.source !== document.uri.fsPath && related.source !== document.uri.toString()) {
+      if (related.source.startsWith("file://")) {
+        try { uri = vscode.Uri.parse(related.source); } catch { continue; }
+      } else {
+        uri = vscode.Uri.file(path.resolve(cwd, related.source));
+      }
+    }
+
+    let range: vscode.Range | undefined;
+    if (related.lineRange) {
+      range = new vscode.Range(
+        related.lineRange.startLine,
+        related.lineRange.startCharacter,
+        related.lineRange.endLine,
+        related.lineRange.endCharacter,
+      );
+    } else if (uri.toString() === document.uri.toString()) {
+      range = new vscode.Range(document.positionAt(related.start), document.positionAt(related.end));
+    } else {
+      try {
+        // The compiler resolved related byte spans from imported files on disk.
+        // Read that same source before converting them to editor UTF-16 ranges.
+        const text = fs.readFileSync(uri.fsPath, "utf8");
+        const bytes = Buffer.from(text, "utf8");
+        const offset = (value: number) => related.offsetUnit === "utf8-byte"
+          ? bytes.subarray(0, Math.max(0, Math.min(value, bytes.length))).toString("utf8").length
+          : Math.max(0, Math.min(value, text.length));
+        const positionAt = (value: number): vscode.Position => {
+          let line = 0;
+          let lineStart = 0;
+          for (let i = 0; i < value; i += 1) {
+            const char = text[i];
+            if (char === "\r") {
+              if (text[i + 1] === "\n") i += 1;
+              line += 1;
+              lineStart = i + 1;
+            } else if (char === "\n") {
+              line += 1;
+              lineStart = i + 1;
+            }
+          }
+          return new vscode.Position(line, value - lineStart);
+        };
+        range = new vscode.Range(positionAt(offset(related.start)), positionAt(offset(related.end)));
+      } catch {
+        continue;
+      }
+    }
+    if (!range) continue;
+    result.push(new vscode.DiagnosticRelatedInformation(new vscode.Location(uri, range), related.message));
+  }
+  return result;
+}
+
+async function runLiveSyntaxDiagnosticsNow(doc: vscode.TextDocument, seq: number): Promise<void> {
   if (!syntaxLintCollection || !shouldRunLiveSyntaxDiagnostics(doc)) return;
+  if (!vscode.workspace.isTrusted || compilerRuntimeStatusFor(doc.uri) !== "supported") {
+    const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+    if (folder && compilerRuntimeStatusFor(doc.uri) !== "checking") void validateCompilerRuntime(folder.uri);
+    return;
+  }
   const resolved = resolveVitteBinary(doc);
   if (!resolved) return;
 
-  const cfg = vscode.workspace.getConfiguration("vitte");
+  const cfg = vscode.workspace.getConfiguration("vitte", doc.uri);
   const lang = cfg.get<string>("lang", "en");
   const helpSource = cfg.get<DiagnosticHelpSource>("diagnostics.helpSource", "auto");
   const explainTimeoutMs = Math.max(100, Math.min(5000, cfg.get<number>("diagnostics.explainTimeoutMs", 450)));
-  const args = ["parse", "--diagnostics-json", "--lang", lang, "--src", doc.uri.fsPath];
+  const sourceText = doc.getText();
+  const sourceVersion = doc.version;
+  let snapshotPath: string | undefined;
+  try {
+    if (doc.isDirty) snapshotPath = await writeCompilerSourceSnapshot(doc.uri.fsPath, sourceText);
+  } catch (error) {
+    if ((syntaxLintSeq.get(doc.uri.toString()) ?? 0) === seq) syntaxLintCollection.set(doc.uri, []);
+    output.appendLine(`[syntax.live] could not prepare unsaved source snapshot: ${redactLogText(error)}`);
+    return;
+  }
+  const sourcePath = snapshotPath ?? doc.uri.fsPath;
+  const projectRootSetting = cfg.get<string>("project.root", "").trim();
+  const projectRoot = projectRootSetting ? expandToolPath(projectRootSetting, resolved.cwd) : resolved.cwd;
+  const args = ["check", "--diagnostic=lsp", "--no-color", `--project-root=${projectRoot}`, sourcePath];
   const key = doc.uri.toString();
+  if ((syntaxLintSeq.get(key) ?? 0) !== seq || doc.version !== sourceVersion) {
+    if (snapshotPath) await fs.promises.unlink(snapshotPath).catch(() => undefined);
+    return;
+  }
   const prev = syntaxLintProcByDoc.get(key);
   if (prev && !prev.killed) {
     try { prev.kill(); } catch { /* noop */ }
@@ -4318,51 +5110,77 @@ function runLiveSyntaxDiagnosticsNow(doc: vscode.TextDocument, seq: number): voi
   applyStatusBar();
   const maxDiag = Math.max(1, cfg.get<number>("syntax.maxDiagnosticsPerFile", 200));
   const firstErrorMode = cfg.get<SyntaxFirstErrorMode>("syntax.firstErrorMode", "line");
-  const child = cp.spawn(resolved.bin, args, { cwd: resolved.cwd, shell: false });
+  const child = spawnManaged(resolved.bin, args, { cwd: resolved.cwd, shell: false });
   syntaxLintProcByDoc.set(key, child);
   let stdout = "";
   let stderr = "";
   const timeout = setTimeout(() => {
     try { child.kill(); } catch { /* noop */ }
   }, 4000);
-  child.stdout?.on("data", (b: Buffer) => { stdout += b.toString(); });
-  child.stderr?.on("data", (b: Buffer) => { stderr += b.toString(); });
-  child.on("close", () => {
-    clearTimeout(timeout);
-    if (syntaxLintProcByDoc.get(key) === child) {
-      syntaxLintProcByDoc.delete(key);
+  const maxOutputBytes = 2 * 1024 * 1024;
+  let outputBytes = 0;
+  let outputLimitExceeded = false;
+  const appendDiagnosticOutput = (target: "stdout" | "stderr", chunk: Buffer): void => {
+    if (outputLimitExceeded) return;
+    outputBytes += chunk.length;
+    if (outputBytes > maxOutputBytes) {
+      outputLimitExceeded = true;
+      try { child.kill(); } catch { /* noop */ }
+      return;
     }
+    if (target === "stdout") stdout += chunk.toString();
+    else stderr += chunk.toString();
+  };
+  child.stdout?.on("data", (b: Buffer) => appendDiagnosticOutput("stdout", b));
+  child.stderr?.on("data", (b: Buffer) => appendDiagnosticOutput("stderr", b));
+  let settled = false;
+  const settle = async (): Promise<boolean> => {
+    if (settled) return false;
+    settled = true;
+    clearTimeout(timeout);
+    if (syntaxLintProcByDoc.get(key) === child) syntaxLintProcByDoc.delete(key);
     syntaxParsingInFlight = Math.max(0, syntaxParsingInFlight - 1);
     applyStatusBar();
-    if ((syntaxLintSeq.get(key) ?? 0) !== seq) return;
+    if (snapshotPath) await fs.promises.unlink(snapshotPath).catch(() => undefined);
+    return true;
+  };
+  const handleClose = async (): Promise<void> => {
+    if (!await settle()) return;
+    if ((syntaxLintSeq.get(key) ?? 0) !== seq || doc.version !== sourceVersion) return;
     if (!syntaxLintCollection) return;
+    if (outputLimitExceeded) {
+      storeCompilerSuggestions(doc.uri.toString(), []);
+      syntaxLintCollection.set(doc.uri, []);
+      output.appendLine(`[syntax.live] diagnostic output exceeded ${maxOutputBytes} bytes for ${path.basename(doc.uri.fsPath)}; process stopped.`);
+      return;
+    }
 
     const payload = extractDiagJson(stdout, stderr);
     if (!payload) {
-      const diagnostics = parseVitteTextDiagnostics(doc, `${stdout}\n${stderr}`, maxDiag);
-      syntaxLintCollection.set(doc.uri, dedupeDiagnosticsBySpanCodeSource(diagnostics));
+      storeCompilerSuggestions(doc.uri.toString(), []);
+      syntaxLintCollection.set(doc.uri, []);
+      output.appendLine(`[syntax.live] compiler returned no structured diagnostics for ${path.basename(doc.uri.fsPath)}; verify the selected Vitte CLI version.`);
       return;
     }
     try {
-      const parsed = JSON.parse(payload) as {
-        diag_schema?: unknown;
-        diagnostics?: {
-          severity?: string;
-          code?: string | number;
-          message?: string;
-          start?: number;
-          end?: number;
-        }[];
-      };
+      const parsed: unknown = JSON.parse(payload);
       const diagSchemaSignature = normalizeDiagSchemaSignature(parsed);
+      const parsedDiagnostics = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray((parsed as { diagnostics?: unknown[] } | null)?.diagnostics)
+          ? (parsed as { diagnostics: unknown[] }).diagnostics
+          : [];
       if (diagSchemaSignature !== lastDiagSchemaSignature) {
         lastDiagSchemaSignature = diagSchemaSignature;
         obsLog("diagnostics.diagSchema.signature", "info", {
           signature: diagSchemaSignature,
-          diagnosticsCount: Array.isArray(parsed.diagnostics) ? parsed.diagnostics.length : 0,
+          diagnosticsCount: parsedDiagnostics.length,
         });
       }
-      const incoming = Array.isArray(parsed.diagnostics) ? parsed.diagnostics : [];
+      const normalized = normalizeCompilerDiagnostics(parsed, sourceText, sourcePath, resolved.cwd);
+      const incoming = snapshotPath
+        ? remapSnapshotDiagnostics(normalized, snapshotPath, doc.uri.fsPath)
+        : normalized;
       const diagnostics: vscode.Diagnostic[] = [];
       const strictSeen = new Set<string>();
       const firstErrorLine = new Set<number>();
@@ -4372,9 +5190,12 @@ function runLiveSyntaxDiagnosticsNow(doc: vscode.TextDocument, seq: number): voi
         if (diagnostics.length >= maxDiag) break;
         const start = Math.max(0, Number.isFinite(d.start) ? Number(d.start) : 0);
         const endRaw = Number.isFinite(d.end) ? Number(d.end) : start + 1;
-        const end = Math.max(start + 1, endRaw);
+        const end = Math.max(start, endRaw);
         const range = new vscode.Range(doc.positionAt(start), doc.positionAt(end));
-        const baseMessage = typeof d.message === "string" && d.message.length > 0 ? d.message : "Syntax error";
+        const messageParts = [d.title, d.message].filter((part, index, values): part is string =>
+          typeof part === "string" && part.trim().length > 0 && values.indexOf(part) === index,
+        );
+        const baseMessage = messageParts.length > 0 ? messageParts.join("\n") : "Compiler diagnostic";
         const severity = mapDiagSeverity(d.severity);
         const severityRaw = normalizeDiagSeverityToken(d.severity);
         const code = normalizeDiagCode(d.code);
@@ -4384,8 +5205,22 @@ function runLiveSyntaxDiagnosticsNow(doc: vscode.TextDocument, seq: number): voi
         if (strictSeen.has(dedupeKey)) continue;
         strictSeen.add(dedupeKey);
         const baseCode = explainableDiagCode(code);
-        const explainHelp = baseCode ? resolveDiagnosticHelp(baseCode, lang, resolved, helpSource, explainTimeoutMs) : undefined;
-        const message = baseCode ? formatVitteDiagnosticMessage(baseMessage, baseCode, explainHelp) : baseMessage;
+        let contextualMessage = baseMessage;
+        const languageIsFrench = lang.trim().toLowerCase().startsWith("fr");
+        if (d.expected && d.found && !(baseMessage.includes(d.expected) && baseMessage.includes(d.found))) {
+          contextualMessage += languageIsFrench
+            ? `\nAttendu : ${d.expected} ; trouvé : ${d.found}.`
+            : `\nExpected ${d.expected}; found ${d.found}.`;
+        }
+        if (d.expectedType && d.actualType && !(contextualMessage.includes(d.expectedType) && contextualMessage.includes(d.actualType))) {
+          contextualMessage += languageIsFrench
+            ? `\nType attendu : ${d.expectedType} ; type reçu : ${d.actualType}.`
+            : `\nExpected type ${d.expectedType}; actual type ${d.actualType}.`;
+        }
+        const explainHelp = d.help
+          ? { help: d.help, source: "local" as const }
+          : baseCode ? resolveDiagnosticHelp(baseCode, lang, resolved, helpSource, explainTimeoutMs, doc.uri) : undefined;
+        const message = baseCode ? formatVitteDiagnosticMessage(contextualMessage, baseCode, explainHelp) : contextualMessage;
 
         // Avoid cascade noise: configurable first parser error policy.
         if (severity === vscode.DiagnosticSeverity.Error) {
@@ -4407,31 +5242,37 @@ function runLiveSyntaxDiagnosticsNow(doc: vscode.TextDocument, seq: number): voi
           continue;
         }
 
-        const diag = new vscode.Diagnostic(range, message, severity);
+        const primaryLabel = d.labels.find(label => label.style === "primary" && label.source === doc.uri.fsPath)?.message;
+        const labeledMessage = primaryLabel && !message.includes(primaryLabel)
+          ? `${message}\n${primaryLabel}`
+          : message;
+        const diag = new vscode.Diagnostic(range, labeledMessage, severity);
         const target = baseCode ? diagnosticDocUri(baseCode) : undefined;
         diag.code = target ? { value: parseCode, target } : parseCode;
-        diag.source = sourceKey;
+        const diagnosticOrigin = d.origin ?? [d.phase, d.category].filter(Boolean).join("/");
+        diag.source = diagnosticOrigin ? `vitte (${diagnosticOrigin})` : sourceKey;
+        diag.relatedInformation = compilerRelatedInformation(doc, d.related, resolved.cwd);
         diagnostics.push(diag);
         if (severity === vscode.DiagnosticSeverity.Error) {
           lastError = diag;
         }
       }
+      storeCompilerSuggestions(doc.uri.toString(), incoming);
       syntaxLintCollection.set(doc.uri, dedupeDiagnosticsBySpanCodeSource(diagnostics));
     } catch (parseErr) {
-      output.appendLine(`[syntax.live] invalid diagnostic json: ${String(parseErr)}`);
+      output.appendLine(`[syntax.live] invalid diagnostic json: ${redactLogText(parseErr)}`);
       syntaxLintCollection.set(doc.uri, []);
     }
+  };
+  child.on("close", () => {
+    void handleClose();
   });
   child.on("error", (spawnErr) => {
-    clearTimeout(timeout);
-    if (syntaxLintProcByDoc.get(key) === child) {
-      syntaxLintProcByDoc.delete(key);
-    }
-    syntaxParsingInFlight = Math.max(0, syntaxParsingInFlight - 1);
-    applyStatusBar();
-    if (process.env.VITTE_DEBUG_LIVE_SYNTAX === "1") {
-      output.appendLine(`[syntax.live] spawn error: ${String(spawnErr)}`);
-    }
+    void settle().then(first => {
+      if (!first) return;
+      if ((syntaxLintSeq.get(key) ?? 0) === seq && doc.version === sourceVersion) syntaxLintCollection?.set(doc.uri, []);
+      output.appendLine(`[syntax.live] compiler invocation failed: ${redactLogText(spawnErr)}`);
+    });
   });
 }
 
@@ -4442,8 +5283,14 @@ function scheduleLiveSyntaxDiagnostics(doc: vscode.TextDocument, reason: "open" 
   if (prev) clearTimeout(prev);
   const seq = (syntaxLintSeq.get(key) ?? 0) + 1;
   syntaxLintSeq.set(key, seq);
+  const activeProcess = syntaxLintProcByDoc.get(key);
+  if (activeProcess && !activeProcess.killed) {
+    try { activeProcess.kill(); } catch { /* noop */ }
+  }
+  syntaxLintProcByDoc.delete(key);
+  clearCompilerSuggestions(key);
+  syntaxLintCollection.delete(doc.uri);
   if (!shouldRunLiveSyntaxDiagnostics(doc)) {
-    syntaxLintCollection.delete(doc.uri);
     return;
   }
   const cfg = vscode.workspace.getConfiguration("vitte");
@@ -4466,163 +5313,9 @@ function scheduleLiveSyntaxDiagnostics(doc: vscode.TextDocument, reason: "open" 
     : (typing < 170 ? Math.max(300, delayCfg) : delayCfg);
   const timer = setTimeout(() => {
     syntaxLintTimers.delete(key);
-    runLiveSyntaxDiagnosticsNow(doc, seq);
+    void runLiveSyntaxDiagnosticsNow(doc, seq);
   }, delayMs);
   syntaxLintTimers.set(key, timer);
-}
-
-function updateEditorLint(doc: vscode.TextDocument): void {
-  if (!editorLintCollection) return;
-  const cfg = vscode.workspace.getConfiguration("vitte");
-  if (!cfg.get<boolean>("features.lint", true)) {
-    editorLintCollection.delete(doc.uri);
-    return;
-  }
-  if (!isVitteDocument(doc)) {
-    editorLintCollection.delete(doc.uri);
-    return;
-  }
-  const lintCfg = cfg.get<{ maxLineLength?: number; allowTabs?: boolean; allowTrailingWhitespace?: boolean }>("lint") ?? {};
-  const maxLineLength = typeof lintCfg.maxLineLength === "number" ? lintCfg.maxLineLength : 120;
-  const allowTabs = lintCfg.allowTabs === true;
-  const allowTrailing = lintCfg.allowTrailingWhitespace === true;
-
-  const diagnostics: vscode.Diagnostic[] = [];
-  const lines = doc.getText().split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line === undefined) continue;
-    if (!allowTabs && line.includes("\t")) {
-      const idx = line.indexOf("\t");
-      const diag = new vscode.Diagnostic(
-        new vscode.Range(i, idx, i, idx + 1),
-        "Tabulation détectée. Utiliser des espaces.",
-        vscode.DiagnosticSeverity.Warning
-      );
-      diag.code = prefixedDiagCode("LINT", "TABS");
-      diagnostics.push(diag);
-    }
-    if (!allowTrailing) {
-      const m = /[ \t]+$/.exec(line);
-      if (m) {
-        const start = m.index ?? Math.max(0, line.length - m[0].length);
-        const trailing = new vscode.Diagnostic(
-          new vscode.Range(i, start, i, line.length),
-          "Espaces en fin de ligne.",
-          vscode.DiagnosticSeverity.Hint
-        );
-        trailing.tags = [vscode.DiagnosticTag.Unnecessary];
-        trailing.code = prefixedDiagCode("LINT", "TRAILING_WHITESPACE");
-        diagnostics.push(trailing);
-      }
-    }
-    if (maxLineLength > 0 && line.length > maxLineLength) {
-      const diag = new vscode.Diagnostic(
-        new vscode.Range(i, maxLineLength, i, line.length),
-        `Ligne trop longue (${line.length} > ${maxLineLength}).`,
-        vscode.DiagnosticSeverity.Hint
-      );
-      diag.code = prefixedDiagCode("LINT", "LINE_LENGTH");
-      diagnostics.push(diag);
-    }
-  }
-  diagnostics.push(...buildBracketDiagnostics(lines));
-  for (const d of diagnostics) {
-    d.source = "vitte";
-  }
-  editorLintCollection.set(doc.uri, dedupeDiagnosticsBySpanCodeSource(diagnostics));
-}
-
-function buildBracketDiagnostics(lines: string[]): vscode.Diagnostic[] {
-  const diagnostics: vscode.Diagnostic[] = [];
-  const stack: { char: "(" | "[" | "{"; line: number; col: number }[] = [];
-  const pairs: Record<string, "(" | "[" | "{"> = { ")": "(", "]": "[", "}": "{" };
-  const openers = new Set(["(", "[", "{"]);
-  const closers = new Set([")", "]", "}"]);
-
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-    const rawLine = lines[lineIndex] ?? "";
-    const codeLine = normalizeForBracketScan(rawLine);
-    for (let col = 0; col < codeLine.length; col++) {
-      const char = codeLine[col];
-      if (!char) continue;
-      if (openers.has(char)) {
-        stack.push({ char: char as "(" | "[" | "{", line: lineIndex, col });
-        continue;
-      }
-      if (!closers.has(char)) continue;
-      const expected = pairs[char];
-      const top = stack[stack.length - 1];
-      if (!top || top.char !== expected) {
-        const diag = new vscode.Diagnostic(
-          new vscode.Range(lineIndex, col, lineIndex, col + 1),
-          `Parenthèse/accolade fermante inattendue "${char}".`,
-          vscode.DiagnosticSeverity.Error
-        );
-        diag.code = prefixedDiagCode("BRACKETS", "UNEXPECTED_CLOSER");
-        diagnostics.push(diag);
-        continue;
-      }
-      stack.pop();
-    }
-  }
-
-  for (const entry of stack) {
-    const expected = entry.char === "(" ? ")" : entry.char === "[" ? "]" : "}";
-    const diag = new vscode.Diagnostic(
-      new vscode.Range(entry.line, entry.col, entry.line, entry.col + 1),
-      `Parenthèse/accolade ouvrante "${entry.char}" non fermée (attendu: "${expected}").`,
-      vscode.DiagnosticSeverity.Error
-    );
-    diag.code = prefixedDiagCode("BRACKETS", "UNCLOSED_OPENER");
-    diagnostics.push(diag);
-  }
-  return diagnostics;
-}
-
-function normalizeForBracketScan(line: string): string {
-  let result = "";
-  let inSingle = false;
-  let inDouble = false;
-  let inTemplate = false;
-  let escaped = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i] ?? "";
-    const next = i + 1 < line.length ? (line[i + 1] ?? "") : "";
-
-    if (!inSingle && !inDouble && !inTemplate && ch === "/" && next === "/") {
-      break;
-    }
-    if (escaped) {
-      escaped = false;
-      result += " ";
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      result += " ";
-      continue;
-    }
-    if (!inDouble && !inTemplate && ch === "'") {
-      inSingle = !inSingle;
-      result += " ";
-      continue;
-    }
-    if (!inSingle && !inTemplate && ch === "\"") {
-      inDouble = !inDouble;
-      result += " ";
-      continue;
-    }
-    if (!inSingle && !inDouble && ch === "`") {
-      inTemplate = !inTemplate;
-      result += " ";
-      continue;
-    }
-    result += inSingle || inDouble || inTemplate ? " " : ch;
-  }
-
-  return result;
 }
 
 function summarizeWorkspaceEdit(edit: vscode.WorkspaceEdit): { fileCount: number; editCount: number } {
@@ -4641,23 +5334,6 @@ function summarizeWorkspaceEditDetailed(edit: vscode.WorkspaceEdit): { fileCount
     if (details.length >= 12) break;
   }
   return { ...base, details };
-}
-
-async function detectRenameConflicts(edit: vscode.WorkspaceEdit, newName: string): Promise<string[]> {
-  const conflictFiles: string[] = [];
-  const declRx = new RegExp(`\\b(?:proc|fn|entry|let|const|static|type|struct|form|trait|enum|union)\\s+${newName}\\b`);
-  for (const [uri] of edit.entries()) {
-    try {
-      const doc = await vscode.workspace.openTextDocument(uri);
-      if (!["vitte", "vit"].includes(doc.languageId)) continue;
-      if (declRx.test(doc.getText())) {
-        conflictFiles.push(vscode.workspace.asRelativePath(uri, false));
-      }
-    } catch {
-      // ignore unreadable file
-    }
-  }
-  return conflictFiles;
 }
 
 async function writeRenameReport(data: {
@@ -4681,33 +5357,167 @@ async function writeRenameReport(data: {
   }
 }
 
-async function captureWorkspaceEditSnapshots(edit: vscode.WorkspaceEdit): Promise<Map<string, string>> {
-  const snapshots = new Map<string, string>();
+interface RenameDocumentSnapshot {
+  text: string;
+  version: number;
+}
+
+interface RenameWorkspaceSnapshot {
+  roots: string[];
+  files: Map<string, { hash: string; version?: number }>;
+}
+
+async function captureWorkspaceEditSnapshots(edit: vscode.WorkspaceEdit): Promise<Map<string, RenameDocumentSnapshot>> {
+  const snapshots = new Map<string, RenameDocumentSnapshot>();
   for (const [uri] of edit.entries()) {
     try {
       const doc = await vscode.workspace.openTextDocument(uri);
-      snapshots.set(uri.toString(), doc.getText());
+      snapshots.set(uri.toString(), { text: doc.getText(), version: doc.version });
     } catch {
-      // ignore unreadable files
+      throw new Error(`Could not read ${vscode.workspace.asRelativePath(uri, false)} for rename preview`);
     }
   }
   return snapshots;
 }
 
-async function rollbackWorkspaceEditSnapshots(snapshots: Map<string, string>): Promise<void> {
-  if (snapshots.size === 0) return;
-  const rollback = new vscode.WorkspaceEdit();
-  for (const [uriText, original] of snapshots) {
+async function captureRenameWorkspaceSnapshot(documentUri: vscode.Uri): Promise<RenameWorkspaceSnapshot> {
+  const settings = vscode.workspace.getConfiguration("vitte", documentUri);
+  const folder = vscode.workspace.getWorkspaceFolder(documentUri);
+  const firstRoot = folder?.uri.fsPath ?? process.cwd();
+  const configuredProject = settings.get<string>("project.root", "").trim();
+  const projectRoot = resolveProjectRoot(configuredProject, firstRoot, documentUri.fsPath);
+  const configuredModulePaths = settings.get<string[]>("modulePaths", []);
+  const roots = Array.from(new Set([
+    ...(folder ? [path.resolve(folder.uri.fsPath)] : []),
+    ...(projectRoot ? [projectRoot] : []),
+    ...configuredModulePaths.map((root) => path.resolve(projectRoot ?? firstRoot, root.trim())).filter(Boolean),
+  ]));
+  const files = new Map<string, { hash: string; version?: number }>();
+  if (roots.length === 0) return { roots, files };
+
+  const exclude = "**/{.git,node_modules,.vscode,out,dist,build,target,.next}/**";
+  for (const root of roots) {
+    const found = await vscode.workspace.findFiles(
+      new vscode.RelativePattern(vscode.Uri.file(root), "**/*.{vit,vitl,vitte}"),
+      exclude,
+      1025,
+    );
+    for (const uri of found) files.set(uri.toString(), { hash: "" });
+    if (files.size > 1024) throw new Error("The Vitte workspace exceeds the safe rename preview limit of 1024 files.");
+  }
+
+  let totalBytes = 0;
+  for (const [uriText] of files) {
     const uri = vscode.Uri.parse(uriText);
+    const open = vscode.workspace.textDocuments.find((candidate) => candidate.uri.toString() === uriText);
+    const source = open ? open.getText() : await fs.promises.readFile(uri.fsPath, "utf8");
+    const bytes = Buffer.byteLength(source, "utf8");
+    if (bytes > 1024 * 1024 || totalBytes + bytes > 64 * 1024 * 1024) {
+      throw new Error(`The Vitte workspace exceeds the safe rename preview size limit at ${vscode.workspace.asRelativePath(uri, false)}.`);
+    }
+    totalBytes += bytes;
+    files.set(uriText, {
+      hash: createHash("sha256").update(source, "utf8").digest("hex"),
+      ...(open ? { version: open.version } : {}),
+    });
+  }
+  return { roots, files };
+}
+
+async function validateRenameWorkspaceSnapshot(
+  before: RenameWorkspaceSnapshot,
+  documentUri: vscode.Uri,
+): Promise<string | undefined> {
+  try {
+    const current = await captureRenameWorkspaceSnapshot(documentUri);
+    if (current.roots.join("\n") !== before.roots.join("\n")) return "The project roots changed during the preview; request a new rename.";
+    if (current.files.size !== before.files.size) return "The set of Vitte files changed during the preview; request a new rename.";
+    for (const [uri, oldFile] of before.files) {
+      const newFile = current.files.get(uri);
+      if (!newFile || newFile.hash !== oldFile.hash || newFile.version !== oldFile.version) {
+        return `${vscode.workspace.asRelativePath(vscode.Uri.parse(uri), false)} changed during the preview; request a new rename.`;
+      }
+    }
+    return undefined;
+  } catch (error) {
+    return `The workspace could not be revalidated before applying the rename: ${String(error)}`;
+  }
+}
+
+async function validateWorkspaceEditSnapshot(
+  edit: vscode.WorkspaceEdit,
+  oldName: string,
+  newName: string,
+  snapshots: Map<string, RenameDocumentSnapshot>,
+): Promise<string | undefined> {
+  for (const [uri, edits] of edit.entries()) {
+    const snapshot = snapshots.get(uri.toString());
+    if (!snapshot) return `No buffer snapshot exists for ${vscode.workspace.asRelativePath(uri, false)}.`;
     try {
       const doc = await vscode.workspace.openTextDocument(uri);
-      const full = new vscode.Range(0, 0, doc.lineCount, 0);
-      rollback.replace(uri, full, original);
+      if (doc.version !== snapshot.version || doc.getText() !== snapshot.text) {
+        return `${vscode.workspace.asRelativePath(uri, false)} changed during rename; request a new rename.`;
+      }
+      const offsets = edits.map((textEdit) => ({
+        start: doc.offsetAt(textEdit.range.start),
+        end: doc.offsetAt(textEdit.range.end),
+        edit: textEdit,
+      })).sort((left, right) => left.start - right.start || left.end - right.end);
+      for (let index = 0; index < offsets.length; index++) {
+        const current = offsets[index];
+        if (!current) continue;
+        const previous = offsets[index - 1];
+        if (previous && previous.end > current.start) {
+          return `Overlapping edits in ${vscode.workspace.asRelativePath(uri, false)} cannot be previewed safely.`;
+        }
+        if (doc.getText(current.edit.range) !== oldName || current.edit.newText !== newName) {
+          return `An edit in ${vscode.workspace.asRelativePath(uri, false)} no longer matches '${oldName}'.`;
+        }
+      }
     } catch {
-      // ignore unavailable files
+      return `Could not re-read ${vscode.workspace.asRelativePath(uri, false)} before applying the rename.`;
     }
   }
-  await vscode.workspace.applyEdit(rollback);
+  return undefined;
+}
+
+interface RenamePreviewItem extends vscode.QuickPickItem {
+  action: "apply" | "file";
+}
+
+async function buildRenamePreviewItems(
+  edit: vscode.WorkspaceEdit,
+  oldName: string,
+  newName: string,
+): Promise<RenamePreviewItem[]> {
+  const items: RenamePreviewItem[] = [];
+  const entries = edit.entries();
+  const editCount = entries.reduce((total, [, edits]) => total + edits.length, 0);
+  items.push({
+    action: "apply",
+    label: `$(check) Apply all ${editCount} edits`,
+    description: `Update ${entries.length} file(s) after review`,
+    detail: "Select this row, then confirm to apply the version-checked workspace edit.",
+  });
+  for (const [uri, edits] of entries) {
+    try {
+      const doc = await vscode.workspace.openTextDocument(uri);
+      const relativePath = vscode.workspace.asRelativePath(uri, false);
+      for (const textEdit of edits) {
+        const line = doc.lineAt(textEdit.range.start.line).text.trim();
+        const replacedText = doc.getText(textEdit.range);
+        items.push({
+          action: "file",
+          label: `$(file) ${relativePath}:${textEdit.range.start.line + 1} · ${replacedText} → ${newName}`,
+          description: line,
+          detail: `${oldName} → ${newName}`,
+        });
+      }
+    } catch {
+      return [];
+    }
+  }
+  return items;
 }
 
 function sleep(ms: number): Promise<void> { return new Promise(res => setTimeout(res, ms)); }

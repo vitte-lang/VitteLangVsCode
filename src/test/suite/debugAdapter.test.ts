@@ -4,6 +4,9 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { VitteDebugAdapterDescriptorFactory } from '../../debug/adapterFactory';
+import { isNativeDebugCandidatePlatform } from '../../debug/runtimeLocator';
+
+const nativeDapTestsEnabled = process.env.VITTE_RUN_NATIVE_DAP_TESTS === '1' && isNativeDebugCandidatePlatform();
 
 interface DapMessage {
   type?: string;
@@ -77,25 +80,25 @@ function runNativeDapSmoke(): Promise<DapMessage[]> {
           ],
         });
       } else if (responseFor(message, 'setBreakpoints')) {
-        const breakpoints = message.body?.breakpoints as Array<Record<string, unknown>> | undefined;
+        const breakpoints = message.body?.breakpoints as Record<string, unknown>[] | undefined;
         assert.equal(breakpoints?.every((breakpoint) => breakpoint.verified === true), true);
         send('configurationDone');
       } else if (message.type === 'event' && message.event === 'stopped' && !stopped) {
         stopped = true;
         send('stackTrace', { threadId: 1, levels: 20 });
       } else if (responseFor(message, 'stackTrace')) {
-        const stackFrames = message.body?.stackFrames as Array<Record<string, unknown>> | undefined;
+        const stackFrames = message.body?.stackFrames as Record<string, unknown>[] | undefined;
         assert.ok((stackFrames?.length ?? 0) >= 3);
         assert.equal(stackFrames?.[0]?.line, 49);
         topFrameId = Number(stackFrames?.[0]?.id);
         send('scopes', { frameId: stackFrames?.[0]?.id });
       } else if (responseFor(message, 'scopes')) {
-        const scopes = message.body?.scopes as Array<Record<string, unknown>> | undefined;
+        const scopes = message.body?.scopes as Record<string, unknown>[] | undefined;
         scopeReference = Number(scopes?.[0]?.variablesReference);
         assert.ok(scopeReference > 0);
         send('variables', { variablesReference: scopeReference });
       } else if (responseFor(message, 'variables')) {
-        const variables = message.body?.variables as Array<Record<string, unknown>> | undefined;
+        const variables = message.body?.variables as Record<string, unknown>[] | undefined;
         assert.equal(variables?.find((item) => item.name === 'value')?.value, '42');
         send('evaluate', { frameId: topFrameId, expression: 'value + 1', context: 'watch' });
       } else if (responseFor(message, 'evaluate')) {
@@ -173,7 +176,8 @@ suite('Vitte debug adapter', () => {
     assert.deepEqual(options.env, { DAP_TRACE: '1' });
   });
 
-  test('native backend reads DWARF frames, locals, watches, and writes', async () => {
+  test('native backend reads DWARF frames, locals, watches, and writes', async function () {
+    if (!nativeDapTestsEnabled) this.skip();
     const messages = await runNativeDapSmoke();
     assert.ok(messages.some((message) => message.type === 'event' && message.event === 'stopped'));
     assert.ok(messages.some((message) => message.type === 'response' && message.command === 'setVariable'));

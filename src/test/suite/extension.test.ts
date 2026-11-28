@@ -2,6 +2,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { storeCompilerSuggestions } from "../../utils/compilerDiagnostics";
 
 const EXTENSION_ID = "VitteStudio.vitte-studio";
 
@@ -13,11 +14,14 @@ interface ExtensionTestApi {
     restart: true;
     runAction: true;
     serverResolutionTestHook: true;
+    shutdownTestHook: true;
   };
   getStatusText(): string;
   getStatusTooltip(): string;
   getClientState(): unknown;
   runAction(action: string): Promise<void>;
+  shutdownForTest(): Promise<void>;
+  resolveRuntimeForTest(uri: string): Promise<{ found: boolean; cliPath?: string }>;
   resolveServerModuleForTest(ctx: Pick<vscode.ExtensionContext, "asAbsolutePath">): string;
 }
 
@@ -64,6 +68,7 @@ suite("Vitte extension", () => {
     assert.equal(testApi.capabilities.restart, true);
     assert.equal(testApi.capabilities.runAction, true);
     assert.equal(testApi.capabilities.serverResolutionTestHook, true);
+    assert.equal(testApi.capabilities.shutdownTestHook, true);
   });
 
   test("Les commandes principales sont déclarées", async () => {
@@ -80,6 +85,7 @@ suite("Vitte extension", () => {
       "vitte.diagnostics.goToFirstErrorInFile",
       "vitte.topSyntaxErrors.setCodeFilter",
       "vitte.topSyntaxErrors.clearCodeFilter",
+      "vitte.codelens.openRefs",
     ];
 
     for (const cmd of expected) {
@@ -132,7 +138,7 @@ suite("Vitte extension", () => {
     await waitUntil(() => testApi.getStatusText().startsWith("$(check)"), 8000);
     const tooltip = testApi.getStatusTooltip().toLowerCase();
     assert.ok(
-      tooltip.includes("opérationnel") || tooltip.includes("running"),
+      tooltip.includes("opérationnel") || tooltip.includes("running") || tooltip.includes("ready") || tooltip.includes("prêt"),
       "Le statut du client n’indique pas qu’il est démarré"
     );
     assert.ok(
@@ -148,7 +154,6 @@ suite("Vitte extension", () => {
 
     const filePath = path.join(
       workspace.uri.fsPath,
-      ".vscode-test",
       `vitte-lsp-capabilities-${Date.now().toString(36)}.vit`,
     );
     const source = [
@@ -189,33 +194,41 @@ suite("Vitte extension", () => {
       );
 
       const callLine = source.split("\n")[11] ?? "";
-      const signatureHelp = await withTimeout(
-        vscode.commands.executeCommand<vscode.SignatureHelp>(
-          "vscode.executeSignatureHelpProvider",
-          document.uri,
-          new vscode.Position(
-            11,
-            callLine.indexOf("vitteEditorTarget(") + "vitteEditorTarget(nested(1, 2), ".length,
+      let signatureHelp: vscode.SignatureHelp | undefined;
+      await waitUntil(async () => {
+        signatureHelp = await withTimeout(
+          vscode.commands.executeCommand<vscode.SignatureHelp>(
+            "vscode.executeSignatureHelpProvider",
+            document.uri,
+            new vscode.Position(
+              11,
+              callLine.indexOf("vitteEditorTarget(") + "vitteEditorTarget(nested(1, 2), ".length,
+            ),
           ),
-        ),
-        8000,
-        "Vitte signature help",
-      );
-      assert.equal(signatureHelp?.activeParameter, 1);
+          8000,
+          "Vitte signature help",
+        );
+        return signatureHelp?.activeParameter === 1;
+      }, 8000, 100);
+      assert.equal(signatureHelp?.activeParameter, 1, JSON.stringify(signatureHelp));
       assert.match(
         signatureHelp?.signatures[0]?.label ?? "",
         /vitteEditorTarget\(value: int, label: string\) -> int/,
       );
 
-      const nestedSignatureHelp = await withTimeout(
-        vscode.commands.executeCommand<vscode.SignatureHelp>(
-          "vscode.executeSignatureHelpProvider",
-          document.uri,
-          new vscode.Position(11, callLine.indexOf("nested(") + "nested(1, ".length),
-        ),
-        8000,
-        "Vitte nested-call signature help",
-      );
+      let nestedSignatureHelp: vscode.SignatureHelp | undefined;
+      await waitUntil(async () => {
+        nestedSignatureHelp = await withTimeout(
+          vscode.commands.executeCommand<vscode.SignatureHelp>(
+            "vscode.executeSignatureHelpProvider",
+            document.uri,
+            new vscode.Position(11, callLine.indexOf("nested(") + "nested(1, ".length),
+          ),
+          8000,
+          "Vitte nested-call signature help",
+        );
+        return nestedSignatureHelp?.activeParameter === 1;
+      }, 8000, 100);
       assert.equal(nestedSignatureHelp?.activeParameter, 1);
       assert.match(nestedSignatureHelp?.signatures[0]?.label ?? "", /nested\(left: int, right: int\) -> int/);
 
@@ -245,17 +258,45 @@ suite("Vitte extension", () => {
       );
       assert.ok(definitions?.some((location) => location.range.start.line === 6));
 
-      const references = await withTimeout(
-        vscode.commands.executeCommand<vscode.Location[]>(
-          "vscode.executeReferenceProvider",
-          document.uri,
-          callPosition,
-          { includeDeclaration: true },
-        ),
-        8000,
-        "Vitte find references",
+      let references: vscode.Location[] | undefined;
+      await waitUntil(async () => {
+        references = await withTimeout(
+          vscode.commands.executeCommand<vscode.Location[]>(
+            "vscode.executeReferenceProvider",
+            document.uri,
+            callPosition,
+            { includeDeclaration: true },
+          ),
+          8000,
+          "Vitte find references",
+        );
+        return (references?.length ?? 0) >= 2;
+      }, 8000, 100);
+      assert.ok(
+        (references?.length ?? 0) >= 2,
+        `La déclaration et l’appel doivent être référencés; reçu ${JSON.stringify(references ?? [])}`,
       );
-      assert.ok((references?.length ?? 0) >= 2, "La déclaration et l’appel doivent être référencés");
+
+      const codeLenses = await withTimeout(
+        vscode.commands.executeCommand<vscode.CodeLens[]>("vscode.executeCodeLensProvider", document.uri),
+        8000,
+        "Vitte reference code lenses",
+      );
+      const referenceLens = codeLenses?.find((lens) => lens.command?.command === "vitte.codelens.openRefs");
+      assert.ok(referenceLens?.command, "Les déclarations sources exposent une lens de références");
+      const lensArguments: unknown[] = referenceLens.command.arguments ?? [];
+      const lensUri = lensArguments[0];
+      const positionValue = lensArguments[1];
+      if (typeof lensUri !== "string" || !positionValue || typeof positionValue !== "object"
+        || !("line" in positionValue) || !("character" in positionValue)
+        || typeof positionValue.line !== "number" || typeof positionValue.character !== "number") {
+        throw new Error("La lens doit transmettre une URI et une position LSP valides");
+      }
+      await withTimeout(
+        vscode.commands.executeCommand(referenceLens.command.command, lensUri, new vscode.Position(positionValue.line, positionValue.character)),
+        8000,
+        "Vitte reference code lens command",
+      );
 
       const rename = await withTimeout(
         vscode.commands.executeCommand<vscode.WorkspaceEdit>(
@@ -284,12 +325,13 @@ suite("Vitte extension", () => {
     }
   });
 
-  test("La commande runAction déclenche l’action sélectionnée", async () => {
+  test("La commande runAction explique que le formatage est indisponible sans appeler un formateur", async () => {
     const testApi = api;
     assert.ok(testApi, "API de test non disponible");
 
     const disposables: vscode.Disposable[] = [];
     let formatCalled = false;
+    let unavailableMessage = "";
 
     disposables.push(
       vscode.commands.registerCommand("editor.action.formatDocument", () => {
@@ -300,26 +342,34 @@ suite("Vitte extension", () => {
     const windowAny = vscode.window as unknown as { showQuickPick: (...args: unknown[]) => Thenable<unknown> };
     const originalQuickPick = windowAny.showQuickPick;
     windowAny.showQuickPick = () => Promise.resolve({
-      label: "Format document",
-      description: "editor.action.formatDocument",
+      label: "Format document (unavailable)",
+      description: "No canonical compatible Vitte formatter is installed.",
       action: "format",
     });
+    const warningAny = vscode.window as unknown as { showWarningMessage: (...args: unknown[]) => Thenable<unknown> };
+    const originalWarning = warningAny.showWarningMessage;
+    warningAny.showWarningMessage = (...args: unknown[]) => {
+      unavailableMessage = typeof args[0] === "string" ? args[0] : "";
+      return Promise.resolve(undefined);
+    };
 
     const document = await vscode.workspace.openTextDocument({ content: "test", language: "vitte" });
     await vscode.window.showTextDocument(document, { preview: false });
 
     try {
       await vscode.commands.executeCommand("vitte.runAction");
-      await waitUntil(() => formatCalled, 1000, 20);
+      await waitUntil(() => unavailableMessage.length > 0, 1000, 20);
     } finally {
       windowAny.showQuickPick = originalQuickPick;
+      warningAny.showWarningMessage = originalWarning;
       for (const disposable of disposables) {
         disposable.dispose();
       }
       await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
     }
 
-    assert.ok(formatCalled, "La commande de formatage n’a pas été appelée");
+    assert.equal(formatCalled, false, "Aucun fallback VS Code formatter ne doit être lancé");
+    assert.match(unavailableMessage, /no canonical compatible formatter/i);
   });
 
   test("Une résolution sans serveur signale une erreur explicite", () => {
@@ -340,7 +390,7 @@ suite("Vitte extension", () => {
 
     assert.throws(
       () => testApi.resolveServerModuleForTest(fakeContext),
-      /Module serveur Vitte introuvable/
+      /(?:Module serveur Vitte introuvable|Packaged Vitte language server is missing)/
     );
   });
 
@@ -805,6 +855,19 @@ suite("Vitte extension", () => {
     );
   });
 
+  test("Compiler-provided remediation is shown once without a second help lookup", async () => {
+    const help = "Insert the missing comma at this argument boundary.";
+    const rendered = await vscode.commands.executeCommand<string>(
+      "vitte.test.renderDiagnosticMessage",
+      "E0311",
+      "missing comma\nhelp: Insert the missing comma at this argument boundary.",
+      { help },
+    );
+    assert.equal(typeof rendered, "string");
+    assert.equal((rendered?.match(/help:\s*Insert the missing comma at this argument boundary\./g) ?? []).length, 1);
+    assert.ok(!rendered?.includes("source-aide: external"));
+  });
+
   test("E2E: missing vitte binary falls back to local help", async () => {
     const rendered = await vscode.commands.executeCommand<string>(
       "vitte.test.renderDiagnosticMessage",
@@ -860,7 +923,7 @@ suite("Vitte extension", () => {
     assert.equal(typeof after.localOnlyRate, "number");
   });
 
-  test("Code actions expose syntax fixAll, explain diagnostic, open diagnostics doc, and copy explain command", async () => {
+  test("Code actions explain compiler diagnostics without inventing syntax edits", async () => {
     const document = await vscode.workspace.openTextDocument({
       content: "}\n",
       language: "vitte",
@@ -897,7 +960,6 @@ suite("Vitte extension", () => {
               "vscode.executeCodeActionProvider",
               document.uri,
               range,
-              vscode.CodeActionKind.QuickFix.value,
             )) ?? [];
           const isExplainCodeAction = (a: vscode.CodeAction | vscode.Command): a is vscode.CodeAction =>
             a instanceof vscode.CodeAction
@@ -912,6 +974,14 @@ suite("Vitte extension", () => {
         }
       }, 4000, 60);
       assert.ok(explainAction, "La code action Explain this diagnostic est absente");
+      assert.notEqual(
+        explainAction.kind?.value,
+        vscode.CodeActionKind.QuickFix.value,
+        "L’explication doit être une action advisory, pas un correctif",
+      );
+      assert.match(explainAction.title, /^Vitte \(advisory\):/);
+      assert.ok(explainAction.title.length <= 80, "Les titres d’action advisory doivent rester courts");
+      assert.notEqual(explainAction.isPreferred, true, "Une action informative ne doit jamais être suggérée comme application automatique");
 
       let openDiagnosticsDocAction: vscode.CodeAction | undefined;
       await waitUntil(async () => {
@@ -921,7 +991,6 @@ suite("Vitte extension", () => {
               "vscode.executeCodeActionProvider",
               document.uri,
               range,
-              vscode.CodeActionKind.QuickFix.value,
             )) ?? [];
           const isOpenDiagnosticsDocCodeAction = (a: vscode.CodeAction | vscode.Command): a is vscode.CodeAction =>
             a instanceof vscode.CodeAction
@@ -945,7 +1014,6 @@ suite("Vitte extension", () => {
               "vscode.executeCodeActionProvider",
               document.uri,
               range,
-              vscode.CodeActionKind.QuickFix.value,
             )) ?? [];
           const isCopyExplainCommandCodeAction = (a: vscode.CodeAction | vscode.Command): a is vscode.CodeAction =>
             a instanceof vscode.CodeAction
@@ -961,30 +1029,110 @@ suite("Vitte extension", () => {
       }, 4000, 60);
       assert.ok(copyExplainCommandAction, "La code action Copy explain command est absente");
 
-      let syntaxFixAllAction: vscode.CodeAction | undefined;
-      await waitUntil(async () => {
-        try {
-          const actions =
-            (await vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
-              "vscode.executeCodeActionProvider",
-              document.uri,
-              range,
-              vscode.CodeActionKind.SourceFixAll.value,
-            )) ?? [];
-          const isSyntaxFixAllCodeAction = (a: vscode.CodeAction | vscode.Command): a is vscode.CodeAction =>
-            a instanceof vscode.CodeAction
-            && a.command?.command === "vitte.syntax.fixAllPreview"
-            && (a.kind?.value ?? "").includes("source.fixAll.vitte.syntax");
-          syntaxFixAllAction = actions.find(
-            isSyntaxFixAllCodeAction,
-          );
-          return Boolean(syntaxFixAllAction);
-        } catch {
-          return false;
-        }
-      }, 4000, 60);
-      assert.ok(syntaxFixAllAction, "La code action source.fixAll.vitte.syntax est absente");
+      const allActions =
+        (await vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+          "vscode.executeCodeActionProvider",
+          document.uri,
+          range,
+        )) ?? [];
+      const vitteActions = allActions.filter((action): action is vscode.CodeAction =>
+        action instanceof vscode.CodeAction && action.title.startsWith("Vitte"),
+      );
+      assert.ok(vitteActions.length >= 3, "Les actions Vitte attendues doivent être présentes");
+      for (const action of vitteActions) {
+        assert.ok(action.title.length <= 80, `Le titre doit rester bref : ${action.title}`);
+        if (action.edit) assert.notEqual(action.isPreferred, true, "Les éditions doivent rester manuelles");
+      }
+
+      const quickFixes =
+        (await vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+          "vscode.executeCodeActionProvider",
+          document.uri,
+          range,
+          vscode.CodeActionKind.QuickFix.value,
+        )) ?? [];
+      assert.equal(quickFixes.some(action => action instanceof vscode.CodeAction && action.command?.command?.startsWith("vitte.diagnostics.")),
+        false, "Les explications et commandes manuelles ne doivent pas être annoncées comme quick fixes.");
+
+      const actions =
+        (await vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+          "vscode.executeCodeActionProvider",
+          document.uri,
+          range,
+        )) ?? [];
+      assert.equal(
+        actions.some((action) => action instanceof vscode.CodeAction && action.edit !== undefined),
+        false,
+        "A syntax diagnostic without a compiler-proven edit must not get an invented fix.",
+      );
     } finally {
+      testCollection.delete(document.uri);
+      testCollection.dispose();
+      await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+    }
+  });
+
+  test("Code actions apply only compiler-marked machine-applicable edits", async () => {
+    const text = "proc main() { call(1 2); }";
+    const insertion = text.indexOf("2");
+    const document = await vscode.workspace.openTextDocument({ content: text, language: "vitte" });
+    await vscode.window.showTextDocument(document, { preview: false });
+    const range = new vscode.Range(document.positionAt(insertion), document.positionAt(insertion));
+    const testCollection = vscode.languages.createDiagnosticCollection("vitte-test-safe-fix");
+    const diagnostic = new vscode.Diagnostic(range, "missing comma", vscode.DiagnosticSeverity.Error);
+    diagnostic.code = "PARSE:E0311";
+    diagnostic.source = "vitte";
+    storeCompilerSuggestions(document.uri.toString(), [{
+      start: insertion,
+      end: insertion,
+      source: document.uri.fsPath,
+      code: "E0311",
+      message: "Insert the missing comma",
+      title: "missing comma",
+      labels: [],
+      related: [],
+      help: "Separate arguments with a comma.",
+      suggestions: [
+        { start: insertion, end: insertion, source: document.uri.fsPath, message: "Insert the missing comma", replacement: ",", applicability: "machine-applicable" },
+        { start: insertion, end: insertion, source: document.uri.fsPath, message: "Apply compiler suggestion", replacement: "value", applicability: "machine-applicable" },
+        { start: insertion, end: insertion, source: document.uri.fsPath, message: "Try a different argument", replacement: "value", applicability: "maybe-incorrect" },
+        { start: 0, end: 0, source: document.uri.fsPath, kind: "add-import", candidate: "pkg::Item", destination: "main.vit", candidateCount: 2, destinationCount: 1, message: "Add an import for a candidate", replacement: "use pkg::Item;\n", applicability: "machine-applicable" },
+        { start: 0, end: 0, source: document.uri.fsPath, kind: "add-import", candidate: "pkg::Item", destination: "main.vit", candidateCount: 1, destinationCount: 1, message: "Add the unique import", replacement: "use pkg::Item;\n", applicability: "machine-applicable" },
+      ],
+    }]);
+    testCollection.set(document.uri, [diagnostic]);
+
+    try {
+      await waitUntil(() => vscode.languages.getDiagnostics(document.uri).some((d) => d.code === "PARSE:E0311"), 3000, 30);
+      const actions =
+        (await vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+          "vscode.executeCodeActionProvider",
+          document.uri,
+          range,
+          vscode.CodeActionKind.QuickFix.value,
+        )) ?? [];
+      const fixes = actions.filter((action): action is vscode.CodeAction =>
+        action instanceof vscode.CodeAction && action.edit !== undefined);
+      assert.equal(fixes.length, 2, "Only safe edits and compiler-proven unique import targets should be exposed.");
+      assert.ok(fixes.every(action => action.kind?.value === vscode.CodeActionKind.QuickFix.value));
+      const commaFix = fixes.find(action => action.title.includes("missing comma"));
+      const importFix = fixes.find(action => action.title.includes("unique import"));
+      assert.ok(commaFix);
+      assert.ok(importFix);
+      assert.ok(commaFix.title.length <= 80, "Le titre doit résumer l’effet du correctif");
+      assert.notEqual(commaFix.isPreferred, true, "Un correctif compilateur ne doit pas être auto-appliqué");
+      assert.equal(commaFix.title, "Vitte: Insert the missing comma");
+      assert.equal(fixes.some(action => action.title.includes("Apply compiler suggestion")), false, "Un correctif sans effet expliqué est masqué");
+      assert.equal(fixes.some(action => action.title.includes("candidate")), false, "ambiguous import candidates are withheld");
+      const commaEntry = commaFix.edit?.entries()[0]?.[1][0];
+      assert.equal(commaEntry?.newText, ",");
+      assert.deepEqual(commaEntry?.range.start, document.positionAt(insertion));
+      assert.deepEqual(commaEntry?.range.end, document.positionAt(insertion));
+      const importEntry = importFix.edit?.entries()[0]?.[1][0];
+      assert.equal(importEntry?.newText, "use pkg::Item;\n");
+      assert.deepEqual(importEntry?.range.start, new vscode.Position(0, 0));
+    } finally {
+      storeCompilerSuggestions(document.uri.toString(), []);
       testCollection.delete(document.uri);
       testCollection.dispose();
       await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
@@ -1011,6 +1159,154 @@ suite("Vitte extension", () => {
       await maybeRun("vitte.diagnostics.copyExplainCommand", { uri: "bad", diagnostic: null });
       await maybeRun("vitte.diagnostics.openDoc", { uri: "bad", diagnostic: null });
     });
+  });
+
+  test("VSIX workflow: folder-scoped compiler discovery, save, and toolchain failures", async function () {
+    this.timeout(30000);
+    const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+    const hostProjectPath = process.env.VITTE_HOST_TEST_FOLDER;
+    const expectedCompilerPath = process.env.VITTE_HOST_TEST_COMPILER;
+    assert.ok(hostProjectPath && expectedCompilerPath, "The test runner must provide the isolated multi-root fixture.");
+    const canonicalPath = (filePath: string): string => {
+      const resolved = fs.realpathSync.native(filePath);
+      return process.platform === "win32" ? resolved.toLocaleLowerCase("en-US") : resolved;
+    };
+    const projectRoot = path.resolve(hostProjectPath);
+    const canonicalProjectRoot = canonicalPath(projectRoot);
+    const folder = workspaceFolders.find((candidate) => canonicalPath(candidate.uri.fsPath) === canonicalProjectRoot);
+    assert.ok(folder, `The isolated Vitte project must be an independent workspace root. Open folders: ${workspaceFolders.map((candidate) => candidate.uri.fsPath).join(", ")}`);
+    const otherFolder = workspaceFolders.find((candidate) => candidate.uri.toString() !== folder.uri.toString());
+    assert.ok(otherFolder, "A second workspace root is required to prove folder-scoped configuration.");
+    const otherCompilerPathBefore = vscode.workspace.getConfiguration("vitte", otherFolder.uri).get<string>("compiler.path", "");
+    const sourcePath = path.join(folder.uri.fsPath, "src", "main.vit");
+    assert.ok(fs.existsSync(sourcePath), "The isolated project source fixture is missing.");
+    const initialSource = "proc main() -> int {\n    give 0;\n}\n";
+    fs.writeFileSync(sourcePath, initialSource, "utf8");
+
+    const envKeys = ["PATH", "VITTE_BIN_DIR", "VITTE_TOOLCHAIN_ROOT", "VITTE_ROOT", "VITTE_HOME", "VITTE_TEST_NO_SYSTEM_DISCOVERY"] as const;
+    const originalEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+    const windowAny = vscode.window as unknown as {
+      showQuickPick: (...args: unknown[]) => Thenable<unknown>;
+      showErrorMessage: (...args: unknown[]) => Thenable<unknown>;
+      showWarningMessage: (...args: unknown[]) => Thenable<unknown>;
+    };
+    const originalQuickPick = windowAny.showQuickPick;
+    const originalError = windowAny.showErrorMessage;
+    const originalWarning = windowAny.showWarningMessage;
+    let detectedChoice: unknown;
+    let errorMessage = "";
+    let warningMessage = "";
+
+    try {
+      const document = await withTimeout(vscode.workspace.openTextDocument(vscode.Uri.file(sourcePath)), 8000, "open the folder-scoped host fixture");
+      assert.equal(document.languageId, "vit");
+      const editor = await withTimeout(vscode.window.showTextDocument(document, { preview: false }), 8000, "show the folder-scoped host fixture");
+      await withTimeout(editor.edit((edit) => edit.insert(new vscode.Position(1, 0), "    // saved from an unsaved editor buffer\n")), 8000, "edit the unsaved host fixture");
+      assert.equal(fs.readFileSync(sourcePath, "utf8"), initialSource, "An edit must remain in the unsaved buffer until save.");
+      await withTimeout(document.save(), 8000, "save the host fixture");
+      assert.match(fs.readFileSync(sourcePath, "utf8"), /saved from an unsaved editor buffer/);
+
+      const scopedConfig = vscode.workspace.getConfiguration("vitte", folder.uri);
+      assert.equal(path.resolve(scopedConfig.get<string>("compiler.path", "")), path.resolve(expectedCompilerPath));
+      const otherConfig = vscode.workspace.getConfiguration("vitte", otherFolder.uri);
+      assert.equal(otherConfig.get<string>("compiler.path", ""), otherCompilerPathBefore, "A compiler configured in one root must not change another folder's setting.");
+
+      await vscode.commands.executeCommand("vitte.clearRuntimeCache");
+      const testApi = api;
+      assert.ok(testApi, "Test API is unavailable.");
+      const detectedRuntime = await withTimeout(Promise.resolve(testApi.resolveRuntimeForTest(folder.uri.toString())), 8000, "resolve the configured host compiler");
+      assert.ok(
+        detectedRuntime.found,
+        `Configured executable was not discovered: ${detectedRuntime.cliPath ?? "no executable path returned"}`,
+      );
+      assert.ok(detectedRuntime.cliPath, "The active folder compiler should expose its executable path.");
+      assert.equal(canonicalPath(detectedRuntime.cliPath), canonicalPath(expectedCompilerPath), "Compiler discovery should select the configured executable for this folder.");
+      try {
+        await waitUntil(() => /(?:Path|Chemin):\s*/.test(testApi.getStatusTooltip()), 8000, 50);
+      } catch {
+        throw new Error(`The status item did not display the active compiler path: ${testApi.getStatusTooltip()}`);
+      }
+      const statusTooltip = testApi.getStatusTooltip();
+      const statusPath = /(?:Path|Chemin):\s*([^\r\n]+)/.exec(statusTooltip)?.[1];
+      assert.ok(statusTooltip.includes("Compiler:") || statusTooltip.includes("Compilateur :"), "The status item should identify the active folder compiler.");
+      assert.ok(statusPath, `The status item should show the active compiler path: ${statusTooltip}`);
+      assert.equal(canonicalPath(statusPath), canonicalPath(detectedRuntime.cliPath), "The status item should identify the compiler selected for this folder.");
+
+      // The VSIX smoke loads this suite from a separate extension path, so its
+      // vscode.window wrapper cannot be stubbed from the test extension. Keep
+      // UI-interaction assertions in the development-host suite and exercise
+      // the installed extension's real discovery path through its test API.
+      if (process.env.VITTE_SMOKE_EXTENSIONS_DIR) {
+        await scopedConfig.update("compiler.path", path.join(projectRoot, "missing compiler"), vscode.ConfigurationTarget.WorkspaceFolder);
+        await scopedConfig.update("toolchain.root", path.join(projectRoot, "missing toolchain"), vscode.ConfigurationTarget.WorkspaceFolder);
+        for (const key of ["VITTE_BIN_DIR", "VITTE_TOOLCHAIN_ROOT", "VITTE_ROOT", "VITTE_HOME"] as const) delete process.env[key];
+        process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY = "1";
+        process.env.PATH = path.join(projectRoot, "empty path");
+        await vscode.commands.executeCommand("vitte.clearRuntimeCache");
+        const missingRuntime = await withTimeout(Promise.resolve(testApi.resolveRuntimeForTest(folder.uri.toString())), 8000, "resolve the missing host compiler");
+        assert.equal(missingRuntime.found, false, `Missing toolchain was unexpectedly resolved: ${missingRuntime.cliPath ?? "no path"}`);
+        return;
+      }
+
+      windowAny.showQuickPick = ((items: readonly unknown[]) => {
+        detectedChoice = items.find((item) => (item as { action?: string }).action === "detected");
+        return Promise.resolve(detectedChoice);
+      }) as typeof windowAny.showQuickPick;
+      await withTimeout(vscode.commands.executeCommand("vitte.selectRuntime", folder.uri.toString()), 8000, "select the configured host compiler");
+      assert.ok(detectedChoice, "The configured executable should appear as a discovered compiler.");
+      assert.equal(
+        path.resolve(scopedConfig.get<string>("compiler.path", "")),
+        path.resolve(expectedCompilerPath),
+        "Selecting a compiler should persist to the active folder scope.",
+      );
+
+      windowAny.showErrorMessage = ((message: unknown) => {
+        errorMessage = typeof message === "string" ? message : "";
+        return Promise.resolve(undefined);
+      }) as typeof windowAny.showErrorMessage;
+      await withTimeout(vscode.commands.executeCommand("vitte.check"), 8000, "report an unsupported host compiler");
+      assert.match(errorMessage, /not verified/i, "An incompatible compiler version must produce an actionable explanation.");
+      assert.ok(errorMessage.includes(folder.name), "Toolchain failures must identify the affected workspace folder.");
+
+      windowAny.showWarningMessage = ((message: unknown) => {
+        warningMessage = typeof message === "string" ? message : "";
+        return Promise.resolve(undefined);
+      }) as typeof windowAny.showWarningMessage;
+      await withTimeout(vscode.commands.executeCommand("vitte.testCurrent"), 8000, "report unavailable test discovery");
+      assert.match(warningMessage, /no test discovery metadata/i, "Unsupported test discovery must be explained in the UI.");
+
+      await scopedConfig.update("compiler.path", path.join(projectRoot, "missing compiler"), vscode.ConfigurationTarget.WorkspaceFolder);
+      await scopedConfig.update("toolchain.root", path.join(projectRoot, "missing toolchain"), vscode.ConfigurationTarget.WorkspaceFolder);
+      for (const key of ["VITTE_BIN_DIR", "VITTE_TOOLCHAIN_ROOT", "VITTE_ROOT", "VITTE_HOME"] as const) delete process.env[key];
+      process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY = "1";
+      process.env.PATH = path.join(projectRoot, "empty path");
+      await vscode.commands.executeCommand("vitte.clearRuntimeCache");
+      assert.equal(process.env.VSCODE_TESTING, "1");
+      assert.equal(process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY, "1");
+      const missingRuntime = await testApi.resolveRuntimeForTest(folder.uri.toString());
+      assert.equal(missingRuntime.found, false, `The test fixture must hide system compilers; found ${missingRuntime.cliPath ?? "no path"}.`);
+      errorMessage = "";
+      await vscode.commands.executeCommand("vitte.check");
+      assert.match(errorMessage, /compiler (?:was )?not found/i, `Missing compiler discovery must give a repair path: ${errorMessage}`);
+    } finally {
+      windowAny.showQuickPick = originalQuickPick;
+      windowAny.showErrorMessage = originalError;
+      windowAny.showWarningMessage = originalWarning;
+      for (const key of envKeys) {
+        const value = originalEnv.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+      await vscode.commands.executeCommand("vitte.clearRuntimeCache");
+    }
+  });
+
+  test("Extension host test shuts down language services cleanly", async () => {
+    const testApi = api;
+    assert.ok(testApi, "Test API is unavailable.");
+    await testApi.shutdownForTest();
+    assert.equal(testApi.getClientState(), undefined, "Shutdown must release the active language client.");
   });
 });
 

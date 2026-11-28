@@ -1,8 +1,12 @@
+import { workspaceConfiguration, projectSource, PROJECT_CONFIG } from "../utils/project";
+import { isNativeDebugCandidatePlatform, isSupportedVitteCompilerVersion, locateVitteRuntime, VITTE_COMPILER_EVIDENCE_VERSION } from "../debug/runtimeLocator";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
-import { spawn } from "node:child_process";
 import * as vscode from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
+import { spawnManaged } from "../utils/managedProcesses";
+import { requireTrustedWorkspace } from "../utils/workspaceTrust";
+import { redactLogText } from "../utils/logRedaction";
 
 function rootDir(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -94,58 +98,20 @@ async function writeWithOverwriteConfirm(p: string, content: string): Promise<bo
 async function generateWorkspaceVscodeFiles(base: string): Promise<void> {
   const tasksPath = path.join(base, ".vscode", "tasks.json");
   const launchPath = path.join(base, ".vscode", "launch.json");
-  const cfg = vscode.workspace.getConfiguration("vitte");
-  const runtimeHint = String(cfg.get<string>("runtime.path", "") || cfg.get<string>("debug.program", "") || "").trim();
-
-  const tasks = {
-    version: "2.0.0",
-    tasks: [
-      { label: "vitte: check (dev)", type: "shell", command: "vitte check --profile dev", group: "build", problemMatcher: [] },
-      { label: "vitte: check (ci)", type: "shell", command: "vitte check --profile test", group: "build", problemMatcher: [] },
-      { label: "vitte: lint", type: "shell", command: "vitte lint --json", problemMatcher: [] },
-      { label: "vitte: format", type: "shell", command: "vitte fmt .", problemMatcher: [] },
-      { label: "vitte: test (ci)", type: "shell", command: "vitte test --profile test --json", group: "test", problemMatcher: [] },
-      { label: "vitte: perf", type: "shell", command: "vitte bench --profile bench --json", problemMatcher: [] },
-      { label: "vitte: doctor", type: "shell", command: "vitte check --json && vitte lint --json && vitte test --json && vitte bench --json", problemMatcher: [] },
-    ],
-  };
-
-  const launch = {
-    version: "0.2.0",
-    configurations: [
-      {
-        name: "Vitte: Launch project entry (dev)",
-        type: "vitte",
-        request: "launch",
-        program: runtimeHint,
-        cwd: "${workspaceFolder}",
-        args: ["run"],
-      },
-      {
-        name: "Vitte: Launch current file (debug)",
-        type: "vitte",
-        request: "launch",
-        program: runtimeHint,
-        cwd: "${workspaceFolder}",
-        args: ["run", "${file}"],
-        trace: true,
-      },
-      {
-        name: "Vitte: Launch project entry (perf)",
-        type: "vitte",
-        request: "launch",
-        program: runtimeHint,
-        cwd: "${workspaceFolder}",
-        args: ["run", "--profile", "bench"],
-      },
-    ],
-  };
+  const resource = vscode.Uri.file(base);
+  const runtime = await locateVitteRuntime(undefined, resource);
+  const settings = vscode.workspace.getConfiguration('vitte', resource);
+  const nativeOptIn = settings.get<boolean>('debug.nativeBackend', false);
+  const nativeLaunch = nativeOptIn && isNativeDebugCandidatePlatform() && runtime.found && isSupportedVitteCompilerVersion(runtime.versions?.cli);
+  const externalLaunch = Boolean(settings.get<string>('debug.program', '').trim());
+  const { tasks, launch } = workspaceConfiguration(base, { enabled: nativeLaunch || externalLaunch, nativeBackend: nativeLaunch });
 
   await writeIfMissing(tasksPath, `${JSON.stringify(tasks, null, 2)}\n`);
   await writeIfMissing(launchPath, `${JSON.stringify(launch, null, 2)}\n`);
 }
 
 async function createNewProject(): Promise<void> {
+  if (!(await requireTrustedWorkspace('creating Vitte project files'))) return;
   const ws = rootDir();
   if (!ws) {
     void vscode.window.showErrorMessage("Open a workspace folder first.");
@@ -164,13 +130,14 @@ async function createNewProject(): Promise<void> {
     return;
   }
   await ensureDir(path.join(dir, "src"));
-  await writeIfMissing(path.join(dir, "src", "main.vit"), `space ${name}\n\nentry main at ${name} {\n  give 0\n}\n`);
-  await writeIfMissing(path.join(dir, "vitte.config.json"), `${JSON.stringify({ name, version: "0.1.0" }, null, 2)}\n`);
+  await writeIfMissing(path.join(dir, "src", "main.vit"), projectSource(name));
+  await writeIfMissing(path.join(dir, "vitte.toml"), PROJECT_CONFIG);
   await generateWorkspaceVscodeFiles(dir);
   await promptOpenProjectFolder(dir);
 }
 
 async function createNewModule(): Promise<void> {
+  if (!(await requireTrustedWorkspace('creating Vitte module files'))) return;
   const ws = rootDir();
   if (!ws) return;
   const mod = await vscode.window.showInputBox({ prompt: "Module path (example: app/network/http)" });
@@ -185,7 +152,7 @@ async function createNewModule(): Promise<void> {
     void vscode.window.showErrorMessage("Invalid module path.");
     return;
   }
-  const wrote = await writeWithOverwriteConfirm(file, `space ${rel}\n\nshare run\n\nproc run() -> i32 {\n  give 0\n}\n`);
+  const wrote = await writeWithOverwriteConfirm(file, `space ${rel};\n\npub proc run() -> i32 {\n  return 0;\n}\n`);
   if (!wrote) return;
   await generateWorkspaceVscodeFiles(ws);
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
@@ -193,6 +160,7 @@ async function createNewModule(): Promise<void> {
 }
 
 async function createNewPackage(): Promise<void> {
+  if (!(await requireTrustedWorkspace('creating Vitte package files'))) return;
   const ws = rootDir();
   if (!ws) return;
   const input = await vscode.window.showInputBox({ prompt: "Package name", value: "core_utils" });
@@ -202,17 +170,17 @@ async function createNewPackage(): Promise<void> {
     void vscode.window.showErrorMessage("Invalid package name. Use letters, digits, and underscore only.");
     return;
   }
-  const dir = path.join(ws, "packages", name);
+  const dir = path.join(ws, "modules", name);
   if (!isSafeChildPath(ws, dir)) {
     void vscode.window.showErrorMessage("Invalid package path.");
     return;
   }
-  await ensureDir(dir);
-  const modFile = path.join(dir, "mod.vit");
-  const pkgPath = `vitte/${name}`;
+  await ensureDir(path.join(dir, "src"));
+  const modFile = path.join(dir, "src", "lib.vit");
+  const pkgPath = name;
   const wrote = await writeWithOverwriteConfirm(
     modFile,
-    `<<<\nmod.vit\npackage ${pkgPath}\n>>>\n\nspace ${pkgPath}\n\nshare ready\n\nproc ready() -> bool {\n  give true\n}\n\n<<< ROLE-CONTRACT\npackage: ${pkgPath}\nrole: Package responsibility\ninput_contract: Explicit normalized inputs\noutput_contract: Stable explicit outputs\nboundary: No business policy decisions\n>>>\n`,
+    `space ${pkgPath};\n\npub proc ready() -> bool {\n  return true;\n}\n`,
   );
   if (!wrote) return;
   await generateWorkspaceVscodeFiles(ws);
@@ -220,7 +188,7 @@ async function createNewPackage(): Promise<void> {
   await vscode.window.showTextDocument(doc, { preview: false });
 }
 
-type DoctorTool = "check" | "lint" | "test" | "bench";
+type DoctorTool = "check" | "lex" | "parse";
 
 interface ToolRunResult {
   tool: DoctorTool;
@@ -234,9 +202,6 @@ interface ToolRunResult {
 
 const doctorCollection = vscode.languages.createDiagnosticCollection("vitte-doctor");
 
-function chooseToolCommand(tool: DoctorTool): { cmd: string; args: string[] } {
-  return { cmd: "vitte", args: [tool, "--json"] };
-}
 
 function asStringPrimitive(value: unknown): string | undefined {
   if (typeof value === "string") return value;
@@ -303,7 +268,9 @@ function normalizeRecords(value: unknown): Record<string, unknown>[] {
 }
 
 function fileUriFromRecord(ws: string, rec: Record<string, unknown>): vscode.Uri {
-  const locationFile = typeof rec.location === "object" && rec.location
+  const locationFile = typeof rec.position === "object" && rec.position
+    ? (rec.position as Record<string, unknown>).source
+    : typeof rec.location === "object" && rec.location
     ? (rec.location as Record<string, unknown>).file
     : undefined;
   const pathLike = firstText(rec.uri, rec.file, rec.path, locationFile) ?? "";
@@ -312,7 +279,7 @@ function fileUriFromRecord(ws: string, rec: Record<string, unknown>): vscode.Uri
     const fsPath = path.isAbsolute(pathLike) ? pathLike : path.join(ws, pathLike);
     return vscode.Uri.file(fsPath);
   }
-  return vscode.Uri.file(path.join(ws, "vitte.config.json"));
+  return vscode.Uri.file(path.join(ws, "vitte.toml"));
 }
 
 function diagnosticsFromToolResult(ws: string, res: ToolRunResult): Map<string, vscode.Diagnostic[]> {
@@ -321,7 +288,7 @@ function diagnosticsFromToolResult(ws: string, res: ToolRunResult): Map<string, 
   const records = payloads.flatMap(normalizeRecords);
   if (records.length === 0) {
     if (res.code !== 0 || res.stderr.trim()) {
-      const uri = vscode.Uri.file(path.join(ws, "vitte.config.json"));
+      const uri = vscode.Uri.file(path.join(ws, "vitte.toml"));
       const d = new vscode.Diagnostic(
         new vscode.Range(0, 0, 0, 1),
         `${res.tool} failed (${res.code}): ${res.stderr.trim() || "no structured output"}`,
@@ -337,11 +304,11 @@ function diagnosticsFromToolResult(ws: string, res: ToolRunResult): Map<string, 
   for (const rec of records) {
     const uri = fileUriFromRecord(ws, rec);
     const line = parseLineInt(
-      rec.line ?? (typeof rec.location === "object" && rec.location ? (rec.location as Record<string, unknown>).line : 1),
+      rec.line ?? (typeof rec.position === "object" && rec.position ? (rec.position as Record<string, unknown>).start_line : undefined) ?? (typeof rec.location === "object" && rec.location ? (rec.location as Record<string, unknown>).line : 1),
       1
     ) - 1;
     const col = parseLineInt(
-      rec.column ?? rec.col ?? (typeof rec.location === "object" && rec.location ? (rec.location as Record<string, unknown>).column : 1),
+      rec.column ?? rec.col ?? (typeof rec.position === "object" && rec.position ? (rec.position as Record<string, unknown>).start_column : undefined) ?? (typeof rec.location === "object" && rec.location ? (rec.location as Record<string, unknown>).column : 1),
       1
     ) - 1;
     const message = firstText(rec.message, rec.msg, rec.error, rec.reason) ?? `${res.tool} issue`;
@@ -367,15 +334,24 @@ function diagnosticsFromToolResult(ws: string, res: ToolRunResult): Map<string, 
   return map;
 }
 
-async function runTool(ws: string, tool: DoctorTool): Promise<ToolRunResult> {
-  const { cmd, args } = chooseToolCommand(tool);
+async function runTool(ws: string, tool: DoctorTool, runtime: Awaited<ReturnType<typeof locateVitteRuntime>>): Promise<ToolRunResult> {
+  const current = vscode.window.activeTextEditor?.document.uri;
+  const candidates = [
+    ...(current?.scheme === "file" && /\.(vit|vitl|vitte)$/i.test(current.fsPath) ? [current.fsPath] : []),
+    path.join(ws, "src/main.vit"), path.join(ws, "main.vit"), path.join(ws, "examples/hello.vit"),
+  ];
+  let input: string | undefined;
+  for (const candidate of candidates) if (await existsFile(candidate)) { input = candidate; break; }
+  const cmd = runtime.cliPath ?? "vitte";
+  const args = [tool, "--diagnostic=json", "--no-color", ...(input ? [input] : [])];
+  if (!input) return { tool, cmd, args, code: 1, stdout: "", stderr: "Open a Vitte source file or create src/main.vit before running Doctor.", durationMs: 0 };
   const t0 = Date.now();
   return await new Promise<ToolRunResult>((resolve) => {
-    const child = spawn(cmd, args, { cwd: ws, shell: false });
+    const child = spawnManaged(cmd, args, { cwd: ws, shell: false });
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (d) => { stdout += String(d); });
-    child.stderr.on("data", (d) => { stderr += String(d); });
+    child.stdout?.on("data", (d) => { stdout += String(d); });
+    child.stderr?.on("data", (d) => { stderr += String(d); });
     child.on("error", (err) => {
       resolve({ tool, cmd, args, code: 127, stdout, stderr: `${stderr}\n${String(err)}`, durationMs: Date.now() - t0 });
     });
@@ -386,18 +362,31 @@ async function runTool(ws: string, tool: DoctorTool): Promise<ToolRunResult> {
 }
 
 async function runDoctor(output: vscode.OutputChannel, selected?: DoctorTool): Promise<void> {
+  if (!(await requireTrustedWorkspace('running Vitte Doctor'))) return;
   const roots = workspaceRoots();
   if (roots.length === 0) return;
-  const tools: DoctorTool[] = selected ? [selected] : ["check", "lint", "test", "bench"];
+  const runtime = await locateVitteRuntime();
+  if (!runtime.found || !isSupportedVitteCompilerVersion(runtime.versions?.cli)) {
+    const version = runtime.versions?.cli ?? (runtime.found ? 'unknown' : 'not found');
+    const choice = await vscode.window.showWarningMessage(
+      `Vitte Doctor requires a compiler verified at ${VITTE_COMPILER_EVIDENCE_VERSION}; detected ${version}.`,
+      'Select Compiler',
+      'Open Settings',
+    );
+    if (choice === 'Select Compiler') await vscode.commands.executeCommand('vitte.selectRuntime');
+    else if (choice === 'Open Settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:VitteStudio.vitte-studio vitte.compiler.path');
+    return;
+  }
+  const tools: DoctorTool[] = selected ? [selected] : ["check"];
   const finalMap = new Map<string, vscode.Diagnostic[]>();
   output.appendLine(`[doctor] run ${tools.join(", ")} on ${roots.length} root(s)`);
 
   for (const ws of roots) {
     for (const tool of tools) {
-      const res = await runTool(ws, tool);
+      const res = await runTool(ws, tool, runtime);
       const relRoot = vscode.workspace.asRelativePath(vscode.Uri.file(ws), false) || ws;
       output.appendLine(`[doctor:${tool}] root=${relRoot} cmd=${res.cmd} ${res.args.join(" ")} code=${res.code} ${res.durationMs}ms`);
-      if (res.stderr.trim()) output.appendLine(`[doctor:${tool}:stderr] ${res.stderr.trim()}`);
+      if (res.stderr.trim()) output.appendLine(`[doctor:${tool}:stderr] ${redactLogText(res.stderr.trim())}`);
       const dm = diagnosticsFromToolResult(ws, res);
       for (const [key, list] of dm) {
         const prev = finalMap.get(key) ?? [];
@@ -421,6 +410,7 @@ async function runExtensionBench(
   output: vscode.OutputChannel,
   activationMs?: number,
 ): Promise<void> {
+  if (!(await requireTrustedWorkspace('running the extension benchmark'))) return;
   const editor = vscode.window.activeTextEditor;
   const mem = process.memoryUsage();
   const sample: Record<string, unknown> = {
@@ -494,6 +484,7 @@ export function registerProjectAssistant(
     vscode.commands.registerCommand("vitte.newModule", createNewModule),
     vscode.commands.registerCommand("vitte.newPackage", createNewPackage),
     vscode.commands.registerCommand("vitte.generateWorkspaceConfig", async () => {
+      if (!(await requireTrustedWorkspace('writing workspace task and launch configuration'))) return;
       const roots = workspaceRoots();
       if (roots.length === 0) return;
       for (const ws of roots) await generateWorkspaceVscodeFiles(ws);
@@ -502,7 +493,7 @@ export function registerProjectAssistant(
     vscode.commands.registerCommand("vitte.doctor", async () => runDoctor(output)),
     vscode.commands.registerCommand("vitte.doctor.runTool", async (tool?: string) => {
       const t = String(tool ?? "").toLowerCase();
-      if (t === "check" || t === "lint" || t === "test" || t === "bench") {
+      if (t === "check" || t === "lex" || t === "parse") {
         await runDoctor(output, t);
       }
     }),
