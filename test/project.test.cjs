@@ -11,6 +11,7 @@ const { spawnManaged, stopManagedProcesses } = require('../out/utils/managedProc
 const extensionRoot = path.resolve(__dirname, '..');
 const repo = findCompilerRepository(extensionRoot);
 const nativeCompiler = repo && path.join(repo, '.bin', process.platform === 'win32' ? 'vitte.exe' : 'vitte');
+const nativeCompilerTestsEnabled = process.env.VITTE_NATIVE_COMPILER_TESTS !== '0';
 
 function temporaryProject(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-project-'));
@@ -174,7 +175,7 @@ test('native JSON diagnostics translate UTF-8 bytes to UTF-16 and exclude import
   assert.equal(normalizeCompilerDiagnostics({ diagnostics: [{ start: 1, end: 3 }] }, text, '/tmp/main.vit', '/tmp')[0].end, 3);
 });
 
-test('new project config and source pass the actual Vitte compiler', { skip: !nativeCompiler || !fs.existsSync(nativeCompiler) }, (t) => {
+test('new project config and source pass the actual Vitte compiler', { skip: !nativeCompilerTestsEnabled || !nativeCompiler || !fs.existsSync(nativeCompiler) }, (t) => {
   const root = temporaryProject(t);
   const source = path.join(root, 'main.vit');
   fs.writeFileSync(source, projectSource('editor_project'));
@@ -192,7 +193,7 @@ test('new project config and source pass the actual Vitte compiler', { skip: !na
   assert.equal(executed.status, 0, executed.error?.message ?? executed.stderr ?? 'compiled program returned a non-zero status');
 });
 
-test('packaged snippets expand to source accepted by the active Vitte compiler', { skip: !nativeCompiler || !fs.existsSync(nativeCompiler) }, (t) => {
+test('packaged snippets expand to source accepted by the active Vitte compiler', { skip: !nativeCompilerTestsEnabled || !nativeCompiler || !fs.existsSync(nativeCompiler) }, (t) => {
   const snippets = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'snippets/vitte.json'), 'utf8'));
   const temporary = temporaryProject(t);
   const statementPrefixes = new Set(['const', 'mut', 'if', 'if_else', 'elif', 'while', 'for', 'array4', 'slice', 'pointer', 'println', 'printn']);
@@ -223,7 +224,7 @@ test('packaged snippets expand to source accepted by the active Vitte compiler',
   }
 });
 
-test('real compiler diagnostic envelopes identify the correct Unicode source span', { skip: !nativeCompiler || !fs.existsSync(nativeCompiler) }, (t) => {
+test('real compiler diagnostic envelopes identify the correct Unicode source span', { skip: !nativeCompilerTestsEnabled || !nativeCompiler || !fs.existsSync(nativeCompiler) }, (t) => {
   const root = temporaryProject(t);
   const file = path.join(root, 'main.vit');
   const text = '# français 😀\nproc main()\n    println(missing_value)\n';

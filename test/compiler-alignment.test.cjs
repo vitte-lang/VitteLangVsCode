@@ -6,6 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
 
 const extensionRoot = path.resolve(__dirname, '..');
+const nativeCompilerTestsEnabled = process.env.VITTE_NATIVE_COMPILER_TESTS !== '0';
 const compilerRoot = (() => {
   const configured = process.env.VITTE_SOURCE_ROOT;
   const candidates = configured
@@ -13,11 +14,15 @@ const compilerRoot = (() => {
     : [path.resolve(extensionRoot, 'vitte-source'), path.resolve(extensionRoot, '../vitte')];
   return candidates.find(candidate => fs.existsSync(path.join(candidate, 'syntax/grammar.ebnf')));
 })();
-const localFormatter = process.env.VITTE_FMT_PATH ?? (compilerRoot && path.join(compilerRoot, '.bin/vitte-fmt'));
-const pathFormatter = spawnSync('vitte-fmt', ['--version'], { encoding: 'utf8', shell: false }).status === 0 ? 'vitte-fmt' : undefined;
+const localFormatter = nativeCompilerTestsEnabled
+  ? process.env.VITTE_FMT_PATH ?? (compilerRoot && path.join(compilerRoot, '.bin/vitte-fmt'))
+  : undefined;
+const pathFormatter = nativeCompilerTestsEnabled && spawnSync('vitte-fmt', ['--version'], { encoding: 'utf8', shell: false }).status === 0
+  ? 'vitte-fmt'
+  : undefined;
 const formatter = localFormatter && fs.existsSync(localFormatter) ? localFormatter : pathFormatter;
-const compiler = compilerRoot && path.join(compilerRoot, '.bin/vittec');
-const driver = compilerRoot && path.join(compilerRoot, 'scripts/vitte');
+const compiler = nativeCompilerTestsEnabled && compilerRoot && path.join(compilerRoot, '.bin/vittec');
+const driver = nativeCompilerTestsEnabled && compilerRoot && path.join(compilerRoot, 'scripts/vitte');
 
 function runFormatter(source) {
   return spawnSync(formatter, ['--stdin', '--path', path.join(extensionRoot, 'test.vit')], {

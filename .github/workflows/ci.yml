@@ -33,10 +33,12 @@ jobs:
         run: sudo bash vitte-source/installer/linux/dependencies.sh --install --prefix "$RUNNER_TEMP/vitte-dependencies" --yes
 
       - name: Select validated QBE
-        run: echo "QBE=$RUNNER_TEMP/vitte-dependencies/libexec/vitte/qbe" >> "$GITHUB_ENV"
+        run: echo "QBE=$(command -v qbe)" >> "$GITHUB_ENV"
 
       - name: Build compiler and formatter used by alignment tests
-        run: make -C vitte-source .bin/vittec .bin/vitte-fmt
+        run: |
+          make -C vitte-source clean
+          make -C vitte-source .bin/vittec .bin/vitte-fmt .bin/vitte
 
       - name: Add Vitte tools to PATH
         run: |
@@ -103,6 +105,7 @@ jobs:
     timeout-minutes: 45
     env:
       VITTE_SOURCE_ROOT: vitte-source
+      VITTE_NATIVE_COMPILER_TESTS: "0"
       VSCODE_TEST_VERSION: 1.151.1
       VITTE_VSIX_PATH: vitte-studio.vsix
 
@@ -166,6 +169,7 @@ jobs:
     timeout-minutes: 45
     env:
       VITTE_SOURCE_ROOT: vitte-source
+      VITTE_NATIVE_COMPILER_TESTS: "0"
       VSCODE_TEST_VERSION: 1.105.0
       VITTE_VSIX_PATH: vitte-studio.vsix
 
