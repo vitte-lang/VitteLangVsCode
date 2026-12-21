@@ -14,7 +14,6 @@ interface VitteVersions {
   lsp?: string;
   build?: string;
   fmt?: string;
-  bench?: string;
 }
 
 /**
@@ -28,7 +27,6 @@ export interface VitteRuntimePaths {
   lspPath?: string;
   buildPath?: string;
   fmtPath?: string;
-  benchPath?: string;
   found: boolean;
   message?: string;
   versions?: VitteVersions;
@@ -121,7 +119,7 @@ function which(bin: string): string | undefined {
 // -----------------------------
 interface VSemVer { major: number; minor: number; patch: number; prerelease?: string; }
 
-export const VITTE_COMPILER_EVIDENCE_VERSION = "0.1.1";
+export const VITTE_COMPILER_EVIDENCE_VERSION = "1.0_12.2026";
 
 /** Only supported-platform candidate; the current extension revision still needs a matching CI gate. */
 export function isNativeDebugCandidatePlatform(): boolean {
@@ -273,7 +271,7 @@ function getVersion(bin: string | undefined): Promise<string | undefined> {
     child.once('error', () => finish(undefined));
     child.once('close', () => {
       const output = stdout.trim() || stderr.trim();
-      const match = /\b(v?\d+\.\d+\.\d+(?:[-+].*)?)\b/.exec(output);
+      const match = /\b(v?\d+\.\d+(?:\.\d+|_\d+\.\d+)(?:[-+].*)?)\b/.exec(output);
       finish(match?.[1] ?? (output || undefined));
     });
   });
@@ -345,7 +343,6 @@ async function locateVitteRuntimeUncached(minRequired?: string, scope?: vscode.U
   const lspPath   = resolveFromSettingOrRoot(cfg, 'vitte-lsp', 'lsp.path', scope);
   const buildPath = hasCompilerSetting ? cliPath : resolveFromSettingOrRoot(cfg, 'vitte', 'build.path', scope) ?? cliPath;
   const fmtPath   = resolveFromSettingOrRoot(cfg, 'vitte-fmt', 'fmt.path', scope);
-  const benchPath = resolveFromSettingOrRoot(cfg, 'vitte-bench', 'bench.path', scope);
 
   const found = isExecutableSync(cliPath) || isExecutableSync(runtimePath);
 
@@ -355,7 +352,6 @@ async function locateVitteRuntimeUncached(minRequired?: string, scope?: vscode.U
   if (lspPath) result.lspPath = lspPath;
   if (buildPath) result.buildPath = buildPath;
   if (fmtPath) result.fmtPath = fmtPath;
-  if (benchPath) result.benchPath = benchPath;
 
   // Versions
   const versions: VitteVersions = {};
@@ -370,13 +366,12 @@ async function locateVitteRuntimeUncached(minRequired?: string, scope?: vscode.U
     }
     return version;
   };
-  const [vc, vr, vl, vb, vf, vn] = await Promise.all([
+  const [vc, vr, vl, vb, vf] = await Promise.all([
     readVersion(found ? cliPath : undefined),
     readVersion(found ? runtimePath : undefined),
     readVersion(lspPath),
     readVersion(buildPath),
     readVersion(fmtPath),
-    readVersion(benchPath),
   ]);
   if (vc) {
     versions.cli = vc;
@@ -392,9 +387,6 @@ async function locateVitteRuntimeUncached(minRequired?: string, scope?: vscode.U
   }
   if (vf) {
     versions.fmt = vf;
-  }
-  if (vn) {
-    versions.bench = vn;
   }
   if (Object.keys(versions).length > 0) {
     result.versions = versions;
@@ -435,7 +427,6 @@ export async function detectAndShowRuntimeInfo(output?: vscode.OutputChannel, sc
   if (result.lspPath) out.appendLine(redactLogText(`LSP: ${result.lspPath}`));
   if (result.buildPath) out.appendLine(redactLogText(`Build: ${result.buildPath}`));
   if (result.fmtPath) out.appendLine(redactLogText(`Fmt: ${result.fmtPath}`));
-  if (result.benchPath) out.appendLine(redactLogText(`Bench: ${result.benchPath}`));
   if (result.versions) {
     const v = result.versions;
     out.appendLine('Versions:');
@@ -444,7 +435,6 @@ export async function detectAndShowRuntimeInfo(output?: vscode.OutputChannel, sc
     if (v?.lsp) out.appendLine(redactLogText(`  lsp:     ${v.lsp}`));
     if (v?.build) out.appendLine(redactLogText(`  build:   ${v.build}`));
     if (v?.fmt) out.appendLine(redactLogText(`  fmt:     ${v.fmt}`));
-    if (v?.bench) out.appendLine(redactLogText(`  bench:   ${v.bench}`));
   }
   out.appendLine(`Found: ${String(result.found)}`);
   if (result.message) out.appendLine(redactLogText(result.message));

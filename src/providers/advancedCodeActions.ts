@@ -24,19 +24,13 @@ function explainableDiagnosticCode(diagnostic: vscode.Diagnostic): string | unde
   return code && (/^E\d{4}$/.test(code) || /^VITTE-[A-Z]\d{4}$/.test(code)) ? code : undefined;
 }
 
-function hasUniqueImportTarget(suggestion: ReturnType<typeof compilerSuggestionsFor>[number]): boolean {
+function isSupportedCompilerSuggestion(suggestion: ReturnType<typeof compilerSuggestionsFor>[number]): boolean {
   const kind = `${suggestion.kind ?? ""} ${suggestion.message}`.toLowerCase();
   const replacement = suggestion.replacement ?? "";
   const importOrQualification = /import|qualif/.test(kind)
-    || /^\s*(?:use|import|pull)\b/.test(replacement)
+    || /^\s*(?:#import|use|import|pull)\b/.test(replacement)
     || /[A-Za-z_][A-Za-z0-9_]*\s*::\s*[A-Za-z_][A-Za-z0-9_]*/.test(replacement);
-  if (!importOrQualification) return true;
-  return Boolean(
-    suggestion.candidate?.trim()
-      && suggestion.destination?.trim()
-      && suggestion.candidateCount === 1
-      && suggestion.destinationCount === 1,
-  );
+  return !importOrQualification;
 }
 
 function compilerSuggestionTitle(message: string): string {
@@ -54,7 +48,9 @@ function buildCompilerSuggestionQuickFixes(document: vscode.TextDocument, diagno
   return compilerSuggestionsFor(document.uri.toString(), code, start, end).flatMap((suggestion) => {
     if (suggestion.applicability !== "machine-applicable" || suggestion.replacement === undefined) return [];
     if (!suggestion.message.trim() || /^apply (?:the )?(?:compiler )?(?:suggestion|fix)$/i.test(suggestion.message.trim())) return [];
-    if (!hasUniqueImportTarget(suggestion)) return [];
+    // The current compiler does not provide a Vitte-aware import-fix contract.
+    // Keep compiler suggestions that edit expressions or punctuation only.
+    if (!isSupportedCompilerSuggestion(suggestion)) return [];
     if (!suggestion.source || path.resolve(suggestion.source) !== path.resolve(document.uri.fsPath)) return [];
     if (suggestion.start < 0 || suggestion.end < suggestion.start || suggestion.end > document.getText().length) return [];
 

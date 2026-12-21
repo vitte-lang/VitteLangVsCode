@@ -1,39 +1,16 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-const EXCLUDED_DIRS = new Set([
-  '.git',
-  'node_modules',
-  'out',
-  'dist',
-  'build',
-  'target',
-  '.next',
-]);
+const EXCLUDED_DIRS = new Set(['.git', 'node_modules', 'out', 'dist', 'build', 'target']);
 
-function isSourceFile(filePath) {
-  return /\.(?:vit|vitl|vitte)$/i.test(filePath);
-}
-
-function shouldKeepModuleName(name) {
-  const excludedSegments = new Set(['private', 'stdlib_checked', 'kernel_name']);
-  return !name.split(/[/.]/).some((segment) => {
-    const normalized = segment.toLowerCase();
-    return excludedSegments.has(normalized)
-      || normalized === 'test'
-      || normalized === 'tests'
-      || normalized.startsWith('test_');
-  });
-}
-
-async function walk(dir, out) {
+async function walkManifests(dir, out) {
   const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
     if (EXCLUDED_DIRS.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      await walk(full, out);
-    } else if (entry.isFile() && isSourceFile(full)) {
+      await walkManifests(full, out);
+    } else if (entry.isFile() && entry.name === 'vitte.toml') {
       out.push(full);
     }
   }
@@ -50,29 +27,53 @@ async function isDirectory(candidate) {
   }
 }
 
-export async function readVitteImportNames(repoRoot) {
+export async function resolveVitteCompilerRoot(extensionRoot) {
   const configuredRoot = process.env.VITTE_SOURCE_ROOT;
   const candidates = configuredRoot
-    ? [path.resolve(repoRoot, configuredRoot)]
-    : [path.join(repoRoot, 'src', 'vitte'), path.join(repoRoot, 'modules')];
-  const sourceRoots = [];
+    ? [path.resolve(extensionRoot, configuredRoot)]
+    : [
+        extensionRoot,
+        path.resolve(extensionRoot, '..', 'vitte'),
+        path.resolve(extensionRoot, '..', '..'),
+        path.resolve(extensionRoot, '..', '..', 'vitte'),
+        path.resolve(extensionRoot, 'vitte-source'),
+      ];
 
   for (const candidate of candidates) {
-    if (await isDirectory(candidate)) sourceRoots.push(candidate);
+    if (await isDirectory(path.join(candidate, 'package'))
+      && await isDirectory(path.join(candidate, 'syntax'))) return candidate;
   }
+  return undefined;
+}
 
-  if (sourceRoots.length === 0) return undefined;
+function manifestPackageName(text) {
+  let section = '';
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const sectionMatch = /^\[([^\]]+)\]$/.exec(trimmed);
+    if (sectionMatch) {
+      section = sectionMatch[1].trim();
+      continue;
+    }
+    if (section !== 'package') continue;
+    const nameMatch = /^name\s*=\s*"([A-Za-z0-9_-]+)"\s*(?:#.*)?$/.exec(trimmed);
+    if (nameMatch) return nameMatch[1];
+  }
+  return undefined;
+}
 
-  const files = [];
-  for (const sourceRoot of sourceRoots) await walk(sourceRoot, files);
+export async function readVitteImportNames(extensionRoot) {
+  const compilerRoot = await resolveVitteCompilerRoot(extensionRoot);
+  if (!compilerRoot) return undefined;
+
+  const manifests = [];
+  await walkManifests(path.join(compilerRoot, 'package'), manifests);
 
   const moduleNames = new Set();
-  for (const file of files) {
-    const text = await fs.readFile(file, 'utf8');
-    const match = /^\s*space\s+([^\s;]+)/m.exec(text);
-    if (!match) continue;
-    const moduleName = match[1].trim();
-    if (shouldKeepModuleName(moduleName)) moduleNames.add(moduleName);
+  for (const manifest of manifests) {
+    const text = await fs.readFile(manifest, 'utf8');
+    const packageName = manifestPackageName(text);
+    if (packageName) moduleNames.add(packageName);
   }
 
   return sortVitteImportNames(Array.from(moduleNames));

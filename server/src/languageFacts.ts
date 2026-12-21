@@ -1,212 +1,29 @@
-/** Canonical Vitte vocabulary mirrored from grammar/vitte.ebnf. */
+import {
+  COMPILER_BOOL_LITERALS,
+  COMPILER_BRACKETS,
+  COMPILER_KEYWORDS,
+  COMPILER_NIL_LITERALS,
+  COMPILER_OPERATORS,
+  COMPILER_PRIMITIVE_TYPES,
+  COMPILER_RESERVED_ONLY_KEYWORDS,
+} from "./generated/vitteLanguageFacts.js";
 
-export const KEYWORDS = [
-  "space",
-  "use",
-  "export",
-  "share",
-  "const",
-  "static",
-  "global",
-  "region",
-  "type",
-  "opaque",
-  "extern",
-  "form",
-  "pick",
-  "trait",
-  "impl",
-  "proc",
-  "intrinsic",
-  "compiler",
-  "query",
-  "pass",
-  "backend",
-  "diagnostic",
-  "macro",
-  "comptime",
-  "static_assert",
-  "test",
-  "bench",
-  "entry",
-  "pub",
-  "priv",
-  "unsafe",
-  "async",
-  "inline",
-  "noinline",
-  "naked",
-  "interrupt",
-  "where",
-  "effects",
-  "requires",
-  "ensures",
-  "operator",
-  "noexcept",
-  "as",
-  "for",
-  "at",
-  "let",
-  "set",
-  "give",
-  "return",
-  "try",
-  "defer",
-  "asm",
-  "emit",
-  "assert",
-  "panic",
-  "unreachable",
-  "if",
-  "elif",
-  "else",
-  "while",
-  "loop",
-  "in",
-  "break",
-  "continue",
-  "select",
-  "when",
-  "match",
-  "case",
-  "with",
-  "critical",
-  "mut",
-  "owned",
-  "borrow",
-  "move",
-  "await",
-  "not",
-  "and",
-  "or",
-  "is",
-  "self",
-  "ref",
-  "dyn",
-  "sizeof",
-  "alignof",
-  "offsetof",
-  "typeof",
-  "nameof",
-  "map",
-  "resource",
-  "volatile",
-  "atomic",
-  "user",
-  "kernel",
-  "phys",
-  "mmio",
-  "dma",
-] as const;
+/** Compiler-derived vocabulary generated from syntax/keywords.txt and grammar.ebnf. */
+export const KEYWORDS = COMPILER_KEYWORDS;
+export const DECL_KEYWORDS = ["const", "extern", "mut", "proc", "struct"] as const;
+export const CONTEXTUAL_KEYWORDS = [] as const;
+export const DEPRECATED_KEYWORDS = [] as const;
+export const RESERVED_ONLY_KEYWORDS = COMPILER_RESERVED_ONLY_KEYWORDS;
+export const BOOL_LITERALS = COMPILER_BOOL_LITERALS;
+export const NIL_LITERALS = COMPILER_NIL_LITERALS;
+export const PRIMITIVE_TYPES = COMPILER_PRIMITIVE_TYPES;
+export const BUILTIN_FUNCTIONS = [] as const;
+export const OPERATORS = COMPILER_OPERATORS;
+export const BRACKETS = COMPILER_BRACKETS;
+
 export type Keyword = typeof KEYWORDS[number];
-
-export const DECL_KEYWORDS = [
-  "space",
-  "use",
-  "export",
-  "share",
-  "const",
-  "static",
-  "global",
-  "region",
-  "type",
-  "opaque",
-  "extern",
-  "proc",
-  "intrinsic",
-  "form",
-  "pick",
-  "trait",
-  "impl",
-  "entry",
-  "macro",
-  "compiler",
-  "query",
-  "pass",
-  "backend",
-  "diagnostic",
-  "comptime",
-  "static_assert",
-  "test",
-  "bench",
-] as const;
-
-export const CONTEXTUAL_KEYWORDS = [
-  "C",
-  "sysv64",
-  "win64",
-  "package",
-  "module",
-  "super",
-  "stack",
-  "heap",
-  "arena",
-  "Self",
-] as const;
-export type ContextualKeyword = typeof CONTEXTUAL_KEYWORDS[number];
-
-export const DEPRECATED_KEYWORDS = ["class", "union", "bits", "flags"] as const;
-
-export const BOOL_LITERALS = ["true", "false"] as const;
-export type BoolLiteral = typeof BOOL_LITERALS[number];
-
-export const NIL_LITERALS = ["null"] as const;
-export type NilLiteral = typeof NIL_LITERALS[number];
-
-export const PRIMITIVE_TYPES = [
-  "void", "never", "unit", "bool", "char", "rune", "str", "string", "bytes", "cstr", "int",
-  "i8", "i16", "i32", "i64", "i128",
-  "u8", "u16", "u32", "u64", "u128",
-  "usize", "isize", "intptr", "uintptr",
-  "f16", "f32", "f64", "f128",
-  "c_char", "c_int", "c_uint", "c_long", "c_ulong", "c_void",
-  "TokenId", "NodeId", "DefId", "HirId", "MirId", "TypeId", "SymbolId", "ScopeId", "BlockId", "ValueId", "InstrId",
-] as const;
 export type PrimitiveType = typeof PRIMITIVE_TYPES[number];
-
-export const BUILTIN_FUNCTIONS = [
-  "print",
-  "println",
-  "len",
-  "size",
-  "assert",
-  "panic",
-  "range",
-  "map",
-  "filter",
-  "reduce",
-  "open",
-  "read",
-  "write",
-  "close",
-  "slice",
-  "as_bytes",
-  "push",
-  "pop",
-  "clear",
-  "iter",
-] as const;
-
-export const OPERATORS = [
-  "<<=", ">>=", "..=", "...", "??", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>",
-  "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "->", "=>", "::", "..",
-  "!", "=", "+", "-", "*", "/", "%", "<", ">", "&", "|", "^", "~", "?", ".", ",", ":", ";",
-] as const;
-
-export const BRACKETS = ["(", ")", "[", "]", "{", "}"] as const;
-
-// Longest forms first; the decimal dot must never consume a range operator.
-const DECIMAL_DIGITS = "[0-9](?:_?[0-9])*";
-const HEX_DIGITS = "[0-9A-Fa-f](?:_?[0-9A-Fa-f])*";
-export const NUMBER_PATTERN = new RegExp([
-  `0[xX]${HEX_DIGITS}(?:\\.(?:${HEX_DIGITS})?)?[pP][+-]?${DECIMAL_DIGITS}`,
-  `${DECIMAL_DIGITS}\\.(?!\\.)(?:${DECIMAL_DIGITS})?(?:[eE][+-]?${DECIMAL_DIGITS})?`,
-  `${DECIMAL_DIGITS}[eE][+-]?${DECIMAL_DIGITS}`,
-  `0[xX]${HEX_DIGITS}`,
-  "0[bB][01](?:_?[01])*",
-  "0[oO][0-7](?:_?[0-7])*",
-  DECIMAL_DIGITS,
-].map((pattern) => `(?<![\\w])${pattern}(?!\\w)`).join("|"), "g");
+export type BoolLiteral = typeof BOOL_LITERALS[number];
 
 export const KEYWORD_SET: ReadonlySet<string> = new Set(KEYWORDS);
 export const DECL_KEYWORD_SET: ReadonlySet<string> = new Set(DECL_KEYWORDS);
@@ -217,14 +34,16 @@ export const PRIMITIVE_TYPE_SET: ReadonlySet<string> = new Set(PRIMITIVE_TYPES);
 export const BUILTIN_FUNCTION_SET: ReadonlySet<string> = new Set(BUILTIN_FUNCTIONS);
 export const OPERATOR_SET: ReadonlySet<string> = new Set(OPERATORS);
 export const BRACKET_SET: ReadonlySet<string> = new Set(BRACKETS);
-
 export const RESERVED_WORDS: ReadonlySet<string> = new Set([
   ...KEYWORDS,
-  ...DEPRECATED_KEYWORDS,
+  ...RESERVED_ONLY_KEYWORDS,
   ...BOOL_LITERALS,
   ...NIL_LITERALS,
   ...PRIMITIVE_TYPES,
 ]);
+
+const NUMBER_SOURCE = "(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|0[oO][0-7]+|[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?|[0-9]+(?:[eE][+-]?[0-9]+)?)";
+export const NUMBER_PATTERN = new RegExp(`(?<![\\w])${NUMBER_SOURCE}(?![\\w])`, "g");
 
 export function isIdentifierStart(ch: string): boolean {
   return /[A-Za-z_]/.test(ch);
@@ -258,20 +77,15 @@ export function isReserved(value: string): boolean {
   return RESERVED_WORDS.has(value);
 }
 
-export type TokenKind =
-  | "keyword"
-  | "contextualKeyword"
-  | "type"
-  | "bool"
-  | "operator"
-  | "bracket"
-  | "identifier";
+export type TokenKind = "keyword" | "reservedKeyword" | "contextualKeyword" | "type" | "bool" | "nil" | "operator" | "bracket" | "identifier";
 
 export function classifyWord(value: string): TokenKind {
   if (isKeyword(value)) return "keyword";
+  if (RESERVED_ONLY_KEYWORDS.includes(value as typeof RESERVED_ONLY_KEYWORDS[number])) return "reservedKeyword";
   if (isContextualKeyword(value)) return "contextualKeyword";
   if (isPrimitiveType(value)) return "type";
   if (isBoolLiteral(value)) return "bool";
+  if (isNilLiteral(value)) return "nil";
   if (OPERATOR_SET.has(value)) return "operator";
   if (BRACKET_SET.has(value)) return "bracket";
   return "identifier";
@@ -279,21 +93,17 @@ export function classifyWord(value: string): TokenKind {
 
 export function scanIdentifierAt(text: string, offset: number): { start: number; end: number } | null {
   if (offset < 0 || offset >= text.length) return null;
-  let s = offset;
-  let e = offset;
-  while (s > 0 && isIdentifierPart(text[s - 1])) s--;
-  while (e < text.length && isIdentifierPart(text[e])) e++;
-  if (s === e || !isIdentifierStart(text[s])) return null;
-  return { start: s, end: e };
+  let start = offset;
+  let end = offset;
+  while (start > 0 && isIdentifierPart(text[start - 1])) start--;
+  while (end < text.length && isIdentifierPart(text[end])) end++;
+  if (start === end || !isIdentifierStart(text[start])) return null;
+  return { start, end };
 }
 
 export function suggestCompletions(prefix: string): string[] {
-  const p = prefix || "";
-  const startWith = (s: string) => s.startsWith(p);
-  const kw = KEYWORDS.filter(startWith);
-  const ty = PRIMITIVE_TYPES.filter(startWith);
-  const lit = [...BOOL_LITERALS, ...NIL_LITERALS].filter(startWith);
-  return [...kw, ...ty, ...lit];
+  const startsWith = (value: string): boolean => value.startsWith(prefix);
+  return [...KEYWORDS, ...PRIMITIVE_TYPES, ...BOOL_LITERALS, ...NIL_LITERALS].filter(startsWith);
 }
 
 export const LanguageFacts = {
@@ -301,6 +111,7 @@ export const LanguageFacts = {
   DECL_KEYWORDS,
   CONTEXTUAL_KEYWORDS,
   DEPRECATED_KEYWORDS,
+  RESERVED_ONLY_KEYWORDS,
   BOOL_LITERALS,
   NIL_LITERALS,
   PRIMITIVE_TYPES,

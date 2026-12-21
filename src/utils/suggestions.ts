@@ -66,7 +66,7 @@ export function getCompletionDocumentKey(document: vscode.TextDocument): string 
   const lines: string[] = [];
   for (let i = 0; i < maxLines; i += 1) {
     const t = document.lineAt(i).text.trim();
-    if (/^(?:space|use)\b/i.test(t)) lines.push(t.toLowerCase());
+    if (/^#import\s*</i.test(t)) lines.push(t.toLowerCase());
     if (lines.length >= 24) break;
   }
   return `${document.uri.toString()}#${document.languageId}:${document.lineCount}:${lines.join("|")}`;
@@ -104,7 +104,7 @@ function extractImports(document: vscode.TextDocument): string[] {
   const imports: string[] = [];
   for (let i = 0; i < maxLines; i += 1) {
     const t = document.lineAt(i).text.trim();
-    const m = /^(?:use)\s+([A-Za-z0-9_./:-]+)/.exec(t);
+    const m = /^#import\s*<([^>]+)>/.exec(t);
     if (m?.[1]) imports.push(m[1].toLowerCase());
   }
   return imports;
@@ -141,16 +141,9 @@ function scopeSymbols(document: vscode.TextDocument, position: vscode.Position):
   const out = new Set<string>();
   const from = Math.max(0, position.line - 80);
   const to = Math.min(document.lineCount - 1, position.line + 40);
-  let depth = 0;
   for (let i = position.line; i >= from; i -= 1) {
     const t = document.lineAt(i).text;
-    for (let j = t.length - 1; j >= 0; j -= 1) {
-      const ch = t[j];
-      if (ch === "{") depth -= 1;
-      else if (ch === "}") depth += 1;
-    }
-    if (depth < -2) break;
-    const varMatches = t.match(/\b(?:let|const)\s+([A-Za-z_][A-Za-z0-9_]*)/g) ?? [];
+    const varMatches = t.match(/\b(?:const|mut)\s+([A-Za-z_][A-Za-z0-9_]*)/g) ?? [];
     for (const m of varMatches) {
       const n = m.split(/\s+/).pop();
       if (n) out.add(n.toLowerCase());
@@ -160,7 +153,7 @@ function scopeSymbols(document: vscode.TextDocument, position: vscode.Position):
   }
   for (let i = position.line + 1; i <= to; i += 1) {
     const t = document.lineAt(i).text;
-    const varMatches = t.match(/\b(?:let|const)\s+([A-Za-z_][A-Za-z0-9_]*)/g) ?? [];
+    const varMatches = t.match(/\b(?:const|mut)\s+([A-Za-z_][A-Za-z0-9_]*)/g) ?? [];
     for (const m of varMatches) {
       const n = m.split(/\s+/).pop();
       if (n) out.add(n.toLowerCase());
@@ -217,10 +210,6 @@ function languageWeight(document: vscode.TextDocument, label: string): number {
   }
   if (lang === "typescript" || lang === "javascript") {
     if (/(promise|await|then|catch|map|filter|reduce|interface|type)/.test(label)) return 1.2;
-    return 0;
-  }
-  if (lang === "vitte" || lang === "vit") {
-    if (/(give|space|use|pub|impl|match|form|proc|let|set)/.test(label)) return 1.25;
     return 0;
   }
   return 0;

@@ -25,14 +25,25 @@ export function provideFoldingRanges(doc: TextDocument): FoldingRange[] {
     if (endLine > startLine) ranges.push(FoldingRange.create(startLine, endLine, undefined, undefined, kind));
   };
 
-  const stack: number[] = [];
-  for (let index = 0; index < text.length; index++) {
-    if (!mask[index]) continue;
-    if (text[index] === "{") stack.push(index);
-    else if (text[index] === "}") {
-      const open = stack.pop();
-      if (open !== undefined) add(open, index + 1);
+  const lines = text.split(/\r?\n/);
+  const nonBlank = lines.map((line, lineNumber) => {
+    const lineStart = lineStarts[lineNumber] ?? 0;
+    const codeLine = mask.slice(lineStart, lineStart + line.length);
+    const visible = line.split("").map((character, index) => codeLine[index] ? character : " ").join("");
+    return { line, visible, lineNumber, indent: /^\s*/.exec(visible)?.[0].length ?? 0, blank: !visible.trim() };
+  });
+  for (let index = 0; index < nonBlank.length; index++) {
+    const header = nonBlank[index];
+    if (!header || header.blank) continue;
+    const first = nonBlank.slice(index + 1).find(line => !line.blank);
+    if (!first || first.indent <= header.indent) continue;
+    let last = first;
+    for (const line of nonBlank.slice(first.lineNumber + 1)) {
+      if (line.blank) continue;
+      if (line.indent <= header.indent) break;
+      last = line;
     }
+    if (last.lineNumber > header.lineNumber) ranges.push(FoldingRange.create(header.lineNumber, last.lineNumber));
   }
 
   const commentLineRanges: { start: number; end: number }[] = [];
@@ -41,7 +52,7 @@ export function provideFoldingRanges(doc: TextDocument): FoldingRange[] {
     const startLine = lineAt(span.start);
     const endLine = lineAt(Math.max(span.start, span.end - 1));
     if (endLine > startLine) add(span.start, span.end, FoldingRangeKind.Comment);
-    else if (text.slice(span.start, span.end).startsWith("//")) commentLineRanges.push({ start: startLine, end: endLine });
+    else commentLineRanges.push({ start: startLine, end: endLine });
   }
   commentLineRanges.sort((a, b) => a.start - b.start);
   for (let index = 0; index < commentLineRanges.length;) {
@@ -66,16 +77,6 @@ export function provideSelectionRanges(doc: TextDocument, positions: readonly Po
   const text = doc.getText();
   const lexical = scanLexical(text);
   const symbols = sourceIndex(doc).symbols;
-  const braceScopes: { start: number; end: number }[] = [];
-  const stack: number[] = [];
-  for (let index = 0; index < text.length; index++) {
-    if (!lexical.mask[index]) continue;
-    if (text[index] === "{") stack.push(index);
-    else if (text[index] === "}") {
-      const open = stack.pop();
-      if (open !== undefined) braceScopes.push({ start: open, end: index + 1 });
-    }
-  }
   return positions.map((position) => {
     const offset = doc.offsetAt(position);
     const candidates: { start: number; end: number }[] = [];
@@ -96,7 +97,6 @@ export function provideSelectionRanges(doc: TextDocument, positions: readonly Po
         if (body.start <= offset && offset <= body.end) candidates.push(body);
       }
     }
-    for (const scope of braceScopes) if (scope.start <= offset && offset <= scope.end) candidates.push(scope);
     const line = doc.getText({ start: { line: position.line, character: 0 }, end: { line: position.line + 1, character: 0 } });
     const lineStart = doc.offsetAt({ line: position.line, character: 0 });
     candidates.push({ start: lineStart, end: Math.min(text.length, lineStart + line.length) });

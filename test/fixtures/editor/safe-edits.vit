@@ -1,2 +1,6 @@
-export proc compute(value: i32) -> i32 { return value; }
-proc main() { compute(1); { let compute = 2; compute; } let text = "compute"; } // compute
+# A string and a comment mentioning compute are not references.
+proc compute(value: i32) -> i32
+    return value
+proc main()
+    const text: String = "compute"
+    compute(1)

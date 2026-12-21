@@ -1,6 +1,3 @@
-space editor_fixtures;
-
-proc broken() -> int {
-    let amount: int = 1
-    return unresolved_name;
-}
+proc broken() -> i32
+    mut amount: i32 = 1
+    return unresolved_name

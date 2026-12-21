@@ -27,6 +27,7 @@ import type {
   TypeHierarchySupertypesParams,
   WorkspaceSymbol,
 } from "vscode-languageserver/node";
+import { indexDocument as indexWorkspaceDocument, getIndex as getWorkspaceIndex, SK } from "./indexer.js";
 import {
   resolveSourceSymbol,
   resolveAliasType,
@@ -38,25 +39,7 @@ import {
 } from "./sourceSymbols.js";
 import { importedCompletionModel, readModuleExports, type CompletionEnvironment, type ImportedCompletionSymbol, type ImportedModuleAlias } from "./moduleResolver.js";
 
-/* --------------------------------- Types ---------------------------------- */
-
-interface FlatSymbol {
-  name: string;
-  kind: SymbolKind;
-  range: Range;           // entier bloc (ex: de 'proc' à la fin de la signature/ligne)
-  selectionRange: Range;  // le nom seul
-  containerName?: string; // parent logique (space/form/trait)
-}
-
-interface DocIndex {
-  flat: FlatSymbol[];
-  outline: DocumentSymbol[];
-  byName: Map<string, FlatSymbol[]>;
-}
-
-/* -------------------------- Masque code (lexer light) ---------------------- */
-// Construit un masque booléen de positions « valides » (hors commentaires et chaînes)
-// Supporte //, /* */, "...", '...', r"..." et r#"..."# (style Rust/Vitte). Sans interpolation.
+/* -------------------------- Shared lexical mask --------------------------- */
 
 export function buildCodeMask(text: string): Uint8Array {
   return scanLexical(text).mask;
@@ -95,8 +78,6 @@ function escapeRx(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function posKey(p: Position): string { return `${p.line}:${p.character}`; }
-
 function dedupeBy<T>(arr: T[], keyFn: (t: T) => string): T[] {
   const seen = new Set<string>();
   const out: T[] = [];
@@ -110,168 +91,6 @@ function dedupeBy<T>(arr: T[], keyFn: (t: T) => string): T[] {
 }
 
 function isValidIdent(s: string): boolean { return /^[A-Za-z_]\w*$/.test(s); }
-
-/* ------------------------------ Règles symboles ---------------------------- */
-// Les regex sont évaluées uniquement sur les positions mask==1
-
-const RULES: { rx: RegExp; kind: SymbolKind; nameGroup: number; containerHint?: (m: RegExpExecArray) => string | undefined }[] = [
-  { rx: /\bspace\s+([A-Za-z_][\w./:]*)/g,                               kind: SymbolKind.Namespace, nameGroup: 1 },
-  { rx: /\buse\s+([A-Za-z_][\w./:]*)/g,                                 kind: SymbolKind.Namespace, nameGroup: 1 },
-  { rx: /\bpull\s+([A-Za-z_][\w./:]*)/g,                                kind: SymbolKind.Namespace, nameGroup: 1 },
-  { rx: /\bentry\s+([A-Za-z_]\w*)\s+at\s+[A-Za-z_][\w./:]*/g,           kind: SymbolKind.Function, nameGroup: 1 },
-  { rx: /\bentry\s+[A-Za-z_]\w*\s+at\s+([A-Za-z_][\w./:]*)/g,           kind: SymbolKind.Namespace, nameGroup: 1 },
-  { rx: /\bshare\s+([A-Za-z_]\w*)/g,                                     kind: SymbolKind.Variable, nameGroup: 1 },
-  { rx: /\bproc\s+([A-Za-z_]\w*)\s*\(/g,                                kind: SymbolKind.Function, nameGroup: 1 },
-  { rx: /\bform\s+([A-Za-z_]\w*)/g,                                     kind: SymbolKind.Struct, nameGroup: 1 },
-  { rx: /\bpick\s+([A-Za-z_]\w*)/g,                                     kind: SymbolKind.Enum, nameGroup: 1 },
-  { rx: /\btrait\s+([A-Za-z_]\w*)/g,                                    kind: SymbolKind.Interface, nameGroup: 1 },
-  { rx: /\btype\s+([A-Za-z_]\w*)/g,                                     kind: SymbolKind.TypeParameter, nameGroup: 1 },
-  { rx: /\bconst\s+([A-Za-z_]\w*)/g,                                    kind: SymbolKind.Constant, nameGroup: 1 },
-  { rx: /\b(?:let|make)\s+([A-Za-z_]\w*)/g,                             kind: SymbolKind.Variable, nameGroup: 1 },
-  { rx: /\b(?:field|case)\s+([A-Za-z_]\w*)/g,                           kind: SymbolKind.Field, nameGroup: 1 },
-];
-
-function* iterMaskedMatches(rx: RegExp, text: string, mask: Uint8Array): Generator<RegExpExecArray> {
-  rx.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = rx.exec(text))) {
-    const idx = m.index ?? 0;
-    // Vérifie que le début du match tombe sur zone code
-    if (mask[idx]) {
-      yield m;
-    }
-    if (m[0].length === 0) rx.lastIndex++;
-  }
-}
-
-/* ------------------------ Collecte + hiérarchie outline -------------------- */
-
-function collectFlatSymbols(doc: TextDocument): FlatSymbol[] {
-  const text = doc.getText();
-  const mask = buildCodeMask(text);
-  const out: FlatSymbol[] = [];
-
-  for (const { rx, kind, nameGroup } of RULES) {
-    for (const m of iterMaskedMatches(rx, text, mask)) {
-      const name = m[nameGroup];
-      if (!name) continue;
-      const start = doc.positionAt(m.index ?? 0);
-      const end = doc.positionAt((m.index ?? 0) + m[0].length);
-      const nameOffset = (m.index ?? 0) + m[0].indexOf(name);
-      const nameStart = doc.positionAt(nameOffset);
-      const nameEnd = doc.positionAt(nameOffset + name.length);
-      out.push({
-        name,
-        kind,
-        range: Range.create(start, end),
-        selectionRange: Range.create(nameStart, nameEnd),
-      });
-    }
-  }
-
-  // Déduplication conservatrice
-  return dedupeBy(out, s => `${s.kind}:${s.name}:${posKey(s.selectionRange.start)}`);
-}
-
-function buildOutline(doc: TextDocument, flat: FlatSymbol[]): DocumentSymbol[] {
-  // Trie par position pour associer via une pile d’accolades
-  const text = doc.getText();
-  type Node = DocumentSymbol & { children: DocumentSymbol[] };
-  const nodes: Node[] = flat
-    .map(s => ({
-      name: s.name,
-      kind: s.kind,
-      range: s.range,
-      selectionRange: s.selectionRange,
-      children: [],
-    }))
-    .sort((a, b) => {
-      const da = doc.offsetAt(a.range.start);
-      const db = doc.offsetAt(b.range.start);
-      return da - db;
-    });
-
-  // Pile de conteneurs basée sur accolades
-  const root: Node = { name: "<root>", kind: SymbolKind.Namespace, range: Range.create(Position.create(0,0), Position.create(0,0)), selectionRange: Range.create(Position.create(0,0), Position.create(0,0)), children: [] };
-  const stack: Node[] = [root];
-
-  // Prépare positions des '{' et '}' sur zones code
-  const mask = buildCodeMask(text);
-  const opens: number[] = [];
-  for (let i = 0; i < text.length; i++) {
-    if (!mask[i]) continue;
-    const ch = text.charCodeAt(i);
-    if (ch === 0x7b /* { */) opens.push(i);
-    else if (ch === 0x7d /* } */) {
-      if (opens.length) opens.pop();
-    }
-  }
-  // Index rapide: map startOffset->depth at that point
-  // Simplification: nous utilisons l’ordre croissant + heuristique par proximité
-
-  function pushToBestContainer(node: Node) {
-    // Heuristique: rattacher au dernier symbole dont la position est avant node et qui n’est pas clos avant.
-    for (let j = stack.length - 1; j >= 0; j--) {
-      const top = stack[j];
-      const topStart = doc.offsetAt(top.range.start);
-      const nodeStart = doc.offsetAt(node.range.start);
-      if (nodeStart >= topStart) {
-        top.children.push(node);
-        stack.push(node);
-        return;
-      }
-    }
-    root.children.push(node);
-    stack.push(node);
-  }
-
-  // On parcourt les nodes et simule la fermeture quand on rencontre '}' avant prochain node
-  const bracesPositions: number[] = [];
-  const n = text.length;
-  for (let i = 0; i < n; i++) if (mask[i] && (text[i] === '{' || text[i] === '}')) bracesPositions.push(i);
-
-  let bp = 0;
-  for (const node of nodes) {
-    const nodeStart = doc.offsetAt(node.range.start);
-    // ferme conteneurs jusqu’à la position courante
-    while (bp < bracesPositions.length && bracesPositions[bp] < nodeStart) {
-      const ch = text[bracesPositions[bp]];
-      if (ch === '}') {
-        if (stack.length > 1) stack.pop();
-      }
-      bp++;
-    }
-    pushToBestContainer(node);
-  }
-  // Ferme tout ce qui reste
-  while (bp < bracesPositions.length) {
-    if (text[bracesPositions[bp]] === '}' && stack.length > 1) stack.pop();
-    bp++;
-  }
-
-  return root.children;
-}
-
-/* ------------------------------- Index & cache ----------------------------- */
-
-const docCache = new WeakMap<TextDocument, { version: number; index: DocIndex }>();
-
-function indexDocument(doc: TextDocument): DocIndex {
-  const cached = docCache.get(doc);
-  if (cached && cached.version === doc.version) return cached.index;
-
-  const flat = collectFlatSymbols(doc);
-  const outline = buildOutline(doc, flat);
-  const byName = new Map<string, FlatSymbol[]>();
-  for (const s of flat) {
-    const arr = byName.get(s.name) ?? [];
-    arr.push(s);
-    byName.set(s.name, arr);
-  }
-  const index = { flat, outline, byName };
-  docCache.set(doc, { version: doc.version, index });
-  return index;
-}
 
 /* --------------------------------- API doc --------------------------------- */
 
@@ -386,8 +205,8 @@ export async function declarationAtPositionWithImports(
   pos: Position,
   environment: CompletionEnvironment,
 ): Promise<NavigationOutcome> {
-  // Vitte 0.1.1 does not distinguish declaration and definition locations in
-  // an editor API, so source declarations are the best verified target.
+  // The current compiler has no separate editor declaration query; use the
+  // source declaration resolved by the language server index.
   return definitionAtPositionWithImports(doc, pos, environment);
 }
 
@@ -1044,14 +863,23 @@ export function workspaceSymbols(
   const q = query.trim();
   const result: { ws: WorkspaceSymbol; score: number; idx: number }[] = [];
   let seq = 0;
+  const workspaceIndex = getWorkspaceIndex();
   for (const { uri, doc } of openDocs) {
-    const { symbols } = sourceIndex(doc);
+    indexWorkspaceDocument(doc);
+    const symbols = workspaceIndex.get(uri) ?? [];
     for (const s of symbols) {
-      if (s.role === "parameter" || s.role === "binding" || s.role === "module" || s.role === "implementation") continue;
+      if (s.kind === SK.Module || s.kind === SK.Namespace) continue;
       const score = q ? fuzzyScore(s.name, q) : 1;
       if (q && score <= 0) continue;
+      const start = Position.create(s.line, s.character);
+      const end = Position.create(s.line, s.character + s.name.length);
       result.push({
-        ws: { name: s.name, kind: s.kind, location: Location.create(uri, s.selectionRange), ...(s.containerName ? { containerName: s.containerName } : {}) },
+        ws: {
+          name: s.name,
+          kind: s.kind as SymbolKind,
+          location: Location.create(uri, Range.create(start, end)),
+          ...(s.containerName ? { containerName: s.containerName } : {}),
+        },
         score,
         idx: seq++,
       });
@@ -1084,7 +912,3 @@ function fuzzyScore(name: string, query: string): number {
   }
   return j === query.length ? score : -1;
 }
-
-/* --------------------------------- Exports -------------------------------- */
-
-export function indexDocForTests(doc: TextDocument): DocIndex { return indexDocument(doc); }

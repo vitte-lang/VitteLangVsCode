@@ -1,5 +1,2 @@
-space editor::diagnostics::positive;
-
-proc main() -> int {
-    return 0;
-}
+proc main()
+    println("diagnostic fixture")

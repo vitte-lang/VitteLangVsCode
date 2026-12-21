@@ -28,8 +28,6 @@ interface VitteTaskDefinition extends vscode.TaskDefinition {
   file?: string;
   /** Optional target triple/platform passed through to the CLI. */
   target?: string;
-  /** Optional CLI manifest path; relative paths resolve from the detected project root. */
-  manifestPath?: string;
   /** Stable workspace-folder URI used by generated multi-root tasks. */
   projectFolder?: string;
 }
@@ -183,7 +181,7 @@ async function defaultInputFile(root: string, folder: vscode.WorkspaceFolder, ov
     const expanded = override.replace(/\$\{file\}/g, active?.uri.fsPath ?? '');
     return expandToolPath(expanded, root);
   }
-  if (active && activeFolder?.uri.toString() === folder.uri.toString() && /\.(vit|vitl|vitte)$/i.test(active.uri.fsPath)) return active.uri.fsPath;
+  if (active && activeFolder?.uri.toString() === folder.uri.toString() && /\.(vit|vitl)$/i.test(active.uri.fsPath)) return active.uri.fsPath;
 
   const repository = findCompilerRepository(root);
   const candidates = [
@@ -247,9 +245,6 @@ async function buildCommand(sub: SubCmd, folder: vscode.WorkspaceFolder, definit
     env,
     modulePaths: cfg.get<string[]>('modulePaths', []),
     compilerRepository: definition?.compilerRepository === true,
-    manifestPath: typeof definition?.manifestPath === 'string' && definition.manifestPath.trim()
-      ? definition.manifestPath
-      : cfg.get<string>('project.manifestPath', ''),
     currentFileOnly,
   });
 }
@@ -342,7 +337,7 @@ async function runBuild(sub: SubCmd, ctx: vscode.ExtensionContext, selectedArgs?
 
 async function runTestCurrentFile() {
   const choice = await vscode.window.showWarningMessage(
-    'Vitte CLI 0.1.1 has no test discovery metadata or structured test-result contract, so the Test Explorer cannot list or debug Vitte tests. A compiler checkout with a Make test target can still run that repository-wide target from Tasks.',
+    'The current Vitte CLI runs test suites from a compiler source checkout, but does not expose per-file discovery or structured results for the Test Explorer. In a compiler checkout, run the repository test target from Tasks.',
     'Show Capabilities',
   );
   if (choice === 'Show Capabilities') await vscode.commands.executeCommand('vitte.showCapabilities');

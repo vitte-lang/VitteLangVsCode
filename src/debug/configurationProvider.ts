@@ -13,7 +13,6 @@ interface VitteDebugSettings {
   args?: string[];
   compilerArgs?: string[];
   target?: string;
-  manifestPath?: string;
   cwd?: string;
   host?: string;
   port?: number;
@@ -37,23 +36,10 @@ async function readJsonFile<T = unknown>(uri: vscode.Uri): Promise<T | undefined
   }
 }
 
-async function readScopedJson(root: string, relativePath: string): Promise<VitteDebugJson | undefined> {
-  const uri = vscode.Uri.file(path.join(root, relativePath));
-  try { await vscode.workspace.fs.stat(uri); }
-  catch { return undefined; }
-  return readJsonFile<VitteDebugJson>(uri);
-}
-
-/** Read extension-only debug overlays from the selected folder/project, never another workspace root. */
+/** Read an optional editor-only overlay from package.json, scoped to this workspace folder. */
 async function readVitteProjectConfig(workspaceRoot: string, projectRoot: string): Promise<VitteDebugJson> {
   const results: VitteDebugJson[] = [];
   for (const root of [...new Set([workspaceRoot, projectRoot])]) {
-    const rootConfig = await readScopedJson(root, 'vitte.config.json');
-    if (rootConfig) results.push(rootConfig);
-    const hiddenConfig = await readScopedJson(root, path.join('.vitte', 'config.json'));
-    if (hiddenConfig) results.push(hiddenConfig);
-
-    // Optional extension-specific overlay. The native CLI still reads its project file from cwd.
     const packageUri = vscode.Uri.file(path.join(root, 'package.json'));
     let pjson: Record<string, unknown> | undefined;
     try {
@@ -269,9 +255,6 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
       target: typeof configRecord.target === 'string' && configRecord.target.trim()
         ? configRecord.target.trim()
         : firstNonBlank(project.debug?.target, settings.get<string>('build.target', '').trim()),
-      manifestPath: typeof configRecord.manifestPath === 'string' && configRecord.manifestPath.trim()
-        ? configRecord.manifestPath
-        : firstNonBlank(project.debug?.manifestPath, settings.get<string>('project.manifestPath', '')),
       cwd: (() => {
         const cfgCwd = configRecord.cwd;
         if (typeof cfgCwd === 'string' && cfgCwd.length > 0) return cfgCwd;
@@ -315,9 +298,6 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
     base.adapterArgs = adapterArgsValue.map((s) => expand(String(s), activeUri, workspaceFolder));
     if (typeof base.adapterCwd === 'string') base.adapterCwd = expand(base.adapterCwd, activeUri, workspaceFolder);
     if (typeof base.host === 'string') base.host = expand(base.host, activeUri, workspaceFolder);
-    if (typeof base.manifestPath === 'string' && base.manifestPath.trim()) {
-      base.manifestPath = expandToolPath(base.manifestPath.trim(), projectRoot);
-    }
 
     if (base.env && typeof base.env === 'object') {
       const env: Record<string, string> = {};
@@ -359,7 +339,7 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
         void vscode.window.showErrorMessage('Vitte native debugging requires the selected workspace folder’s Vitte CLI. No alternate frontend will be substituted. Use Vitte: Build and Vitte: Run for the selected toolchain.');
         return undefined;
       }
-      if (typeof base.program === 'string' && /\.(?:vit|vitl|vitte)$/i.test(base.program) && typeof base.target === 'string' && base.target.trim()) {
+      if (typeof base.program === 'string' && /\.(?:vit|vitl)$/i.test(base.program) && typeof base.target === 'string' && base.target.trim()) {
         void vscode.window.showWarningMessage('The native debugger has no verified mapping for a non-default target. Clear vitte.build.target to debug a host executable, or use Vitte: Build / Vitte: Run with the selected target.');
         return undefined;
       }

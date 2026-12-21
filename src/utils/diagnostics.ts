@@ -2,7 +2,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { uiText } from "./uiText";
 
-export const VITTE_FILE_EXTS = new Set([".vit", ".vitl", ".vitte"]);
+export const VITTE_FILE_EXTS = new Set([".vit", ".vitl"]);
 
 type SeverityKey = 'error' | 'warning' | 'information' | 'hint';
 const VALID_SEVERITIES: readonly SeverityKey[] = ['error', 'warning', 'information', 'hint'] as const;

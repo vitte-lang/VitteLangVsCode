@@ -37,6 +37,7 @@ export interface SourceIndex {
   symbols: SourceSymbol[];
   outline: DocumentSymbol[];
   model: ReturnType<typeof parseCompletionModel>;
+  maskedText: string;
 }
 
 const CACHE = new WeakMap<TextDocument, { version: number; index: SourceIndex }>();
@@ -50,15 +51,8 @@ export function sourceIndex(doc: TextDocument): SourceIndex {
   const symbols: SourceSymbol[] = [];
 
   for (const type of model.types) symbols.push(typeSymbol(doc, type));
-  for (const procedure of model.procedures) {
-    const symbol = procedureSymbol(doc, procedure);
-    if (procedure.traitOwner && model.types.some((type) => type.name === procedure.traitOwner && type.isPublic)) symbol.isPublic = true;
-    if (procedure.implementedTrait && model.types.some((type) => type.name === procedure.implementedTrait && type.isPublic)) symbol.isPublic = true;
-    symbols.push(symbol);
-  }
-  addImplementationContainers(doc, code, text, symbols);
+  for (const procedure of model.procedures) symbols.push(procedureSymbol(doc, procedure));
   addBindings(doc, code, model.procedures, symbols);
-  addModuleSymbols(doc, code, symbols);
 
   for (const type of model.types) {
     for (const field of type.fields) {
@@ -78,34 +72,17 @@ export function sourceIndex(doc: TextDocument): SourceIndex {
         isPublic: type.isPublic,
       }));
     }
-    for (const variant of type.variants) {
-      if (variant.nameStart === undefined || variant.nameEnd === undefined) continue;
-      symbols.push(makeSymbol(doc, {
-        name: variant.name,
-        kind: SymbolKind.EnumMember,
-        role: "variant",
-        start: variant.nameStart,
-        nameStart: variant.nameStart,
-        nameEnd: variant.nameEnd,
-        end: variant.nameEnd,
-        detail: variant.payload.length ? variant.payload.join(", ") : type.name,
-        type: type.name,
-        documentation: variant.documentation,
-        ownerType: type.name,
-        isPublic: type.isPublic,
-      }));
-    }
   }
 
   const withContainers = assignContainers(doc, symbols);
-  const index = { symbols: withContainers, outline: buildOutline(withContainers), model };
+  const index = { symbols: withContainers, outline: buildOutline(withContainers), model, maskedText: code };
   CACHE.set(doc, { version: doc.version, index });
   return index;
 }
 
-export function sourceTokenAt(doc: TextDocument, position: Position): { name: string; start: number; end: number } | undefined {
+export function sourceTokenAt(doc: TextDocument, position: Position, maskedText?: string): { name: string; start: number; end: number } | undefined {
   const text = doc.getText();
-  const code = maskNonCode(text);
+  const code = maskedText ?? maskNonCode(text);
   const offset = doc.offsetAt(position);
   let point = offset;
   if (!(point < text.length && isIdentifier(code[point])) && point > 0 && isIdentifier(code[point - 1])) point--;
@@ -117,16 +94,15 @@ export function sourceTokenAt(doc: TextDocument, position: Position): { name: st
   return { name: text.slice(start, end), start, end };
 }
 
-export function resolveSourceSymbol(doc: TextDocument, position: Position): { token: string; symbol?: SourceSymbol } | undefined {
-  const span = sourceTokenAt(doc, position);
+export function resolveSourceSymbol(doc: TextDocument, position: Position, indexedSource?: SourceIndex): { token: string; symbol?: SourceSymbol } | undefined {
+  const index = indexedSource ?? sourceIndex(doc);
+  const span = sourceTokenAt(doc, position, index.maskedText);
   if (!span) return undefined;
-  const index = sourceIndex(doc);
   const offset = doc.offsetAt(position);
   const declaredHere = index.symbols.find((symbol) => symbol.nameStart <= span.start && span.start < symbol.nameEnd);
   if (declaredHere) return { token: span.name, symbol: declaredHere };
 
-  const text = doc.getText();
-  const prefix = maskNonCode(text.slice(0, span.start));
+  const prefix = index.maskedText.slice(0, span.start);
   const memberPrefix = /([A-Za-z_]\w*)\s*\.\s*$/.exec(prefix);
   if (memberPrefix?.[1]) {
     const receiver = memberPrefix[1];
@@ -169,7 +145,7 @@ export function resolveSourceSymbol(doc: TextDocument, position: Position): { to
     if (type) return { token: span.name, symbol: type };
     if (types.length > 1) return { token: span.name };
   }
-  const following = maskNonCode(text.slice(span.end)).trimStart();
+  const following = index.maskedText.slice(span.end).trimStart();
   const candidates = index.symbols.filter((symbol) => symbol.name === span.name && (symbol.role === "procedure" || symbol.role === "type" || symbol.role === "binding"));
   if (following.startsWith("(") || /\b(?:proc|intrinsic)\s*$/.test(linePrefix)) {
     const procedure = only(candidates.filter((symbol) => symbol.role === "procedure" && !symbol.traitOwner && !symbol.ownerType));
@@ -227,10 +203,10 @@ function typeSymbol(doc: TextDocument, type: TypeSymbol): SourceSymbol {
   const nameStart = type.nameStart ?? start;
   const end = Math.min(doc.getText().length, (type.bodyEnd ?? type.declarationEnd) + 1);
   const generics = type.generics.length ? "<" + type.generics.join(", ") + ">" : "";
-  const signature = type.kind + " " + type.name + generics + (type.aliasTarget ? " = " + type.aliasTarget : "");
+  const signature = "struct " + type.name + generics;
   return makeSymbol(doc, {
     name: type.name,
-    kind: type.kind === "form" ? SymbolKind.Struct : type.kind === "pick" ? SymbolKind.Enum : type.kind === "trait" ? SymbolKind.Interface : SymbolKind.TypeParameter,
+    kind: SymbolKind.Struct,
     role: "type",
     start,
     nameStart,
@@ -240,8 +216,6 @@ function typeSymbol(doc: TextDocument, type: TypeSymbol): SourceSymbol {
     signature,
     documentation: type.documentation,
     isPublic: type.isPublic,
-    type: type.aliasTarget,
-    aliasTarget: type.aliasTarget,
     bodyStart: type.bodyStart,
     bodyEnd: type.bodyEnd,
   });
@@ -255,7 +229,7 @@ function procedureSymbol(doc: TextDocument, procedure: ProcedureSymbol): SourceS
   const signature = "proc " + procedure.name + generic + "(" + params + ")" + (procedure.returnType ? " -> " + procedure.returnType : "");
   return makeSymbol(doc, {
     name: procedure.name,
-    kind: procedure.ownerType || procedure.traitOwner ? SymbolKind.Method : SymbolKind.Function,
+    kind: SymbolKind.Function,
     role: "procedure",
     start: procedure.start,
     nameStart,
@@ -277,8 +251,8 @@ function procedureSymbol(doc: TextDocument, procedure: ProcedureSymbol): SourceS
 }
 
 function addBindings(doc: TextDocument, code: string, procedures: readonly ProcedureSymbol[], symbols: SourceSymbol[]): void {
-  const blocks = braceScopes(code);
-  const pattern = /\b(let|make|const|static|global|share)\s+(?:mut\s+)?([A-Za-z_]\w*)(?:\s*:\s*([^=;,)\n]+))?/g;
+  const blocks = indentationScopes(code);
+  const pattern = /\b(const|mut)\s+([A-Za-z_]\w*)(?:\s*:\s*([^=,\n]+))?/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(code))) {
     const name = match[2];
@@ -291,7 +265,6 @@ function addBindings(doc: TextDocument, code: string, procedures: readonly Proce
     const inferredType = declaredType ?? inferLiteralType(code, pattern.lastIndex);
     const kind = match[1] === "const" ? SymbolKind.Constant : SymbolKind.Variable;
     const role = proc ? "binding" : "global";
-    const publicPrefix = code.slice(Math.max(0, start - 40), start);
     symbols.push(makeSymbol(doc, {
       name,
       kind,
@@ -300,11 +273,11 @@ function addBindings(doc: TextDocument, code: string, procedures: readonly Proce
       nameStart,
       nameEnd: nameStart + name.length,
       end: nameStart + name.length,
-      detail: inferredType ? (kind === SymbolKind.Constant ? "const " : "let ") + name + ": " + inferredType : name,
+      detail: inferredType ? (kind === SymbolKind.Constant ? "const " : "mut ") + name + ": " + inferredType : name,
       type: inferredType,
       scopeStart: scope?.start ?? proc?.bodyStart,
       scopeEnd: scope?.end ?? proc?.bodyEnd,
-      isPublic: !proc && /\b(?:export|pub)\s*$/.test(publicPrefix),
+      isPublic: !proc,
     }));
   }
 
@@ -331,69 +304,40 @@ function addBindings(doc: TextDocument, code: string, procedures: readonly Proce
   }
 }
 
-function addModuleSymbols(doc: TextDocument, code: string, symbols: SourceSymbol[]): void {
-  const pattern = /\b(?:use|pull|space)\s+([A-Za-z_]\w*(?:(?:::|\/|\.)[A-Za-z_]\w*)*)/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(code))) {
-    const path = match[1];
-    if (!path) continue;
-    const name = path.split(/::|\/|\./).pop() ?? path;
-    const nameStart = match.index + match[0].lastIndexOf(name);
-    const isNamespace = match[0].startsWith("space");
-    const open = isNamespace ? code.indexOf("{", pattern.lastIndex) : -1;
-    const semicolon = isNamespace ? code.indexOf(";", pattern.lastIndex) : -1;
-    const hasBlock = open >= 0 && (semicolon < 0 || open < semicolon);
-    const bodyStart = isNamespace ? hasBlock ? open : semicolon >= 0 ? semicolon + 1 : nameStart + name.length : undefined;
-    const bodyEnd = isNamespace ? hasBlock && bodyStart !== undefined ? matchingBrace(code, bodyStart) : code.length : undefined;
-    symbols.push(makeSymbol(doc, {
-      name,
-      kind: SymbolKind.Module,
-      role: "module",
-      start: match.index,
-      nameStart,
-      nameEnd: nameStart + name.length,
-      end: bodyEnd !== undefined && bodyEnd >= 0 ? hasBlock ? bodyEnd + 1 : bodyEnd : nameStart + name.length,
-      detail: path,
-      documentation: isNamespace ? "Espace de noms Vitte " + path + "." : "Module importé " + path + ".",
-      type: path,
-      ...(bodyStart !== undefined && bodyEnd !== undefined && bodyEnd >= 0 ? { bodyStart, bodyEnd } : {}),
-    }));
-    if (bodyEnd !== undefined && bodyEnd >= 0) pattern.lastIndex = bodyEnd + 1;
+function indentationScopes(code: string): { start: number; end: number }[] {
+  const lines: { start: number; end: number; indent: number; contentStart: number; blank: boolean }[] = [];
+  let start = 0;
+  while (start < code.length) {
+    let end = code.indexOf("\n", start);
+    if (end < 0) end = code.length;
+    const raw = code.slice(start, end).replace(/\r$/, "");
+    const leading = /^\s*/.exec(raw)?.[0] ?? "";
+    lines.push({ start, end, indent: leading.replace(/\t/g, "    ").length, contentStart: start + leading.length, blank: !raw.slice(leading.length).trim() });
+    if (end === code.length) break;
+    start = end + 1;
   }
-}
-
-function addImplementationContainers(doc: TextDocument, code: string, text: string, symbols: SourceSymbol[]): void {
-  const pattern = /\bimpl\b/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(code))) {
-    const open = code.indexOf("{", pattern.lastIndex);
-    const semicolon = code.indexOf(";", pattern.lastIndex);
-    if (open < 0 || (semicolon >= 0 && semicolon < open)) continue;
-    const close = matchingBrace(code, open);
-    if (close < 0) continue;
-    const header = text.slice(match.index, open);
-    const target = /\bfor\s+([A-Za-z_]\w*)/.exec(header)?.[1] ?? /\bimpl\s*(?:<[^>]*>\s*)?([A-Za-z_]\w*)/.exec(header)?.[1];
-    const trait = /\bimpl\s*(?:<[^>]*>\s*)?([A-Za-z_]\w*)\s+for\b/.exec(header)?.[1];
-    if (!target) continue;
-    const display = "impl " + (trait ? trait + " for " : "") + target;
-    const nameStart = match.index;
-    symbols.push(makeSymbol(doc, {
-      name: display,
-      kind: SymbolKind.Class,
-      role: "implementation",
-      start: match.index,
-      nameStart,
-      nameEnd: nameStart + 4,
-      end: close + 1,
-      detail: trait ? "impl " + trait + " for " + target : "impl " + target,
-      documentation: trait ? "Implémentation de " + trait + " pour " + target + "." : "Bloc d’implémentation de " + target + ".",
-      ownerType: target,
-      implementedTrait: trait,
-      bodyStart: open,
-      bodyEnd: close,
-    }));
-    pattern.lastIndex = close + 1;
+  const scopes: { start: number; end: number }[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const header = lines[index];
+    if (!header || header.blank) continue;
+    let first: typeof header | undefined;
+    for (let child = index + 1; child < lines.length; child++) {
+      const line = lines[child];
+      if (!line || line.blank) continue;
+      if (line.indent > header.indent) first = line;
+      break;
+    }
+    if (!first) continue;
+    let last = first;
+    for (let child = lines.indexOf(first) + 1; child < lines.length; child++) {
+      const line = lines[child];
+      if (!line || line.blank) continue;
+      if (line.indent <= header.indent) break;
+      last = line;
+    }
+    scopes.push({ start: first.contentStart, end: last.end });
   }
+  return scopes.sort((left, right) => left.start - right.start || right.end - left.end);
 }
 
 function assignContainers(doc: TextDocument, symbols: SourceSymbol[]): SourceSymbol[] {
@@ -450,41 +394,19 @@ function makeSymbol(doc: TextDocument, input: Omit<SourceSymbol, "location" | "r
   return { ...input, start, end, nameStart, nameEnd, range, selectionRange, location: Location.create(doc.uri, selectionRange) };
 }
 
-function braceScopes(code: string): { start: number; end: number }[] {
-  const scopes: { start: number; end: number }[] = [];
-  const stack: number[] = [];
-  for (let i = 0; i < code.length; i++) {
-    if (code[i] === "{") stack.push(i);
-    else if (code[i] === "}") {
-      const start = stack.pop();
-      if (start !== undefined) scopes.push({ start, end: i });
-    }
-  }
-  return scopes;
-}
-
 function innermostScope(scopes: { start: number; end: number }[], offset: number): { start: number; end: number } | undefined {
   return scopes.filter((scope) => scope.start < offset && offset <= scope.end).sort((left, right) => right.start - left.start)[0];
-}
-
-function matchingBrace(code: string, open: number): number {
-  let depth = 0;
-  for (let i = open; i < code.length; i++) {
-    if (code[i] === "{") depth++;
-    else if (code[i] === "}" && --depth === 0) return i;
-  }
-  return -1;
 }
 
 function inferLiteralType(code: string, after: number): string | undefined {
   const end = code.indexOf("\n", after);
   const value = code.slice(after, end < 0 ? code.length : end).replace(/^\s*=\s*/, "").trim();
-  if (/^(?:true|false)\b/.test(value)) return "bool";
-  if (value.startsWith('"')) return "string";
-  if (value.startsWith("'")) return "char";
-  if (/^-?\d/.test(value)) return "int";
-  const ctor = /^([A-Za-z_]\w*)\s*(?:\{|::)/.exec(value);
-  return ctor?.[1];
+  if (/^(?:true|false)\b/.test(value)) return "Bool";
+  if (value.startsWith('"')) return "String";
+  if (/^(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|0[oO][0-7]+|\d+\.\d+(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+|\d+)/.test(value)) {
+    return value.includes(".") || /[eE]/.test(value) ? "f64" : "i32";
+  }
+  return undefined;
 }
 
 function parameterDoc(doc: string | undefined, name: string): string | undefined {

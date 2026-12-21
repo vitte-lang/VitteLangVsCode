@@ -130,7 +130,7 @@ export class PlaygroundPanel implements vscode.Disposable {
     try {
       const { fmt } = await this.getTooling();
       if (!fmt) return undefined;
-      const fmtArgs = path.basename(fmt).startsWith('vitte-fmt') ? [] : ['fmt', '-'];
+      const fmtArgs = ['fmt', '--stdin'];
       return await new Promise<string>((resolve, reject) => {
         const p = spawnManaged(fmt, fmtArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
         let out = '';
@@ -190,7 +190,7 @@ export class PlaygroundPanel implements vscode.Disposable {
     const webview = this.panel.webview;
     const nonce = String(Date.now());
     const csp = `default-src 'none'; style-src 'unsafe-inline' ${webview.cspSource}; script-src 'nonce-${nonce}';`;
-    const initial = `// Editez votre code Vitte ici\nproc main() -> int {\n  return 0;\n}`;
+    const initial = `# Edit your Vitte code here\nproc main()\n    println("Hello, Vitte!")`;
 
     this.panel.webview.html = `<!DOCTYPE html>
       <html lang="fr">

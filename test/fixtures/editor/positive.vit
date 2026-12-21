@@ -1,10 +1,8 @@
-space editor_fixtures;
+#import <core>
 
-proc add(left: int, right: int) -> int {
-    return left + right;
-}
+proc add(left: i32, right: i32) -> i32
+    return left + right
 
-proc main() -> int {
-    let total = add(20, 22);
-    return total;
-}
+proc main() -> i32
+    const total = add(20, 22)
+    return total

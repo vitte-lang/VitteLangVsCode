@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { COMPILER_KEYWORDS } from "../generated/vitteLanguageFacts";
 
 type CounterMap = Map<string, number>;
 
@@ -16,12 +17,11 @@ interface FileContribution {
   members: CounterMap;
   calls: CounterMap;
   blockSnippets: CounterMap;
-  enumVariants: CounterMap;
   apiChains: PairCounterMap;
 }
 
 interface PersistedIndex {
-  version: 1 | 2;
+  version: 3;
   workspaceKey: string;
   updatedAt: number;
   files: {
@@ -34,7 +34,6 @@ interface PersistedIndex {
     members: [string, number][];
     calls: [string, number][];
     blockSnippets: [string, number][];
-    enumVariants: [string, number][];
     apiChains: [string, [string, number][]][];
   }[];
   acceptance?: [string, [string, number][]][];
@@ -69,7 +68,6 @@ export class LocalInlineEngine {
   private globalMembers: CounterMap = new Map();
   private globalCalls: CounterMap = new Map();
   private globalBlockSnippets: CounterMap = new Map();
-  private globalEnumVariants: CounterMap = new Map();
   private globalApiChains: PairCounterMap = new Map();
   private acceptanceByContext: PairCounterMap = new Map();
   private hotSuggestionCache = new Map<string, { ts: number; items: string[] }>();
@@ -106,7 +104,7 @@ export class LocalInlineEngine {
   async persistNow(): Promise<void> {
     if (!this.opts.persistIndex || !this.storageFile) return;
     const payload: PersistedIndex = {
-      version: 2,
+      version: 3,
       workspaceKey: this.workspaceKey,
       updatedAt: Date.now(),
       files: [],
@@ -123,7 +121,6 @@ export class LocalInlineEngine {
         members: Array.from(c.members.entries()),
         calls: Array.from(c.calls.entries()),
         blockSnippets: Array.from(c.blockSnippets.entries()),
-        enumVariants: Array.from(c.enumVariants.entries()),
         apiChains: serializePairMap(c.apiChains),
       });
     }
@@ -191,7 +188,7 @@ export class LocalInlineEngine {
     const pattern = patternSuggestion(left, docContrib?.patterns ?? this.globalPatterns);
     if (pattern) addWeighted(weighted, pattern, 40);
     if (this.opts.expectedValueHints) {
-      addExpectedValueSuggestions(weighted, expected, docContrib?.enumVariants ?? this.globalEnumVariants);
+      addExpectedValueSuggestions(weighted, expected);
     }
     if (this.opts.adaptiveLearning) {
       const learnt = this.acceptanceByContext.get(contextKey);
@@ -244,8 +241,8 @@ export class LocalInlineEngine {
         addWeighted(weighted, localVar, 8);
       }
     }
-    if (scope.nonNullLikelyVar && /^(?:\s*if\s+.*\{\s*)?$/.test(left)) {
-      addWeighted(weighted, `\n\t${scope.nonNullLikelyVar}.`, 18);
+    if (scope.nonNullLikelyVar && /^(?:\s*(?:if|while)\s+.*)?$/.test(left)) {
+      addWeighted(weighted, `\n${indentOf(left)}    ${scope.nonNullLikelyVar}.`, 18);
     }
     const blockSeeds = topStartingWith(this.globalBlockSnippets, blockSnippetPrefix(left), opts?.preferMultiline ? 12 : 6);
     for (const s of blockSeeds) {
@@ -403,7 +400,6 @@ export class LocalInlineEngine {
     addCounters(this.globalMembers, c.members);
     addCounters(this.globalCalls, c.calls);
     addCounters(this.globalBlockSnippets, c.blockSnippets);
-    addCounters(this.globalEnumVariants, c.enumVariants);
     addPairCounters(this.globalApiChains, c.apiChains);
   }
 
@@ -416,12 +412,11 @@ export class LocalInlineEngine {
     subtractCounters(this.globalMembers, c.members);
     subtractCounters(this.globalCalls, c.calls);
     subtractCounters(this.globalBlockSnippets, c.blockSnippets);
-    subtractCounters(this.globalEnumVariants, c.enumVariants);
     subtractPairCounters(this.globalApiChains, c.apiChains);
   }
 
   private async primeFromWorkspace(): Promise<void> {
-    const files = await vscode.workspace.findFiles("**/*.{vit,vitte,vitl}", "**/{node_modules,.git,out,dist,build,target}/**", this.opts.maxFiles);
+    const files = await vscode.workspace.findFiles("**/*.{vit,vitl}", "**/{node_modules,.git,out,dist,build,target}/**", this.opts.maxFiles);
     for (const uri of files) {
       try {
         const stat = await fs.promises.stat(uri.fsPath);
@@ -444,7 +439,7 @@ export class LocalInlineEngine {
     try {
       const raw = await fs.promises.readFile(this.storageFile, "utf8");
       const parsed = JSON.parse(raw) as PersistedIndex;
-      if ((parsed.version !== 1 && parsed.version !== 2) || parsed.workspaceKey !== this.workspaceKey) return;
+      if (parsed.version !== 3 || parsed.workspaceKey !== this.workspaceKey) return;
       this.acceptanceByContext = deserializePairMap(parsed.acceptance ?? []);
       for (const file of parsed.files) {
         const c: FileContribution = {
@@ -456,7 +451,6 @@ export class LocalInlineEngine {
           members: new Map(file.members),
           calls: new Map(file.calls),
           blockSnippets: new Map((file as { blockSnippets?: [string, number][] }).blockSnippets ?? []),
-          enumVariants: new Map((file as { enumVariants?: [string, number][] }).enumVariants ?? []),
           apiChains: deserializePairMap((file as { apiChains?: [string, [string, number][]][] }).apiChains ?? []),
         };
         this.addContribution(file.uri, c);
@@ -529,8 +523,12 @@ function digest(text: string): string {
   return crypto.createHash("sha1").update(text).digest("hex");
 }
 
+function indentOf(text: string): string {
+  return /^\s*/.exec(text)?.[0] ?? "";
+}
+
 function tokenize(text: string): string[] {
-  return text.match(/[A-Za-z_][A-Za-z0-9_]*|\d+|==|!=|<=|>=|=>|->|&&|\|\||[{}()[\].,;:+\-*/%<>:=]/g) ?? [];
+  return text.match(/[A-Za-z_][A-Za-z0-9_]*|\d+|==|!=|<=|>=|->|\.\.|\+=|-=|\*=|\/=|%=|[()[\].,:+\-*/%<>=&]/g) ?? [];
 }
 
 function buildContribution(text: string, hash: string): FileContribution {
@@ -542,7 +540,6 @@ function buildContribution(text: string, hash: string): FileContribution {
   const members: CounterMap = new Map();
   const calls: CounterMap = new Map();
   const blockSnippets: CounterMap = new Map();
-  const enumVariants: CounterMap = new Map();
   const apiChains: PairCounterMap = new Map();
 
   for (let i = 0; i < tokens.length; i += 1) {
@@ -566,39 +563,31 @@ function buildContribution(text: string, hash: string): FileContribution {
 
   for (const line of text.split(/\r?\n/)) {
     const trim = line.trim();
-    if (/^(if|for|while|match)\b/.test(trim)) inc(patterns, "control_block", 1);
-    if (/^(proc|fn)\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)\s*$/.test(trim)) inc(patterns, "fn_block", 1);
-    if (/^test\s+"[^"]*"\s*$/.test(trim)) inc(patterns, "test_block", 1);
-    if (/^let\s+[A-Za-z_][A-Za-z0-9_]*\s*=/.test(trim)) inc(patterns, "let_assign", 1);
+    if (/^(?:if|elif|else|for|while)\b/.test(trim)) inc(patterns, "control_block", 1);
+    if (/^proc\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)(?:\s*->\s*[^\s]+)?$/.test(trim)) inc(patterns, "proc_block", 1);
+    if (/^struct\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*<\s*[A-Za-z_][A-Za-z0-9_]*\s*>)?$/.test(trim)) inc(patterns, "struct_block", 1);
   }
   harvestBlockSnippets(text, blockSnippets);
-  for (const m of text.matchAll(/\b([A-Z][A-Za-z0-9_]*)::([A-Z][A-Za-z0-9_]*)\b/g)) {
-    const variant = `${m[1]}::${m[2]}`;
-    inc(enumVariants, variant, 1);
-  }
   harvestApiChains(tokens, apiChains);
-  return { hash, trigram, bigram, unigram, patterns, members, calls, blockSnippets, enumVariants, apiChains };
+  return { hash, trigram, bigram, unigram, patterns, members, calls, blockSnippets, apiChains };
 }
 
 function patternSuggestion(left: string, patterns: CounterMap): string | undefined {
-  if (/^(if|for|while|match)\s+[^{]*$/.test(left.trim())) {
+  if (/^(?:if|elif|else|for|while)\b.*$/.test(left.trim())) {
     if ((patterns.get("control_block") ?? 0) > 0) {
-      return left.trimStart().startsWith("match") ? " {\n\t_ => \n}" : " {\n\t\n}";
+      return `\n${indentOf(left)}    `;
     }
   }
-  if (/^(proc|fn)\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)\s*$/.test(left.trim())) {
-    return " {\n\t\n}";
-  }
-  if (/^test\s+"[^"]*"\s*$/.test(left.trim())) {
-    return " {\n\t\n}";
+  if (/^(?:proc\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)(?:\s*->\s*[^\s]+)?|struct\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*<\s*[A-Za-z_][A-Za-z0-9_]*\s*>)?)$/.test(left.trim())) {
+    return `\n${indentOf(left)}    `;
   }
   return undefined;
 }
 
 function tokenToInline(tok: string): string {
   if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(tok)) return tok;
-  if (/^[,.;:)}\]]$/.test(tok)) return tok;
-  if (/^(?:\(|\{|\[)$/.test(tok)) return `${tok}`;
+  if (/^[,.:)\]]$/.test(tok)) return tok;
+  if (/^(?:\(|\[)$/.test(tok)) return `${tok}`;
   return ` ${tok}`;
 }
 
@@ -624,19 +613,18 @@ function extractLocalScopeContext(document: vscode.TextDocument, position: vscod
   let nonNullLikelyVar: string | undefined;
   for (let line = position.line; line >= from; line -= 1) {
     const text = document.lineAt(line).text;
-    for (const m of text.matchAll(/\blet\s+([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+    for (const m of text.matchAll(/\b(?:const|mut)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
       const id = m[1];
       if (id) locals.set(id, (locals.get(id) ?? 0) + 1 + ((position.line - line) < 10 ? 3 : 0));
     }
-    for (const m of text.matchAll(/\b(?:proc|fn)\s+[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]*)\)/g)) {
+    for (const m of text.matchAll(/\bproc\s+[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]*)\)/g)) {
       const params = m[1] ?? "";
       for (const p of params.split(",")) {
         const id = /\b([A-Za-z_][A-Za-z0-9_]*)\b/.exec(p)?.[1];
         if (id) locals.set(id, (locals.get(id) ?? 0) + 2);
       }
     }
-    const guard = /\bif\s+([A-Za-z_][A-Za-z0-9_]*)\s*!=\s*null\b/.exec(text)
-      ?? /\bif\s+([A-Za-z_][A-Za-z0-9_]*)\s*is\s+not\s+null\b/.exec(text);
+    const guard = /\b(?:if|while)\s+([A-Za-z_][A-Za-z0-9_]*)\s*!=\s*null\b/.exec(text);
     if (!nonNullLikelyVar && guard?.[1]) nonNullLikelyVar = guard[1];
   }
   const ordered = Array.from(locals.entries()).sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 16);
@@ -646,10 +634,12 @@ function extractLocalScopeContext(document: vscode.TextDocument, position: vscod
 function blockSnippetPrefix(left: string): string {
   const t = left.trimStart();
   if (t.startsWith("if ")) return "if:";
+  if (t.startsWith("elif ")) return "elif:";
+  if (t === "else") return "else:";
   if (t.startsWith("for ")) return "for:";
   if (t.startsWith("while ")) return "while:";
-  if (t.startsWith("match ")) return "match:";
-  if (t.startsWith("fn ") || t.startsWith("proc ")) return "fn:";
+  if (t.startsWith("proc ")) return "proc:";
+  if (t.startsWith("struct ")) return "struct:";
   return "any:";
 }
 
@@ -658,10 +648,12 @@ function harvestBlockSnippets(text: string, out: CounterMap): void {
   for (let i = 0; i < lines.length; i += 1) {
     const cur = lines[i]?.trim() ?? "";
     const key = cur.startsWith("if ") ? "if:"
+      : cur.startsWith("elif ") ? "elif:"
+      : cur === "else" ? "else:"
       : cur.startsWith("for ") ? "for:"
       : cur.startsWith("while ") ? "while:"
-      : cur.startsWith("match ") ? "match:"
-      : (cur.startsWith("fn ") || cur.startsWith("proc ")) ? "fn:"
+      : cur.startsWith("proc ") ? "proc:"
+      : cur.startsWith("struct ") ? "struct:"
       : "";
     if (!key) continue;
     const a = lines[i + 1]?.trimEnd() ?? "";
@@ -673,20 +665,18 @@ function harvestBlockSnippets(text: string, out: CounterMap): void {
   }
 }
 
-type ExpectedValueContext = "bool" | "string" | "number" | "enum_like" | "none";
+type ExpectedValueContext = "bool" | "string" | "number" | "none";
 
 function detectExpectedValueContext(document: vscode.TextDocument, position: vscode.Position): ExpectedValueContext {
   const line = document.lineAt(position.line).text.slice(0, position.character);
   const trimmed = line.trim();
   if (/=\s*$/.test(trimmed) || /\breturn\s+$/.test(trimmed)) {
     const nearby = collectNearbyTypeHints(document, position);
-    if (nearby.has("bool")) return "bool";
-    if (nearby.has("string")) return "string";
+    if (nearby.has("Bool")) return "bool";
+    if (nearby.has("String")) return "string";
     if (nearby.has("number")) return "number";
-    if (nearby.has("enum")) return "enum_like";
   }
   if (/(==|!=)\s*$/.test(trimmed)) return "bool";
-  if (/:\s*$/.test(trimmed)) return "enum_like";
   return "none";
 }
 
@@ -695,19 +685,14 @@ function collectNearbyTypeHints(document: vscode.TextDocument, position: vscode.
   const from = Math.max(0, position.line - 30);
   for (let i = position.line; i >= from; i -= 1) {
     const line = document.lineAt(i).text;
-    if (/\bbool\b/.test(line)) out.add("bool");
-    if (/\bstring\b/.test(line)) out.add("string");
-    if (/\b(?:i32|i64|u32|u64|int|float|f32|f64)\b/.test(line)) out.add("number");
-    if (/\b[A-Z][A-Za-z0-9_]*::[A-Z][A-Za-z0-9_]*\b/.test(line)) out.add("enum");
+    if (/\bBool\b/.test(line)) out.add("Bool");
+    if (/\bString\b/.test(line)) out.add("String");
+    if (/\b(?:i8|i16|i32|i64|int|u8|u16|u32|u64|uint|size|f32|f64)\b/.test(line)) out.add("number");
   }
   return out;
 }
 
-function addExpectedValueSuggestions(
-  weighted: Map<string, number>,
-  expected: ExpectedValueContext,
-  enumVariants: CounterMap,
-): void {
+function addExpectedValueSuggestions(weighted: Map<string, number>, expected: ExpectedValueContext): void {
   if (expected === "bool") {
     addWeighted(weighted, "true", 34);
     addWeighted(weighted, "false", 34);
@@ -723,10 +708,6 @@ function addExpectedValueSuggestions(
     addWeighted(weighted, "1", 22);
     return;
   }
-  if (expected === "enum_like") {
-    const top = topStartingWith(enumVariants, "", 6);
-    for (const variant of top) addWeighted(weighted, variant, 30);
-  }
 }
 
 function addRecoverySuggestions(weighted: Map<string, number>, left: string): void {
@@ -736,9 +717,6 @@ function addRecoverySuggestions(weighted: Map<string, number>, left: string): vo
   const bOpens = (left.match(/\[/g) ?? []).length;
   const bCloses = (left.match(/\]/g) ?? []).length;
   if (bOpens > bCloses) addWeighted(weighted, "]", 16);
-  const cOpens = (left.match(/\{/g) ?? []).length;
-  const cCloses = (left.match(/\}/g) ?? []).length;
-  if (cOpens > cCloses) addWeighted(weighted, "\n}", 14);
 }
 
 function harvestApiChains(tokens: string[], out: PairCounterMap): void {
@@ -755,7 +733,7 @@ function harvestApiChains(tokens: string[], out: PairCounterMap): void {
 }
 
 function terminalToken(tok: string): boolean {
-  return tok === ";" || tok === "}" || tok === ")" || tok === "]";
+  return tok === ")" || tok === "]";
 }
 
 function buildAcceptanceContextKey(left: string): string {
@@ -763,19 +741,18 @@ function buildAcceptanceContextKey(left: string): string {
   const tail = toks.slice(Math.max(0, toks.length - 5)).join(" ");
   const shape = /\.[A-Za-z_][A-Za-z0-9_]*$/.test(left) ? "member"
     : /\b[A-Za-z_][A-Za-z0-9_]*$/.test(left) ? "ident"
-    : /[({[]\s*$/.test(left) ? "open"
+    : /(?:\(|\[)\s*$/.test(left) ? "open"
     : "other";
   return `${shape}::${tail}`;
 }
 
-type InlineContextClass = "declaration" | "callsite" | "member" | "guard" | "return" | "test" | "generic";
+type InlineContextClass = "declaration" | "callsite" | "member" | "guard" | "return" | "generic";
 
 function classifyInlineContext(left: string): InlineContextClass {
   const t = left.trimStart();
-  if (/^(?:let|const)\s+[A-Za-z_][A-Za-z0-9_]*\s*=?\s*$/.test(t)) return "declaration";
+  if (/^(?:const|mut)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*:\s*[^=]+)?\s*(?:=\s*)?$/.test(t)) return "declaration";
   if (/^return\b/.test(t)) return "return";
   if (/^if\b/.test(t) || /^while\b/.test(t)) return "guard";
-  if (/^test\b/.test(t)) return "test";
   if (/\.[A-Za-z_][A-Za-z0-9_]*$/.test(t) || t.endsWith(".")) return "member";
   if (/[A-Za-z_][A-Za-z0-9_]*\($/.test(t) || /,\s*$/.test(t)) return "callsite";
   return "generic";
@@ -786,13 +763,9 @@ function applyContextClassBoost(weighted: Map<string, number>, klass: InlineCont
     addWeighted(weighted, " = ", 10);
     addWeighted(weighted, "0", 6);
     addWeighted(weighted, "\"\"", 6);
-  } else if (klass === "return") {
-    addWeighted(weighted, ";", 9);
   } else if (klass === "guard") {
-    addWeighted(weighted, " {", 10);
+    addWeighted(weighted, "\n    ", 10);
     addWeighted(weighted, " != null", 8);
-  } else if (klass === "test") {
-    addWeighted(weighted, " {\n\t\n}", 12);
   } else if (klass === "callsite") {
     addWeighted(weighted, ")", 10);
   } else if (klass === "member") {
@@ -803,20 +776,8 @@ function applyContextClassBoost(weighted: Map<string, number>, klass: InlineCont
 function tokensToInlineText(tokens: string[]): string {
   const parts: string[] = [];
   for (const tok of tokens) {
-    if (tok === "}") {
-      parts.push("\n}");
-      break;
-    }
-    if (/^[,.;:)}\]]$/.test(tok)) {
+    if (/^[,.:)\]]$/.test(tok)) {
       parts.push(tok);
-      continue;
-    }
-    if (tok === "{") {
-      parts.push(" {\n\t");
-      continue;
-    }
-    if (tok === ";") {
-      parts.push(";\n");
       continue;
     }
     if (tok === ".") {
@@ -905,6 +866,4 @@ function isIndexableDocument(document: vscode.TextDocument, maxFileSizeKB: numbe
   return (bytes / 1024) <= maxFileSizeKB;
 }
 
-const KEYWORDS = new Set([
-  "if", "else", "for", "while", "match", "let", "const", "return", "break", "continue", "fn", "proc", "test", "import", "export",
-]);
+const KEYWORDS = new Set<string>(COMPILER_KEYWORDS);

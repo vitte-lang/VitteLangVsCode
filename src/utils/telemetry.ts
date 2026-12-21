@@ -1,11 +1,11 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { ensureDir, writeFileText, workspaceRoot, findUp, readJson } from './fs';
+import { ensureDir, writeFileText, workspaceRoot } from './fs';
 
 /**
  * Lightweight, opt‑in telemetry for VitteLangVsCode.
  * - No external network calls. Writes JSONL batches locally under `.vitte/telemetry/`.
- * - Respects project config (vitte.config.json → workspace.telemetry) and optional `vitte.telemetry.*` settings.
+ * - Uses only the explicit `vitte.telemetry.*` editor settings; telemetry is disabled by default.
  * - Sampling, error tracking, durations, flush on deactivate.
  * - PII guard: we never capture source contents or file paths unless explicitly provided.
  */
@@ -52,16 +52,13 @@ export class Telemetry implements vscode.Disposable {
     this.armTimer();
   }
 
-  static async create(ctx: vscode.ExtensionContext, opts?: TelemetryOptions): Promise<Telemetry> {
-    const { enabled, sampleRate } = await readProjectTelemetryConfig();
+  static create(ctx: vscode.ExtensionContext, opts?: TelemetryOptions): Telemetry {
     const cfg = vscode.workspace.getConfiguration('vitte');
-    const enabledSetting = cfg.get<boolean>('telemetry.enabled');
-    const sampleSetting = cfg.get<number>('telemetry.sampleRate');
 
     const t = new Telemetry(ctx, {
       ...opts,
-      enabled: typeof enabledSetting === 'boolean' ? enabledSetting : enabled,
-      sampleRate: typeof sampleSetting === 'number' ? sampleSetting : sampleRate,
+      enabled: cfg.get<boolean>('telemetry.enabled', false),
+      sampleRate: cfg.get<number>('telemetry.sampleRate', DEFAULT_SAMPLE),
       channelName: 'Vitte Telemetry',
     });
     return t;
@@ -155,29 +152,6 @@ export class Telemetry implements vscode.Disposable {
   }
 }
 
-// ---- config loader ----
-interface ProjectTelemetryConfig {
-  workspace?: {
-    telemetry?: {
-      enabled?: boolean;
-      sampleRate?: number;
-    };
-  };
-}
-
-async function readProjectTelemetryConfig(): Promise<{ enabled: boolean; sampleRate: number }> {
-  try {
-    const found = await findUp(['vitte.config.json', '.vitte/config.json']);
-    if (found) {
-      const json = await readJson<ProjectTelemetryConfig>(found);
-      const enabled = !!json?.workspace?.telemetry?.enabled;
-      const rate = Number(json?.workspace?.telemetry?.sampleRate);
-      return { enabled, sampleRate: Number.isFinite(rate) ? clamp01(rate) : DEFAULT_SAMPLE };
-    }
-  } catch { /* ignore */ }
-  return { enabled: false, sampleRate: DEFAULT_SAMPLE };
-}
-
 // ---- helpers ----
 function clamp01(n: number): number { return Math.max(0, Math.min(1, n)); }
 function randId(): string { return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
@@ -206,13 +180,13 @@ function sanitize(input?: TelemetryProperties): TelemetryProperties | undefined 
 
 // ---- singleton convenience ----
 let _telemetry: Telemetry | undefined;
-export async function getTelemetry(ctx: vscode.ExtensionContext): Promise<Telemetry> {
-  _telemetry ??= await Telemetry.create(ctx);
+export function getTelemetry(ctx: vscode.ExtensionContext): Telemetry {
+  _telemetry ??= Telemetry.create(ctx);
   return _telemetry;
 }
 
-export async function registerTelemetry(ctx: vscode.ExtensionContext) {
-  const tel = await getTelemetry(ctx);
+export function registerTelemetry(ctx: vscode.ExtensionContext) {
+  const tel = getTelemetry(ctx);
   // Optional toggle command if user adds to package.json
   const toggle = vscode.commands.registerCommand('vitte.telemetry.toggle', () => {
     tel.setEnabled(!tel.isEnabled());

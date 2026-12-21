@@ -1,6 +1,7 @@
 import { workspaceBinaryRoots, detectVitteProject, expandToolPath, resolveProjectRoot } from "./utils/project";
 import { clearCompilerSuggestions, normalizeCompilerDiagnostics, storeCompilerSuggestions } from "./utils/compilerDiagnostics";
 import { writeCompilerSourceSnapshot } from "./utils/compilerSourceSnapshot";
+import { isCompatibleServerInfo, SUPPORTED_BUNDLED_SERVER_VERSION } from "./utils/serverCompatibility";
 /*
  * extension.ts — VS Code client for Vitte/Vit
  * - Full LSP client (start/stop/restart, traces, status, watchers)
@@ -33,6 +34,7 @@ import { registerModuleGraphView } from "./providers/moduleGraphView";
 import { registerProjectAssistant } from "./commands/projectAssistant";
 import { registerAdvancedCodeActions } from "./providers/advancedCodeActions";
 import { registerVitteCodeLens } from "./providers/vitteCodeLens";
+import { registerVitteFormatting } from "./providers/formatting";
 import { registerEnterpriseSuite } from "./commands/enterpriseSuite";
 import { registerCommandCenterView } from "./providers/commandCenterView";
 import { registerDiagnosticsView } from "./diagnosticsView";
@@ -841,28 +843,15 @@ function percentileLocal(values: number[], q: number): number {
 function inlineHeuristicCandidate(document: vscode.TextDocument, position: vscode.Position): string | undefined {
   const line = document.lineAt(position.line).text;
   const left = line.slice(0, position.character).trim();
-  if (/^if\s+[^{]*$/.test(left)) return " {\n\t\n}";
-  if (/^for\s+[^{]*$/.test(left)) return " {\n\t\n}";
-  if (/^while\s+[^{]*$/.test(left)) return " {\n\t\n}";
-  if (/^match\s+[^{]*$/.test(left)) return " {\n\t_ => \n}";
-  if (/^(proc|fn)\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)\s*$/.test(left)) return " {\n\t\n}";
-  if (/^test\s+\"[^\"]*\"\s*$/.test(left)) return " {\n\t\n}";
+  if (/^(?:if|elif)\s+.+$/.test(left) || left === "else" || /^while\s+.+$/.test(left)) return "\n    ";
+  if (/^for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+.+\.\..+$/.test(left)) return "\n    ";
+  if (/^proc\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)(?:\s*->\s*\S+)?$/.test(left)) return "\n    ";
+  if (/^struct\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*<\s*[A-Za-z_][A-Za-z0-9_]*\s*>)?$/.test(left)) return "\n    ";
   return undefined;
 }
 
 function inlineNextEditCandidate(document: vscode.TextDocument, position: vscode.Position): string | undefined {
-  const current = document.lineAt(position.line).text.slice(0, position.character).trim();
-  if (/^(proc|fn)\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)\s*$/.test(current)) return " {\n\t\n}";
-  if (current.endsWith("{")) return "\n\t\n}";
-  if (/;\s*$/.test(current)) {
-    for (let i = position.line; i >= Math.max(0, position.line - 20); i -= 1) {
-      const line = document.lineAt(i).text.trim();
-      const m = /\blet\s+([A-Za-z_][A-Za-z0-9_]*)\b/.exec(line);
-      if (m?.[1]) return `\nreturn ${m[1]};`;
-    }
-    return "\n";
-  }
-  return undefined;
+  return inlineHeuristicCandidate(document, position);
 }
 
 function readLocalInlineEngineOptions(): LocalInlineEngineOptions {
@@ -1102,16 +1091,11 @@ export interface ExtensionApi {
   resolveServerModuleForTest(ctx: Pick<vscode.ExtensionContext, "asAbsolutePath">): string;
 }
 
-const LANGUAGES = ["vitte", "vit"] as const;
-const VITTE_FILE_EXTENSION = /\.(?:vit|vitl|vitte)$/i;
-const SUPPORTED_SERVER_VERSION = "2.3.0";
+const LANGUAGES = ["vit"] as const;
+const VITTE_FILE_EXTENSION = /\.(?:vit|vitl)$/i;
 const WATCH_PATTERNS = [
-  "**/*.{vitte,vit,vitl}",
+  "**/*.{vit,vitl}",
   "**/vitte.toml",
-  "**/.vitte/config",
-  "**/vitte.config.json",
-  "**/.vitte/config.json",
-  "**/.vitteconfig"
 ] as const;
 const LANGUAGE_SET = new Set<string>(LANGUAGES);
 const RESTART_RELEVANT_CONFIG_KEYS = [
@@ -1140,7 +1124,6 @@ function isRelevantVitteContext(): boolean {
   if (process.env.VSCODE_TESTING === "1") return true;
   if (vscode.workspace.textDocuments.some(isVitteDocument)) return true;
 
-  const activationMarkers = ["vitte.config.json", path.join(".vitte", "config.json")];
   return (vscode.workspace.workspaceFolders ?? []).some((folder) => {
     const cfg = vscode.workspace.getConfiguration("vitte", folder.uri);
     const configuredRoot = cfg.get<string>("project.root", "").trim();
@@ -1149,8 +1132,7 @@ function isRelevantVitteContext(): boolean {
         if (fs.statSync(expandToolPath(configuredRoot, folder.uri.fsPath)).isDirectory()) return true;
       } catch { /* invalid override is reported by settings validation */ }
     }
-    return Boolean(detectVitteProject(folder.uri.fsPath))
-      || activationMarkers.some((marker) => fs.existsSync(path.join(folder.uri.fsPath, marker)));
+    return Boolean(detectVitteProject(folder.uri.fsPath));
   });
 }
 
@@ -1158,7 +1140,7 @@ async function hasRelevantVitteContext(): Promise<boolean> {
   if (isRelevantVitteContext()) return true;
   const exclusions = "**/{node_modules,.git,out,build,target}/**";
   for (const folder of vscode.workspace.workspaceFolders ?? []) {
-    for (const pattern of ["**/vitte.toml", "**/.vitte/config", "**/vitte.config.json", "**/.vitte/config.json"]) {
+    for (const pattern of ["**/vitte.toml"]) {
       try {
         if ((await vscode.workspace.findFiles(new vscode.RelativePattern(folder, pattern), exclusions, 1)).length > 0) return true;
       } catch { /* unsupported workspace providers can still activate through a Vitte source file */ }
@@ -1397,13 +1379,6 @@ function validateRuntimeSettings(): string[] {
     try { if (!fs.statSync(resolved).isDirectory()) issues.push("vitte.project.root must point to a directory."); }
     catch { issues.push(`vitte.project.root does not exist: ${resolved}`); }
   }
-  const effectiveProjectRoot = resolveProjectRoot(projectRoot, workspaceRoot, activeUri?.fsPath) ?? workspaceRoot;
-  const manifestPath = cfg.get<string>("project.manifestPath", "").trim();
-  if (manifestPath) {
-    const resolved = expandToolPath(manifestPath, effectiveProjectRoot);
-    try { if (!fs.statSync(resolved).isFile()) issues.push("vitte.project.manifestPath must point to a file."); }
-    catch { issues.push(`vitte.project.manifestPath does not exist: ${resolved}`); }
-  }
   for (const key of ["lsp.args", "build.args", "modulePaths"] as const) {
     const value = cfg.get<unknown>(key, []);
     if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
@@ -1466,11 +1441,10 @@ const COMMAND_MENU_ENTRIES: readonly CommandMenuEntry[] = [
   { label: "Doctor", description: "Run the compiler check supported by this workspace", command: "vitte.doctor" },
   { label: "Capabilities and support", description: "Show tested editor, compiler, CLI and platform support", command: "vitte.showCapabilities" },
   { label: "Clean workspace", description: "Remove build outputs", command: "vitte.clean" },
-  { label: "Bench workspace", description: "Run vitte.bench", command: "vitte.bench" },
+  { label: "Bench compiler", description: "Run vitte bench compiler", command: "vitte.bench" },
   { label: "Bench extension CI", description: "Activation/memory/completion latency snapshot", command: "vitte.benchExtensionCi" },
   { label: "Export perf session", description: "Export activation/p95/memory session JSON", command: "vitte.exportPerfSession" },
   { label: "Export observability session", description: "Export structured logs + runtime metrics snapshot", command: "vitte.observability.export" },
-  { label: "Open bench report", description: "Latest bench report", command: "vitte.benchReport" },
   { label: "Diagnostics ▸ Refresh", description: "Re-scan diagnostics", command: "vitte.diagnostics.refresh" },
   { label: "Diagnostics ▸ Refresh help cache", description: "Clear and reload diagnostics explain cache", command: "vitte.diagnostics.refreshHelpCache" },
   { label: "Diagnostics ▸ Export snapshot", description: "Export workspace diagnostics JSON snapshot", command: "vitte.diagnostics.exportSnapshot" },
@@ -1970,7 +1944,7 @@ function ensureFileWatchers(context: vscode.ExtensionContext): vscode.FileSystem
     fileWatchers = WATCH_PATTERNS.map((pattern) => {
       const watcher = vscode.workspace.createFileSystemWatcher(pattern);
       context.subscriptions.push(watcher);
-      if (pattern === "**/*.{vitte,vit,vitl}") {
+      if (pattern === "**/*.{vit,vitl}") {
         const refreshSource = (uri: vscode.Uri): void => {
           const doc = vscode.workspace.textDocuments.find((candidate) => candidate.uri.toString() === uri.toString());
           if (doc && isVitteDocument(doc)) scheduleLiveSyntaxDiagnostics(doc, "change");
@@ -2094,6 +2068,7 @@ async function showStartupCommandPrompt(context: vscode.ExtensionContext): Promi
   }
 }
 export async function activate(context: vscode.ExtensionContext): Promise<ExtensionApi | undefined> {
+  registerVitteFormatting(context);
   extensionShuttingDown = false;
   activationStartedAt = Date.now();
   lastActivationContext = context;
@@ -2315,7 +2290,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     getCrashCount: () => recentStops.length,
   });
   try {
-    await registerTelemetry(context);
+    registerTelemetry(context);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     output.appendLine(`[activate] telemetry init failed: ${message}`);
@@ -2355,8 +2330,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       projectOutput.appendLine(`Project root: ${root}`);
       projectOutput.appendLine(`Detection: ${configuredRoot ? "vitte.project.root setting" : selectedProject ? "nearest CLI project configuration" : "workspace-folder fallback"}`);
       projectOutput.appendLine(`Configuration: ${selectedProject?.configFile ?? "none"}`);
-      projectOutput.appendLine("CLI configuration files: vitte.toml and .vitte/config.");
-      projectOutput.appendLine("vitte.config.json and .vitte/config.json can activate editor support but are not loaded by the active CLI.");
+      projectOutput.appendLine("CLI project configuration: vitte.toml.");
       projectOutput.show(true);
     }),
     vscode.commands.registerCommand("vitte.showCapabilities", async () => {
@@ -2887,9 +2861,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     vscode.commands.registerCommand("vitte.runAction", async () => {
       const pick = await vscode.window.showQuickPick([
         {
-          label: "Format document (unavailable)",
-          description: "No canonical compatible Vitte formatter is installed.",
-          detail: "Vitte 0.1.1 does not implement `vitte fmt`; no edits will be applied.",
+          label: "Format document",
+          description: "Format the active Vitte file with the compiler formatter.",
           action: "format",
         },
         {
@@ -2908,11 +2881,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       await runBuiltinAction(pick.action);
     }),
     vscode.commands.registerCommand("vitte.runActionWithArgs", async () => {
-      const action = await vscode.window.showInputBox({ prompt: "Action (format | organizeImports | capabilities)", value: "format" });
+      const action = await vscode.window.showInputBox({ prompt: "Action (organizeImports | capabilities)", value: "organizeImports" });
       if (!action) return;
       await runBuiltinAction(action.trim());
     }),
-    vscode.commands.registerCommand("vitte.formatDocument", async () => runBuiltinAction("format")),
+    vscode.commands.registerCommand("vitte.formatDocument", async () => {
+      await vscode.commands.executeCommand("editor.action.formatDocument");
+    }),
     vscode.commands.registerCommand("vitte.organizeImports", async () => runBuiltinAction("organizeImports")),
     vscode.commands.registerCommand("vitte.fixAll", async () => runBuiltinAction("fixAll")),
     vscode.commands.registerCommand("vitte.renameSymbol", async () => {
@@ -3475,13 +3450,6 @@ function resolveServerOptions(context: vscode.ExtensionContext): ServerLaunchRes
   };
 }
 
-function compatibleServerVersion(version: string | undefined): boolean {
-  if (!version) return false;
-  const actual = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(version);
-  const expected = /^(\d+)\.(\d+)\.(\d+)$/.exec(SUPPORTED_SERVER_VERSION);
-  return Boolean(actual && expected && actual[1] === expected[1] && actual[2] === expected[2]);
-}
-
 function sanitizedErrorMessage(error: unknown): string {
   return redactLogText(error instanceof Error ? error.message : error);
 }
@@ -4034,11 +4002,12 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
     return false;
   }
 
-  const serverVersion = client.initializeResult?.serverInfo?.version;
-  if (!compatibleServerVersion(serverVersion)) {
+  const serverInfo = client.initializeResult?.serverInfo;
+  const serverVersion = serverInfo?.version;
+  if (!isCompatibleServerInfo(serverInfo, serverResolution.source)) {
     const message = serverVersion
-      ? `Configured Vitte language server ${serverVersion} is unsupported; this extension requires ${SUPPORTED_SERVER_VERSION.split(".").slice(0, 2).join(".")}.x.`
-      : `Configured Vitte language server did not report serverInfo.version; ${SUPPORTED_SERVER_VERSION.split(".").slice(0, 2).join(".")}.x is required.`;
+      ? `Configured Vitte language server ${serverVersion} is unsupported; bundled servers require ${SUPPORTED_BUNDLED_SERVER_VERSION.split(".").slice(0, 2).join(".")}.x, while an external native server must identify itself as vitte-lsp.`
+      : `Configured Vitte language server did not report serverInfo.version; bundled servers require ${SUPPORTED_BUNDLED_SERVER_VERSION.split(".").slice(0, 2).join(".")}.x.`;
     output.appendLine(`[startup:error] ${message}`);
     const incompatibleClient = client;
     client = undefined;
@@ -4052,7 +4021,7 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
       });
     return false;
   }
-  output.appendLine(`[lsp] ${serverResolution.source} server ${serverVersion} started`);
+  output.appendLine(`[lsp] ${serverResolution.source} server ${serverInfo?.name ?? "unknown"} ${serverVersion} started`);
   void validateCompilerRuntime();
   startHealthChecks(context);
   return true;
@@ -4308,10 +4277,7 @@ async function runBuiltinAction(action: string): Promise<void> {
   }
   switch (action) {
     case "format":
-      void vscode.window.showWarningMessage(
-        "Vitte formatting is unavailable: compiler 0.1.1 has no `vitte fmt`, and no canonical compatible formatter is bundled. No edits were applied.",
-        "Show Capabilities",
-      ).then(pick => pick === "Show Capabilities" ? vscode.commands.executeCommand("vitte.showCapabilities") : undefined);
+      await vscode.commands.executeCommand("editor.action.formatDocument");
       return;
     case "organizeImports":
       void vscode.window.showInformationMessage(
@@ -4825,16 +4791,7 @@ function explainHelpFromVitte(
 }
 
 function vitteDiagnosticHelpForCode(code: string): string | undefined {
-  if (code === "E0001") return "expected identifier; use letters/digits/_ and avoid leading digits";
-  if (code === "E0002") return "expected expression; try a literal, name, call, or block expression";
-  if (code === "E0003") return "expected pattern; use identifier, constructor, or tuple/list pattern";
-  if (code === "E0004") return "expected type; try i32/string/bool or a generic type";
-  if (code === "E0005") return "unterminated block; close with `.end`";
-  if (code === "E0006") return "attribute must be followed by a `proc` declaration";
-  if (code === "E0007") return "unexpected top-level token; remove orphan token or close previous construct";
-  if (code === "E1016") return "internal module import denied; import the public facade instead";
-  if (code === "E1017") return "re-export conflict; replace glob imports with explicit symbol imports";
-  if (code === "E1018") return "ambiguous import path; keep either file-form or directory-form module";
+  if (code === "E0501") return "Unknown object; check spelling, scope, and explicit #import declarations.";
   if (/^VITTE-P\d{4}$/.test(code)) return "process diagnostic; check timeout/grace/profile/allowlist policy";
   return undefined;
 }
@@ -5093,9 +5050,7 @@ async function runLiveSyntaxDiagnosticsNow(doc: vscode.TextDocument, seq: number
     return;
   }
   const sourcePath = snapshotPath ?? doc.uri.fsPath;
-  const projectRootSetting = cfg.get<string>("project.root", "").trim();
-  const projectRoot = projectRootSetting ? expandToolPath(projectRootSetting, resolved.cwd) : resolved.cwd;
-  const args = ["check", "--diagnostic=lsp", "--no-color", `--project-root=${projectRoot}`, sourcePath];
+  const args = ["--diagnostic-format=json", "--color=never", "check", sourcePath];
   const key = doc.uri.toString();
   if ((syntaxLintSeq.get(key) ?? 0) !== seq || doc.version !== sourceVersion) {
     if (snapshotPath) await fs.promises.unlink(snapshotPath).catch(() => undefined);

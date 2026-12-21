@@ -9,175 +9,96 @@ interface SuggestionState {
   cFlavor: "c" | "cpp";
 }
 
-function mapCTypeToVitte(typeRaw: string): string {
-  const cleaned = typeRaw
-    .replace(/\bconst\b/g, "")
-    .replace(/\bunsigned\b/g, "")
-    .replace(/\bsigned\b/g, "")
-    .replace(/\bstd::/g, "")
-    .trim();
-  if (!cleaned) return "int";
-  if (cleaned.includes("string")) return "string";
-  if (cleaned.includes("bool")) return "bool";
-  if (cleaned.includes("char*") || cleaned.includes("char *")) return "string";
-  if (cleaned.includes("char")) return "int";
-  if (/\b(short|int|long|size_t|ssize_t)\b/.exec(cleaned)) return "int";
-  const vectorMatch = /vector<\s*([^>]+)\s*>/.exec(cleaned);
-  if (vectorMatch) return `[${mapCTypeToVitte(vectorMatch[1] ?? "int")}]`;
-  if (cleaned.includes("*")) return `*${mapCTypeToVitte(cleaned.replace(/\*/g, "").trim())}`;
-  return cleaned;
+function mapCTypeToVitte(typeRaw: string): string | undefined {
+  const cleaned = typeRaw.replace(/\b(?:const|volatile|signed|std::)\b/g, "").trim();
+  const pointer = /^(.*?)\s*\*+$/.exec(cleaned);
+  const base = (pointer?.[1] ?? cleaned).replace(/\bunsigned\b/g, "").trim();
+  const types: Record<string, string> = {
+    void: "Unit", bool: "Bool", char: "i8", short: "i16", "short int": "i16",
+    int: "i32", "long": "i64", "long int": "i64", "long long": "i64",
+    float: "f32", double: "f64", "std::string": "String", string: "String",
+    size_t: "size", uintptr_t: "uintptr",
+  };
+  const mapped = types[base] ?? ( /^[A-Za-z_][A-Za-z0-9_]*$/.test(base) ? base : undefined );
+  if (!mapped) return undefined;
+  if (pointer) return mapped === "String" ? "String" : `*${mapped}`;
+  return /\bunsigned\b/.test(cleaned) ? ({ i8: "u8", i16: "u16", i32: "u32", i64: "u64" }[mapped] ?? mapped) : mapped;
 }
 
-function parseCParams(paramList: string): string {
+function parseCParams(paramList: string): string | undefined {
   const params = paramList.trim();
   if (!params || params === "void") return "";
-  return params
-    .split(",")
-    .map((chunk) => {
-      const part = chunk.trim();
-      if (!part) return "";
-      const tokens = part.split(/\s+/);
-      let name = tokens.pop() ?? "arg";
-      let type = tokens.join(" ");
-      if (name.includes("*")) {
-        type = `${type} ${name.replace(/[A-Za-z_]\w*/, "")}`.trim();
-        name = name.replace(/[^A-Za-z_0-9]/g, "");
-      }
-      return `${name}: ${mapCTypeToVitte(type)}`;
-    })
-    .filter(Boolean)
-    .join(", ");
-}
-
-function convertCSignature(line: string): string | null {
-  const match = /^\s*([A-Za-z_][\w:<>,\s\*&]+)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*\{?/.exec(line);
-  if (!match) return null;
-  const ret = mapCTypeToVitte(match[1] ?? "");
-  const name = match[2] ?? "proc";
-  const params = parseCParams(match[3] ?? "");
-  return ret === "void" ? `proc ${name}(${params}) {` : `proc ${name}(${params}) -> ${ret} {`;
-}
-
-function convertCStruct(line: string): string | null {
-  const match = /^\s*struct\s+([A-Za-z_]\w*)\s*\{/.exec(line);
-  if (!match) return null;
-  return `form ${match[1] ?? "Struct"} {`;
-}
-
-function convertCField(line: string): string | null {
-  const match = /^\s*([A-Za-z_][\w:<>,\s\*&]+)\s+([A-Za-z_]\w*)\s*(\[[^\]]+\])?\s*;/.exec(line);
-  if (!match) return null;
-  const type = mapCTypeToVitte(match[1] ?? "");
-  const name = match[2] ?? "field";
-  return `  ${name}: ${type},`;
-}
-
-function convertCVar(line: string): string | null {
-  const match = /^\s*(const\s+)?([A-Za-z_][\w:<>,\s\*&]+)\s+([A-Za-z_]\w*)\s*(=\s*(.+))?;/.exec(line);
-  if (!match) return null;
-  const isConst = Boolean(match[1]);
-  const type = mapCTypeToVitte(match[2] ?? "");
-  const name = match[3] ?? "var";
-  const value = (match[5] ?? "").trim();
-  const head = isConst ? "const" : "let";
-  if (value) return `${head} ${name}: ${type} = ${value}`;
-  return `${head} ${name}: ${type} = ${type === "string" ? "\"\"" : "0"}`;
-}
-
-function convertCIf(line: string): string | null {
-  const match = /^\s*if\s*\((.+)\)\s*\{/.exec(line);
-  if (!match) return null;
-  return `if ${match[1] ?? ""} {`;
-}
-
-function convertCElse(line: string): string | null {
-  if (/^\s*else\s*\{/.test(line)) return "else {";
-  return null;
-}
-
-function convertCWhile(line: string): string | null {
-  const match = /^\s*while\s*\((.+)\)\s*\{/.exec(line);
-  if (!match) return null;
-  return `loop { // while ${match[1] ?? ""}`;
-}
-
-function convertCFor(line: string): string | null {
-  if (!/^\s*for\s*\(/.test(line)) return null;
-  return "loop { // for (...)";
-}
-
-function convertCReturn(line: string): string | null {
-  const match = /^\s*return\s+(.+)\s*;/.exec(line);
-  if (!match) return null;
-  return `return ${match[1] ?? ""}`;
-}
-
-function convertCStatements(line: string): string {
-  return line
-    .replace(/\btrue\b/g, "true")
-    .replace(/\bfalse\b/g, "false")
-    .replace(/\bprintf\s*\(/g, "emit ");
+  const converted = params.split(",").map((chunk) => {
+    const match = /^\s*(.*?)\s+([A-Za-z_]\w*)\s*$/.exec(chunk);
+    if (!match) return undefined;
+    const name = match[2];
+    const type = mapCTypeToVitte(match[1] ?? "");
+    return name && type ? `${name}: ${type}` : undefined;
+  });
+  return converted.every((value): value is string => value !== undefined) ? converted.join(", ") : undefined;
 }
 
 function convertCToVitte(input: string): string {
   const lines = input.split(/\r?\n/);
   const out: string[] = [];
+  const blocks: ("proc" | "struct" | "if" | "else" | "while" | "unsupported")[] = [];
+  const indent = (): string => "    ".repeat(blocks.length);
   for (const raw of lines) {
-    const line = raw.trimEnd();
-    if (!line) {
-      out.push("");
+    const line = raw.trim();
+    if (!line) { out.push(""); continue; }
+    if (/^}\s*;?$/.test(line)) { blocks.pop(); continue; }
+
+    let converted: string | undefined;
+    let kind: typeof blocks[number] | undefined;
+    const struct = /^struct\s+([A-Za-z_]\w*)\s*\{?$/.exec(line);
+    const signature = /^([A-Za-z_][\w\s:*]*?)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*\{?$/.exec(line);
+    const ifStatement = /^if\s*\((.*)\)\s*\{?$/.exec(line);
+    const elseStatement = /^else\s*\{?$/.exec(line);
+    const whileStatement = /^while\s*\((.*)\)\s*\{?$/.exec(line);
+    const returnStatement = /^return(?:\s+(.*?))?\s*;?$/.exec(line);
+
+    if (struct?.[1]) { converted = `struct ${struct[1]}`; kind = "struct"; }
+    else if (signature?.[1] && signature[2] && signature[3] !== undefined) {
+      const returnType = mapCTypeToVitte(signature[1]);
+      const params = parseCParams(signature[3]);
+      if (returnType && params !== undefined) {
+        converted = `proc ${signature[2]}(${params})${returnType === "Unit" ? "" : ` -> ${returnType}`}`;
+        kind = "proc";
+      }
+    } else if (ifStatement?.[1] !== undefined) {
+      converted = `if ${ifStatement[1].replace(/&&/g, " and ").replace(/\|\|/g, " or ").replace(/!(?!=)/g, "not ").trim()}`;
+      kind = "if";
+    } else if (elseStatement) { converted = "else"; kind = "else"; }
+    else if (whileStatement?.[1] !== undefined) {
+      converted = `while ${whileStatement[1].replace(/&&/g, " and ").replace(/\|\|/g, " or ").replace(/!(?!=)/g, "not ").trim()}`;
+      kind = "while";
+    } else if (returnStatement) {
+      converted = returnStatement[1] ? `return ${returnStatement[1].replace(/;$/, "").trim()}` : "return";
+    } else {
+      const declaration = /^(const\s+)?(.+?)\s+([A-Za-z_]\w*)\s*(?:=\s*(.*?))?\s*;$/.exec(line);
+      if (declaration?.[2] && declaration[3] && declaration[4]) {
+        const type = mapCTypeToVitte(declaration[2]);
+        if (type) converted = `${declaration[1] ? "const" : "mut"} ${declaration[3]}: ${type} = ${declaration[4]}`;
+      }
+      if (!converted && blocks[blocks.length - 1] === "struct") {
+        const field = /^(.+?)\s+([A-Za-z_]\w*)\s*;$/.exec(line);
+        const type = field?.[1] ? mapCTypeToVitte(field[1]) : undefined;
+        if (field?.[2] && type) converted = `${field[2]}: ${type}`;
+      }
+    }
+
+    if (converted) {
+      out.push(indent() + converted);
+      if (kind) blocks.push(kind);
       continue;
     }
-    const sig = convertCSignature(line);
-    if (sig) {
-      out.push(sig);
-      continue;
+    if (/\{\s*$/.test(line)) {
+      out.push(indent() + `# TODO: translate this C/C++ block manually: ${line}`);
+      blocks.push("unsupported");
+    } else {
+      const comment = line.replace(/^\/\/\s?/, "").replace(/^\/\*\s?/, "").replace(/\s*\*\/$/, "");
+      out.push(indent() + `# TODO: translate this C/C++ statement manually: ${comment}`);
     }
-    const form = convertCStruct(line);
-    if (form) {
-      out.push(form);
-      continue;
-    }
-    if (line.startsWith("}")) {
-      out.push("}");
-      continue;
-    }
-    const field = convertCField(line);
-    if (field) {
-      out.push(field);
-      continue;
-    }
-    const ifLine = convertCIf(line);
-    if (ifLine) {
-      out.push(ifLine);
-      continue;
-    }
-    const elseLine = convertCElse(line);
-    if (elseLine) {
-      out.push(elseLine);
-      continue;
-    }
-    const whileLine = convertCWhile(line);
-    if (whileLine) {
-      out.push(whileLine);
-      continue;
-    }
-    const forLine = convertCFor(line);
-    if (forLine) {
-      out.push(forLine);
-      continue;
-    }
-    const retLine = convertCReturn(line);
-    if (retLine) {
-      out.push(retLine);
-      continue;
-    }
-    const decl = convertCVar(line);
-    if (decl) {
-      out.push(decl);
-      continue;
-    }
-    out.push(convertCStatements(line));
   }
   return out.join("\n");
 }
@@ -315,7 +236,7 @@ function getHtml(state: SuggestionState, title: string): string {
 </head>
 <body>
   <h3>${escapeHtml(title)}</h3>
-  <div class="muted">Paste C/C++ code and convert to Vitte (offline).</div>
+  <div class="muted">Paste C/C++ code for a conservative preview. Unsupported statements become Vitte comments marked TODO.</div>
   <label>C / C++ input</label>
   <textarea id="c-input" placeholder="Paste C or C++ code here">${cInput}</textarea>
   <div class="row">

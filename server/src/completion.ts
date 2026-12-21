@@ -1,4 +1,4 @@
-import { lexicalContextAt, maskNonCode } from "./lexical.js";
+import { lexicalContextAt } from "./lexical.js";
 import {
   CompletionItemKind,
   InsertTextFormat,
@@ -20,12 +20,11 @@ import {
 } from "./languageFacts.js";
 import { parseCompletionModel, type ProcedureSymbol, type TypeSymbol } from "./completionModel.js";
 import { COMPILER_BUILTINS } from "./callableFacts.js";
+import { getKeywordDocumentation, keywordDocumentationMarkdown } from "./keywordDocs.js";
 import {
   importedCompletionModel,
-  importItemPosition,
   importPosition,
   listModulePathCandidates,
-  readModuleExports,
   type CompletionEnvironment,
   type ImportedCompletionSymbol,
 } from "./moduleResolver.js";
@@ -63,32 +62,24 @@ interface CompletionSnippet {
 }
 
 const SNIPPETS: readonly CompletionSnippet[] = [
-  { label: "space", detail: "Déclare un espace", documentation: "Déclare l’espace courant.", body: "space " + ph(1, "std/os/user") + ";" },
-  { label: "use", detail: "Importe un module", documentation: "Importe un module ou un symbole avec alias optionnel.", body: "use " + ph(1, "std/io") + " as " + ph(2, "io") + ";" },
-  { label: "export", detail: "Exporte tout le module", documentation: "Ré-exporte la surface du module courant.", body: "export *;" },
-  { label: "proc", detail: "Déclare une procédure", documentation: "Procédure avec paramètres et type de retour optionnel.", body: "proc " + ph(1, "name") + "(" + ph(2, "params") + ")" + ph(3, " -> " + ph(4, "Type")) + " {\n\t$0\n}" },
-  { label: "form", detail: "Déclare un form", documentation: "Structure avec des champs typés.", body: "form " + ph(1, "Name") + " {\n\t" + ph(2, "name") + ": " + ph(3, "Type") + ",\n}" },
-  { label: "trait", detail: "Déclare un trait", documentation: "Contrat de capacités.", body: "trait " + ph(1, "Name") + " {\n\t$0\n}" },
-  { label: "pick", detail: "Déclare un pick", documentation: "Somme de variantes nommées.", body: "pick " + ph(1, "Name") + " {\n\t" + ph(2, "Variant") + "(" + ph(3, "Type") + "),\n\t$0\n}" },
-  { label: "type", detail: "Alias de type", documentation: "Déclare un alias de type.", body: "type " + ph(1, "Alias") + " = " + ph(2, "Existing") + ";" },
-  { label: "match", detail: "Match expression", documentation: "Expression de branchement avec motifs.", body: "match " + ph(1, "expr") + " {\n\t" + ph(2, "Pattern") + " => {\n\t\t$0\n\t},\n}" },
-  { label: "ifelse", detail: "If / Else", documentation: "Structure conditionnelle complète.", body: "if " + ph(1, "cond") + " {\n\t" + ph(2, "body") + "\n} else {\n\t$0\n}" },
-  { label: "for", detail: "Boucle for", documentation: "Boucle for-in sur un itérable.", body: "for " + ph(1, "item") + " in " + ph(2, "iter") + " {\n\t$0\n}" },
-  { label: "loop", detail: "Boucle infinie", documentation: "Boucle sans fin, utiliser break pour sortir.", body: "loop {\n\t$0\n}" },
-  { label: "let", detail: "Binding local", documentation: "Déclare une variable locale.", body: "let " + ph(1, "name") + ph(2, " : " + ph(3, "Type")) + " = " + ph(4, "value") + ";" },
-  { label: "const", detail: "Constante", documentation: "Déclare une constante globale.", body: "const " + ph(1, "NAME") + ": " + ph(2, "Type") + " = " + ph(3, "value") + ";" },
-  { label: "return", detail: "Retour de procédure", documentation: "Retourne une valeur depuis une procédure.", body: "return " + ph(1, "value") + ";" },
-  { label: "give", detail: "Retour de procédure", documentation: "Retourne une valeur depuis une procédure.", body: "give " + ph(1, "value") + ";" },
-  { label: "print", detail: "Affichage console", documentation: "Affiche un message sur la sortie standard.", body: "println(\"" + ph(1, "msg") + "\");" },
-  { label: "doc", detail: "Doc comment", documentation: "Insert a documentation comment.", body: "/// " + ph(1, "Summary") + "\n///\n/// " + ph(0, "Details") },
+  { label: "import", detail: "Importe un module Vitte", documentation: "Importe un module avec la directive reconnue par le compilateur.", body: "#import <" + ph(1, "core") + ">" },
+  { label: "proc", detail: "Déclare une procédure", documentation: "Procédure à bloc indenté, avec type de retour explicite.", body: "proc " + ph(1, "name") + "() -> i32\n    return " + ph(2, "0") },
+  { label: "extern", detail: "Déclare une procédure externe", documentation: "Déclaration d’une procédure fournie par le code natif lié.", body: "extern proc " + ph(1, "native_name") + "(" + ph(2, "value") + ": " + ph(3, "i32") + ") -> " + ph(4, "i32") },
+  { label: "struct", detail: "Déclare une structure", documentation: "Structure composée de champs typés et indentés.", body: "struct " + ph(1, "Point") + "\n    " + ph(2, "x") + ": " + ph(3, "f64") },
+  { label: "struct_generic", detail: "Déclare une structure générique", documentation: "Le frontend accepte un paramètre de type sur une structure.", body: "struct " + ph(1, "Box") + "<" + ph(2, "T") + ">\n    " + ph(3, "value") + ": " + ph(2, "T") },
+  { label: "const", detail: "Déclare une valeur immuable", documentation: "Une constante exige une expression initiale.", body: "const " + ph(1, "LIMIT") + ": i32 = " + ph(2, "10") },
+  { label: "mut", detail: "Déclare une valeur mutable", documentation: "Une variable mutable peut être réaffectée.", body: "mut " + ph(1, "count") + ": i32 = " + ph(2, "0") },
+  { label: "if", detail: "Déclare un bloc conditionnel", documentation: "La suite du bloc est indentée de quatre espaces.", body: "if " + ph(1, "condition") + "\n    $0" },
+  { label: "if_else", detail: "Déclare une condition avec alternative", documentation: "Les blocs if et else sont délimités par l’indentation.", body: "if " + ph(1, "condition") + "\n    " + ph(2, 'println("yes")') + "\nelse\n    $0" },
+  { label: "while", detail: "Déclare une boucle while", documentation: "Boucle conditionnelle à indentation.", body: "while " + ph(1, "condition") + "\n    $0" },
+  { label: "for", detail: "Déclare une boucle de plage", documentation: "La boucle parcourt la plage exclusive lower..upper.", body: "for " + ph(1, "index") + " in " + ph(2, "0") + ".." + ph(3, "10") + "\n    $0" },
+  { label: "println", detail: "Affiche une expression avec saut de ligne", documentation: "Écrit une expression sur la sortie standard et ajoute un saut de ligne.", body: "println(" + ph(1, "value") + ")" },
+  { label: "printn", detail: "Affiche une expression sans saut de ligne", documentation: "Écrit une expression sur la sortie standard sans ajouter de saut de ligne.", body: "printn(" + ph(1, "value") + ")" },
 ];
 
 interface CompletionSite {
-  context: "code" | "type" | "attribute" | "member" | "qualified" | "initializer";
-  qualifier?: string;
+  context: "code" | "type" | "member";
   receiver?: string;
-  initializerType?: string;
-  initializerStart?: number;
 }
 
 export async function provideCompletions(
@@ -124,72 +115,19 @@ export async function provideCompletions(
     }));
   }
 
-  const importItem = importItemPosition(text, offset);
-  if (importItem) {
-    const exports = await readModuleExports(importItem.modulePath, doc.uri, environment);
-    const target = Range.create(doc.positionAt(importItem.segmentStart), doc.positionAt(importItem.segmentEnd));
-    if (exports.symbols.length === 0) {
-      return [unavailableCompletion("Module Vitte introuvable ou sans export public", "La complétion lit uniquement les fichiers de module présents dans les racines configurées.", target, importItem.partialName)];
-    }
-    const items = exports.symbols
-      .filter((symbol) => fuzzyScore(symbol.name, importItem.partialName) > 0)
-      .map((symbol) => ({
-        label: symbol.name,
-        kind: completionKind(symbol),
-        detail: symbol.kind + " — " + pathBasename(symbol.uri),
-        documentation: md(symbol.documentation ?? "Export public de " + symbol.modulePath + "."),
-        sortText: tier(0, symbol.name),
-        filterText: symbol.name,
-        textEdit: edit(target, symbol.name),
-        commitCharacters: SAFE_COMMIT_CHARS,
-        data: { source: "imported", modulePath: symbol.modulePath, name: symbol.originalName },
-      }));
-    return items.slice(0, completionSettings.maxItems);
-  }
-
   const linePrefix = getLinePrefix(doc, position);
-  const site = completionSite(text, doc, position, linePrefix);
+  const site = completionSite(linePrefix);
   const model = parseCompletionModel(doc, offset);
   const imported = await importedCompletionModel(doc, environment);
   const items: CompletionItem[] = [];
 
-  if (site.context === "attribute") {
-    const declarationPrefix = linePrefix.slice(0, linePrefix.lastIndexOf("#"));
-    const attributes = /\bproc\b/.test(declarationPrefix)
-      ? [{ name: "cold", description: "Marque cette procédure comme froide pour le backend C17." }]
-      : /\b(?:static|global)\b/.test(declarationPrefix)
-        ? [{ name: "thread_local", description: "Place cette variable statique dans le stockage local au thread." }]
-        : [
-            { name: "cold", description: "Attribut de procédure pris en charge par le backend C17." },
-            { name: "thread_local", description: "Attribut de variable statique pris en charge par le backend C17." },
-          ];
-    for (const attribute of attributes) {
-      if (fuzzyScore(attribute.name, current.token) <= 0) continue;
-      items.push({
-        label: attribute.name,
-        kind: CompletionItemKind.Keyword,
-        detail: "Attribut du backend C17",
-        documentation: md(attribute.description),
-        sortText: tier(0, attribute.name),
-        filterText: attribute.name,
-        textEdit: edit(current.range, attribute.name),
-        commitCharacters: SAFE_COMMIT_CHARS,
-        data: { source: "attribute", name: attribute.name },
-      });
-    }
-    return items;
-  }
-
   if (site.context === "member") {
     const binding = model.bindings.find((candidate) => candidate.name === site.receiver);
-    const receiverType = normalizeTypeName(binding?.type) ?? (site.receiver === "self" ? enclosingReceiverType(model.procedures, offset) : undefined);
+    const receiverType = normalizeTypeName(binding?.type);
+    if (!receiverType) return [];
     const localType = model.types.find((candidate) => candidate.name === receiverType);
     const type = localType ?? imported.symbols.find((candidate) => candidate.name === receiverType)?.type;
-    const ownerType = type?.kind === "type" && type.aliasTarget
-      ? normalizeTypeName(type.aliasTarget) ?? type.name
-      : type?.name ?? receiverType;
-    const methods = visibleTraitMethods(model, imported.symbols, receiverType, ownerType, offset);
-    if (!type && methods.length === 0) {
+    if (!type) {
       if (binding) return [unavailableCompletion("Type du récepteur non résolu", "Ajoutez une annotation de type ou utilisez une toolchain avec API sémantique éditeur.", current.range, current.token)];
       return [];
     }
@@ -207,86 +145,7 @@ export async function provideCompletions(
         data: { source: "field", owner: type?.name ?? receiverType, name: field.name, type: field.type },
       });
     }
-    for (const procedure of methods) {
-      if (fuzzyScore(procedure.name, current.token) <= 0) continue;
-      items.push(procedureCompletion(procedure, current.range, CompletionItemKind.Method));
-    }
-    const unsupportedInherentMethod = [...model.procedures, ...imported.symbols.flatMap((symbol) => symbol.procedure ? [symbol.procedure] : [])]
-      .some((procedure) => procedure.ownerType === ownerType && !procedure.implementedTrait && fuzzyScore(procedure.name, current.token) > 0);
-    if (items.length === 0 && unsupportedInherentMethod) {
-      return [unavailableCompletion("Cette méthode n’est pas résolue par le frontend actif", "Les implémentations directes de type ne sont pas validées par Vitte 0.1.1 ; seules les méthodes de traits visibles sont complétées.", current.range, current.token)];
-    }
     return dedupe(items.sort((left, right) => (left.sortText ?? "").localeCompare(right.sortText ?? "")), (item) => String(item.label)).slice(0, completionSettings.maxItems);
-  }
-
-  if (site.context === "qualified") {
-    const localPick = model.types.find((candidate) => candidate.name === site.qualifier && candidate.kind === "pick");
-    const importedPick = imported.symbols.find((candidate) => candidate.name === site.qualifier && candidate.type?.kind === "pick")?.type;
-    const pick = localPick ?? importedPick;
-    if (pick) {
-      for (const variant of pick.variants) {
-        if (fuzzyScore(variant.name, current.token) <= 0) continue;
-        const snippet = variant.payload.length
-          ? variant.name + "(" + variant.payload.map((_, index) => ph(index + 1, "value" + (index + 1))).join(", ") + ")"
-          : variant.name;
-        items.push({
-          label: variant.name,
-          kind: CompletionItemKind.EnumMember,
-          detail: variant.payload.length ? "variante de " + pick.name + " (" + variant.payload.join(", ") + ")" : "variante de " + pick.name,
-          documentation: md(variant.documentation ?? "Variante de " + pick.name + "."),
-          sortText: tier(0, variant.name),
-          filterText: variant.name,
-          textEdit: edit(current.range, snippet),
-          insertTextFormat: variant.payload.length ? InsertTextFormat.Snippet : InsertTextFormat.PlainText,
-          ...(variant.payload.length ? {} : { commitCharacters: SAFE_COMMIT_CHARS }),
-          data: { source: "variant", owner: pick.name, name: variant.name, payload: variant.payload },
-        });
-      }
-      return items;
-    }
-    const localQualifiedType = model.types.find((candidate) => candidate.name === site.qualifier);
-    const importedQualifiedType = imported.symbols.find((candidate) => candidate.name === site.qualifier)?.type;
-    const qualifiedType = localQualifiedType ?? importedQualifiedType;
-    if (qualifiedType) {
-      return [unavailableCompletion("Fonctions associées non annoncées", "Aucune résolution des fonctions associées n’est validée pour le frontend actif.", current.range, current.token)];
-    }
-    const moduleAlias = imported.modules.find((candidate) => candidate.alias === site.qualifier || site.qualifier?.startsWith(candidate.alias + "::"));
-    const modulePath = moduleAlias && site.qualifier
-      ? moduleAlias.modulePath + site.qualifier.slice(moduleAlias.alias.length)
-      : site.qualifier ?? "";
-    const exports = await readModuleExports(modulePath, doc.uri, environment);
-    if (exports.symbols.length === 0) {
-      return [unavailableCompletion("Aucun symbole public disponible", "Le module n’a pas pu être lu dans les racines configurées.", current.range, current.token)];
-    }
-    for (const symbol of exports.symbols) {
-      if (fuzzyScore(symbol.name, current.token) <= 0) continue;
-      items.push(importedSymbolCompletion(symbol, current.range));
-    }
-    return dedupe(items.sort((left, right) => (left.sortText ?? "").localeCompare(right.sortText ?? "")), (item) => String(item.label)).slice(0, completionSettings.maxItems);
-  }
-
-  if (site.context === "initializer") {
-    const localType = model.types.find((candidate) => candidate.name === site.initializerType);
-    const type = localType ?? imported.symbols.find((candidate) => candidate.name === site.initializerType)?.type;
-    if (!type || !isFormLike(type)) return [];
-    const fields = type.fields;
-    const contents = maskNonCode(text.slice((site.initializerStart ?? 0) + 1, offset));
-    const used = new Set(Array.from(contents.matchAll(/\b([A-Za-z_]\w*)\s*:/g), (match) => match[1]).filter(isPresent));
-    for (const field of fields) {
-      if (used.has(field.name) || fuzzyScore(field.name, current.token) <= 0) continue;
-      items.push({
-        label: field.name,
-        kind: CompletionItemKind.Field,
-        detail: field.type,
-        documentation: md(field.documentation ?? "Valeur du champ " + field.name + ": " + field.type + "."),
-        sortText: tier(0, field.name),
-        filterText: field.name,
-        textEdit: edit(current.range, field.name + ": " + ph(1, escapeSnippet(field.name))),
-        insertTextFormat: InsertTextFormat.Snippet,
-        data: { source: "constructor-field", owner: type.name, name: field.name, type: field.type },
-      });
-    }
-    return items;
   }
 
   const typePosition = site.context === "type";
@@ -319,7 +178,7 @@ export async function provideCompletions(
     }
     for (const type of model.types) {
       if (fuzzyScore(type.name, current.token) <= 0) continue;
-      items.push(typeCompletion(type, current.range, true));
+      items.push(typeCompletion(type, current.range));
     }
     for (const symbol of imported.symbols) {
       if (!symbol.type || fuzzyScore(symbol.name, current.token) <= 0) continue;
@@ -344,7 +203,7 @@ export async function provideCompletions(
     }
     for (const procedure of model.procedures.filter((candidate) => !candidate.ownerType && !candidate.traitOwner)) {
       if (fuzzyScore(procedure.name, current.token) <= 0) continue;
-      items.push(procedureCompletion(procedure, current.range, CompletionItemKind.Function));
+      items.push(procedureCompletion(procedure, current.range));
     }
     for (const symbol of imported.symbols) {
       if (symbol.procedure?.ownerType) continue;
@@ -367,7 +226,7 @@ export async function provideCompletions(
     }
     for (const type of model.types) {
       if (fuzzyScore(type.name, current.token) <= 0) continue;
-      items.push(typeCompletion(type, current.range, false));
+      items.push(typeCompletion(type, current.range));
     }
     for (const symbol of imported.symbols) {
       if (!symbol.type || fuzzyScore(symbol.name, current.token) <= 0) continue;
@@ -388,11 +247,12 @@ export async function provideCompletions(
     }
     for (const keyword of KEYWORDS) {
       if (fuzzyScore(keyword, current.token) <= 0) continue;
+      const keywordDoc = getKeywordDocumentation(keyword);
       items.push({
         label: keyword,
         kind: CompletionItemKind.Keyword,
-        detail: "Mot-clé du langage",
-        documentation: md("Mot-clé Vitte " + keyword + "."),
+        detail: keywordDoc?.summary ?? "Mot-clé du langage",
+        documentation: md(keywordDocumentationMarkdown(keyword) ?? "Mot-clé Vitte " + keyword + "."),
         sortText: tier(4, keyword),
         filterText: keyword,
         textEdit: edit(current.range, keyword),
@@ -440,18 +300,12 @@ export function resolveCompletion(item: CompletionItem): CompletionItem {
 }
 
 export function triggerCharacters(): string[] {
-  return [".", ":", "#", "{"];
+  return [".", ":", "#"];
 }
 
-function completionSite(text: string, doc: TextDocument, position: Position, linePrefix: string): CompletionSite {
-  const offset = doc.offsetAt(position);
-  if (/#\s*!?\s*\[[^\n]*$/.test(linePrefix)) return { context: "attribute" };
+function completionSite(linePrefix: string): CompletionSite {
   const member = /([A-Za-z_]\w*)\.\s*[A-Za-z_\w]*$/.exec(linePrefix);
   if (member?.[1]) return { context: "member", receiver: member[1] };
-  const qualified = /([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)::\s*([A-Za-z_]\w*)?$/.exec(linePrefix);
-  if (qualified?.[1]) return { context: "qualified", qualifier: qualified[1] };
-  const initializer = initializerPosition(text, offset);
-  if (initializer) return { context: "initializer", initializerType: initializer.type, initializerStart: initializer.open };
   if (isTypePosition(linePrefix)) return { context: "type" };
   return { context: "code" };
 }
@@ -470,41 +324,28 @@ function largeFileCompletions(token: string, range: Range, typePosition: boolean
     }
     for (const keyword of KEYWORDS) {
       if (fuzzyScore(keyword, token) <= 0) continue;
-      items.push({ label: keyword, kind: CompletionItemKind.Keyword, detail: "Mot-clé — complétion légère pour gros fichier", sortText: tier(2, keyword), filterText: keyword, textEdit: edit(range, keyword), commitCharacters: SAFE_COMMIT_CHARS });
+      const keywordDoc = getKeywordDocumentation(keyword);
+      items.push({ label: keyword, kind: CompletionItemKind.Keyword, detail: (keywordDoc?.summary ?? "Mot-clé") + " — complétion légère pour gros fichier", documentation: md(keywordDocumentationMarkdown(keyword) ?? "Mot-clé Vitte " + keyword + "."), sortText: tier(2, keyword), filterText: keyword, textEdit: edit(range, keyword), commitCharacters: SAFE_COMMIT_CHARS });
     }
   }
   return items.slice(0, completionSettings.maxItems);
 }
 
-function initializerPosition(text: string, offset: number): { type: string; open: number } | undefined {
-  const code = maskNonCode(text);
-  const stack: number[] = [];
-  for (let index = 0; index < offset; index++) {
-    if (code[index] === "{") stack.push(index);
-    else if (code[index] === "}") stack.pop();
-  }
-  const open = stack[stack.length - 1];
-  if (open === undefined) return undefined;
-  const before = code.slice(Math.max(0, open - 160), open);
-  const match = /\b([A-Za-z_]\w*)\s*$/.exec(before);
-  return match?.[1] ? { type: match[1], open } : undefined;
-}
-
 function isTypePosition(prefix: string): boolean {
-  return /(?::|->|\bas\s+|\bis\s+)\s*[A-Za-z_0-9<>&[\]|?:.,/\s]*$/.test(prefix)
-    || /\b(?:form|pick|trait|type|opaque)\s+[A-Za-z_]\w*\s*<[^>]*$/.test(prefix)
-    || /\bproc\s+[A-Za-z_]\w*\s*\([^)]*:\s*[A-Za-z_\w<>&[\]|?:.,/\s]*$/.test(prefix);
+  return /(?::|->|\bas\s+)\s*[\w<>&*?\[\],/\s]*$/.test(prefix)
+    || /\bstruct\s+[A-Za-z_]\w*\s*<[^>]*$/.test(prefix)
+    || /\bproc\s+[A-Za-z_]\w*\s*\([^)]*:\s*[\w<>&*?\[\],/\s]*$/.test(prefix);
 }
 
-function procedureCompletion(procedure: ProcedureSymbol, range: Range, kind: typeof CompletionItemKind.Function | typeof CompletionItemKind.Method, label = procedure.name): CompletionItem {
+function procedureCompletion(procedure: ProcedureSymbol, range: Range, label = procedure.name): CompletionItem {
   const signature = signatureLabel({ ...procedure, name: label });
-  const details = procedure.documentation ?? (kind === CompletionItemKind.Method ? "Méthode " : "Procédure ") + signature + ".";
+  const details = procedure.documentation ?? "Procédure " + signature + ".";
   return {
     label,
-    kind,
+    kind: CompletionItemKind.Function,
     detail: signature,
     documentation: md(details),
-    sortText: tier(kind === CompletionItemKind.Method ? 0 : 1, procedure.name),
+    sortText: tier(1, procedure.name),
     filterText: label,
     textEdit: edit(range, callableSnippet(label, procedure.parameters.map((parameter) => parameter.name + (parameter.type ? ": " + parameter.type : "")))),
     insertTextFormat: InsertTextFormat.Snippet,
@@ -513,33 +354,28 @@ function procedureCompletion(procedure: ProcedureSymbol, range: Range, kind: typ
 }
 
 function importedSymbolCompletion(symbol: ImportedCompletionSymbol, range: Range): CompletionItem {
-  if (symbol.procedure) return procedureCompletion(symbol.procedure, range, CompletionItemKind.Function, symbol.name);
-  if (symbol.kind === "constant") {
+  if (symbol.procedure) return procedureCompletion(symbol.procedure, range, symbol.name);
+  if (symbol.kind === "constant" || symbol.kind === "variable") {
+    const isConstant = symbol.kind === "constant";
     return {
       label: symbol.name,
-      kind: CompletionItemKind.Constant,
-      detail: symbol.constantType ? "constante publique: " + symbol.constantType : "constante publique",
-      documentation: md(symbol.documentation ?? "Constante exportée par " + symbol.modulePath + "."),
+      kind: isConstant ? CompletionItemKind.Constant : CompletionItemKind.Variable,
+      detail: `${isConstant ? "constante" : "variable mutable"} publique${symbol.valueType ? ": " + symbol.valueType : ""}`,
+      documentation: md(symbol.documentation ?? `${isConstant ? "Constante" : "Variable mutable"} exportée par ${symbol.modulePath}.`),
       sortText: tier(1, symbol.name),
       filterText: symbol.name,
       textEdit: edit(range, symbol.name),
       commitCharacters: SAFE_COMMIT_CHARS,
-      data: { source: "imported-constant", modulePath: symbol.modulePath, type: symbol.constantType },
+      data: { source: isConstant ? "imported-constant" : "imported-variable", modulePath: symbol.modulePath, type: symbol.valueType },
     };
   }
-  return typeCompletion(symbol.type, range, false, symbol.name, symbol.modulePath, symbol.documentation);
+  return typeCompletion(symbol.type, range, symbol.name, symbol.modulePath, symbol.documentation);
 }
 
-function typeCompletion(type: TypeSymbol | undefined, range: Range, typePosition: boolean, alias?: string, modulePath?: string, documentation?: string): CompletionItem {
+function typeCompletion(type: TypeSymbol | undefined, range: Range, alias?: string, modulePath?: string, documentation?: string): CompletionItem {
   const name = alias ?? type?.name ?? "";
-  const kind = type?.kind === "pick" ? CompletionItemKind.Enum
-    : type?.kind === "trait" ? CompletionItemKind.Interface
-      : type?.kind === "opaque" || type?.kind === "type" ? CompletionItemKind.TypeParameter
-        : CompletionItemKind.Struct;
-  let newText = name;
-  if (!typePosition && type && isFormLike(type) && type.fields.length > 0) {
-    newText = name + " { " + type.fields.map((field, index) => field.name + ": " + ph(index + 1, escapeSnippet(field.name))).join(", ") + " }";
-  }
+  const kind = CompletionItemKind.Struct;
+  const newText = name;
   const generic = type?.generics.length ? "<" + type.generics.join(", ") + ">" : "";
   const signature = (type?.kind ?? "type") + " " + name + generic;
   return {
@@ -550,57 +386,26 @@ function typeCompletion(type: TypeSymbol | undefined, range: Range, typePosition
     sortText: tier(1, name),
     filterText: name,
     textEdit: edit(range, newText),
-    ...(newText !== name ? { insertTextFormat: InsertTextFormat.Snippet } : { commitCharacters: SAFE_COMMIT_CHARS }),
+    commitCharacters: SAFE_COMMIT_CHARS,
     data: { source: "type", signature, modulePath, name, fields: type?.fields.map((field) => field.name + ": " + field.type) },
   };
 }
 
-function completionKind(symbol: ImportedCompletionSymbol): CompletionItemKind {
-  if (symbol.procedure) return CompletionItemKind.Function;
-  if (symbol.kind === "pick") return CompletionItemKind.Enum;
-  if (symbol.kind === "trait") return CompletionItemKind.Interface;
-  if (symbol.kind === "constant") return CompletionItemKind.Constant;
-  return CompletionItemKind.Struct;
-}
-
-function isFormLike(type: TypeSymbol): boolean {
-  return type.kind === "form" || (type.kind === "type" && Boolean(type.aliasTarget) && type.fields.length > 0);
-}
-
-function visibleTraitMethods(
-  model: ReturnType<typeof parseCompletionModel>,
-  importedSymbols: readonly ImportedCompletionSymbol[],
-  receiverType: string | undefined,
-  ownerType: string | undefined,
-  offset: number,
-): ProcedureSymbol[] {
-  const activeProcedure = model.procedures
-    .filter((procedure) => procedure.bodyStart !== undefined && procedure.bodyStart <= offset && (procedure.bodyEnd === undefined || offset <= procedure.bodyEnd))
-    .sort((left, right) => right.start - left.start)[0];
-  const genericBounds = receiverType ? activeProcedure?.genericTraitBounds?.[receiverType] ?? [] : [];
-  const traitDefinitions = [
-    ...model.types.filter((type) => type.kind === "trait").map((type) => ({ visibleName: type.name, type })),
-    ...importedSymbols.flatMap((symbol) => symbol.type?.kind === "trait" ? [{ visibleName: symbol.name, type: symbol.type }] : []),
-  ];
-  const implementations = [...model.procedures, ...importedSymbols.flatMap((symbol) => symbol.procedure ? [symbol.procedure] : [])];
-  const methods = new Map<string, ProcedureSymbol>();
-  for (const definition of traitDefinitions) {
-    const constrained = genericBounds.includes(definition.visibleName) || genericBounds.includes(definition.type.name);
-    const implemented = Boolean(ownerType && implementations.some((procedure) => procedure.ownerType === ownerType && procedure.implementedTrait === definition.type.name));
-    if (!constrained && !implemented) continue;
-    for (const method of definition.type.methods) methods.set(method.name, method);
-  }
-  return Array.from(methods.values());
-}
-
-function enclosingReceiverType(procedures: ProcedureSymbol[], offset: number): string | undefined {
-  return procedures.find((procedure) => procedure.ownerType && procedure.bodyStart !== undefined && procedure.bodyStart <= offset && (procedure.bodyEnd === undefined || offset <= procedure.bodyEnd))?.ownerType;
-}
-
 function normalizeTypeName(type: string | undefined): string | undefined {
   if (!type) return undefined;
-  const match = /[A-Za-z_]\w*/.exec(type.replace(/^(?:const\s+)?/, ""));
-  return match?.[0];
+  const value = type.trim().replace(/^const\s+/, "").trim();
+  const match = /^([A-Za-z_]\w*)/.exec(value);
+  if (!match?.[1]) return undefined;
+  const remainder = value.slice(match[0].length).trim();
+  if (!remainder) return match[1];
+  if (!remainder.startsWith("<") || !remainder.endsWith(">")) return undefined;
+  let depth = 0;
+  for (let index = 0; index < remainder.length; index++) {
+    if (remainder[index] === "<") depth++;
+    else if (remainder[index] === ">" && --depth < 0) return undefined;
+    if (depth === 0 && index < remainder.length - 1) return undefined;
+  }
+  return depth === 0 && remainder.length > 2 ? match[1] : undefined;
 }
 
 function signatureLabel(procedure: ProcedureSymbol): string {
@@ -681,17 +486,11 @@ function dedupe<T>(values: T[], keyFor: (value: T) => string): T[] {
   });
 }
 
-function pathBasename(uri: string): string {
-  try { return decodeURIComponent(uri.split("/").pop() ?? uri); }
-  catch { return uri; }
-}
-
 function tier(priority: number, value = ""): string { return String(priority).padStart(2, "0") + "_" + value; }
 function md(value: string): MarkupContent { return { kind: MarkupKind.Markdown, value }; }
 function edit(range: Range, newText: string): TextEdit { return { range, newText }; }
 function ph(index: number, placeholder: string): string { return "$" + "{" + index + ":" + placeholder + "}"; }
 function escapeSnippet(value: string): string { return value.replace(/[\\$}]/g, "\\$&"); }
-function isPresent<T>(value: T | undefined): value is T { return value !== undefined; }
 function unavailableCompletion(label: string, detail: string, range: Range, preserveText: string): CompletionItem {
   return {
     label,

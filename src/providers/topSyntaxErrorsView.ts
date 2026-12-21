@@ -126,7 +126,7 @@ class TopSyntaxErrorsProvider implements vscode.TreeDataProvider<TreeNode>, vsco
     for (const [uri, list] of vscode.languages.getDiagnostics()) {
       if (uri.scheme !== "file") continue;
       const ext = path.extname(uri.fsPath).toLowerCase();
-      if (ext !== ".vit" && ext !== ".vitl" && ext !== ".vitte") continue;
+      if (ext !== ".vit" && ext !== ".vitl") continue;
       for (const diagnostic of list) {
         const code = syntaxCodeOf(diagnostic);
         if (!code) continue;
@@ -217,8 +217,8 @@ export function registerTopSyntaxErrorsView(context: vscode.ExtensionContext): v
       const current = provider.getCodeFilterLabel() ?? "";
       const raw = await vscode.window.showInputBox({
         title: "Top Syntax Errors filter",
-        prompt: "Filter by syntax code (examples: E0001, E0007, parse). Use commas or spaces for multiple values.",
-        placeHolder: "E0001, E0007",
+        prompt: "Filter by compiler diagnostic code (examples: E0501, E0311). Use commas or spaces for multiple values.",
+        placeHolder: "E0501, E0311",
         value: current,
         ignoreFocusOut: true,
       });

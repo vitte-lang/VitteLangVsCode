@@ -1,0 +1,27 @@
+# Development sources, local editor state and build artifacts.
+.github/**
+.gitignore
+.vscode/**
+.vscode-test/**
+.vitte/**
+.vitte-cache/**
+**/.DS_Store
+*.vsix
+client/**
+src/**
+scripts/**
+test/**
+colorize-fixtures/**
+exemple/**
+server/src/**
+server/features/**
+server/package*.json
+server/tsconfig*.json
+out/test/**
+**/*.map
+**/*.tsbuildinfo
+package-lock.json
+tsconfig.json
+eslint.config.mjs
+settings.json
+entitlements.plist

@@ -15,8 +15,7 @@ interface NodeBase { id: string; label: string; contextValue: string; collapsibl
 interface FileNode extends NodeBase { kind: 'file'; uri: vscode.Uri }
 interface DirNode extends NodeBase { kind: 'dir'; uri: vscode.Uri }
 interface GroupNode extends NodeBase { kind: 'group'; icon?: string; children: Node[] }
-interface TargetNode extends NodeBase { kind: 'target'; triple: string; icon?: string }
-export type Node = FileNode | DirNode | GroupNode | TargetNode;
+export type Node = FileNode | DirNode | GroupNode;
 
 // ---- Utils ----
 function readWorkspaceRoot(): vscode.Uri | undefined {
@@ -57,18 +56,6 @@ function mkGroup(id: string, label: string, icon?: string, children: Node[] = []
   return group;
 }
 
-function mkTarget(triple: string): TargetNode {
-  return {
-    id: mkId('target', triple),
-    label: triple,
-    contextValue: 'vitte:target',
-    kind: 'target',
-    collapsible: vscode.TreeItemCollapsibleState.None,
-    triple,
-    icon: 'rocket',
-  };
-}
-
 // ---- Provider ----
 export class VitteProjectTreeProvider implements vscode.TreeDataProvider<Node> {
   private iconAsset(name: string) {
@@ -103,9 +90,6 @@ readonly onDidChangeTreeData: vscode.Event<Node | null | undefined> = this._onDi
         // Use packaged SVG (media/icons/vitte.svg or other). Fallback to 'vitte'.
         item.iconPath = this.iconAsset(element.icon ?? 'vitte');
         break;
-      case 'target':
-        item.iconPath = this.iconAsset(element.icon ?? 'vitte');
-        break;
     }
     return item;
   }
@@ -125,24 +109,21 @@ readonly onDidChangeTreeData: vscode.Event<Node | null | undefined> = this._onDi
     const nodes: Node[] = [];
 
     // Config group
-    const vitteConfig = (await findOne('vitte.config.json')) ?? (await findOne('.vitte/config.json'));
     const configGroup = mkGroup('group:config', 'Configuration', 'settings');
-    if (vitteConfig) configGroup.children.push(mkFile(vitteConfig, 'vitte.config.json'));
+    const vitteConfig = joinPathCompat(root, 'vitte.toml');
+    try {
+      await vscode.workspace.fs.stat(vitteConfig);
+      configGroup.children.push(mkFile(vitteConfig, 'vitte.toml'));
+    } catch { /* a source-only folder may not be a CLI project */ }
     const tasksJson = await findOne('.vscode/tasks.json');
     if (tasksJson) configGroup.children.push(mkFile(tasksJson));
     const launchJson = await findOne('.vscode/launch.json');
     if (launchJson) configGroup.children.push(mkFile(launchJson));
     nodes.push(configGroup);
 
-    // Targets group from config if present
-    const targets = await this.readTargetsFromConfig(vitteConfig);
-    const targetGroup = mkGroup('group:targets', 'Cibles', 'rocket');
-    for (const t of targets) targetGroup.children.push(mkTarget(t));
-    nodes.push(targetGroup);
-
     // Sources group
     const srcGroup = mkGroup('group:sources', 'Sources', 'source-control');
-    const modulesDirs = await findMany('{src,modules,crates}/**/*.{vit,vitl,vitte}', 200);
+    const modulesDirs = await findMany('{src,modules,crates}/**/*.{vit,vitl}', 200);
     // Group by folder
     const byDir = new Map<string, vscode.Uri[]>();
     for (const uri of modulesDirs) {
@@ -160,13 +141,13 @@ readonly onDidChangeTreeData: vscode.Event<Node | null | undefined> = this._onDi
     nodes.push(srcGroup);
 
     // Tests group
-    const tests = await findMany('**/*_test.{vit,vitl,vitte}', 200);
+    const tests = await findMany('**/*_test.{vit,vitl}', 200);
     const testGroup = mkGroup('group:tests', `Tests (${tests.length})`, 'beaker');
     for (const t of tests) testGroup.children.push(mkFile(t));
     nodes.push(testGroup);
 
     // Benchmarks group
-    const benches = await findMany('**/*_bench.{vit,vitl,vitte}', 200);
+    const benches = await findMany('**/*_bench.{vit,vitl}', 200);
     const benchGroup = mkGroup('group:bench', `Benchmarks (${benches.length})`, 'graph');
     for (const b of benches) benchGroup.children.push(mkFile(b));
     nodes.push(benchGroup);
@@ -180,7 +161,7 @@ readonly onDidChangeTreeData: vscode.Event<Node | null | undefined> = this._onDi
       const nodes: Node[] = [];
       for (const [name, type] of entries) {
         const uri = joinPathCompat(dir, name);
-        if (type === vscode.FileType.File && /\.(vit|vitl|vitte)$/i.test(name)) nodes.push(mkFile(uri));
+        if (type === vscode.FileType.File && /\.(vit|vitl)$/i.test(name)) nodes.push(mkFile(uri));
         if (type === vscode.FileType.Directory) nodes.push(mkDir(uri));
       }
       return nodes;
@@ -189,29 +170,6 @@ readonly onDidChangeTreeData: vscode.Event<Node | null | undefined> = this._onDi
     }
   }
 
-  private async readTargetsFromConfig(configUri?: vscode.Uri): Promise<string[]> {
-    if (!configUri) return [];
-    try {
-      const doc = await vscode.workspace.openTextDocument(configUri);
-      const json = JSON.parse(doc.getText()) as unknown;
-      const rawTargets = (json as { targets?: unknown }).targets;
-      if (Array.isArray(rawTargets)) {
-        const list: string[] = [];
-        for (const entry of rawTargets as unknown[]) {
-          if (typeof entry === 'string') {
-            list.push(entry);
-          } else if (entry && typeof entry === 'object') {
-            const triple = (entry as { triple?: unknown }).triple;
-            if (typeof triple === 'string') list.push(triple);
-          }
-        }
-        return list;
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  }
 }
 
 // ---- Registration helper ----

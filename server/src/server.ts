@@ -77,8 +77,7 @@ import { TextDocument } from "vscode-languageserver-textdocument";
 
 /* Modules internes */
 import { provideCompletions, resolveCompletion, triggerCharacters, configureCompletions } from "./completion.js";
-import { findUniqueModulePathFileMove, resolveModuleFiles, type CompletionEnvironment } from "./moduleResolver.js";
-import { maskNonCode } from "./lexical.js";
+import { findUniqueModulePathFileMove, formatVitteImportPath, resolveModuleFiles, vitteImportPathReferences, type CompletionEnvironment } from "./moduleResolver.js";
 import {
   documentSymbols,
   definitionAtPositionWithImports,
@@ -224,7 +223,7 @@ const DEFAULT_SETTINGS: ServerSettings = {
   lintDebounceMs: 200,
   maxFileSizeKB: 1024, // 1 MB
   requestTimeoutMs: 800,
-  requestTimeouts: {},
+  requestTimeouts: { workspaceSymbols: 2500 },
   requestMaxConcurrent: 4,
   indexerMaxRssMB: 1024,
   indexerCacheEnabled: true,
@@ -303,7 +302,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
       ...serverCapabilities.workspace,
       fileOperations: {
         willRename: {
-          filters: [".vit", ".vitl", ".vitte"].map((extension) => ({
+          filters: [".vit", ".vitl"].map((extension) => ({
             scheme: "file",
             pattern: { glob: `**/*${extension}`, matches: "file" as const },
           })),
@@ -377,14 +376,14 @@ connection.onInitialized(() => {
       let filePath = "";
       try { if (ev.uri.startsWith("file://")) filePath = fileURLToPath(ev.uri); } catch { /* malformed URI */ }
       const name = path.basename(filePath).toLocaleLowerCase();
-      if (/\.(?:vit|vitl|vitte)$/i.test(filePath)) {
+      if (/\.(?:vit|vitl)$/i.test(filePath)) {
         invalidateSources = true;
         if (ev.type === FileChangeType.Deleted) {
           removeWorkspaceDocument(ev.uri);
           void connection.sendDiagnostics({ uri: ev.uri, diagnostics: [] });
         }
       }
-      if (["vitte.toml", ".vitteconfig", "vitte.config.json", "config", "config.json"].includes(name)) {
+      if (name === "vitte.toml") {
         invalidateProjectState = true;
       }
     }
@@ -728,7 +727,7 @@ async function resolveInlayPrefs(uri: string): Promise<Partial<InlayHintPrefs>> 
 function isIndexSnapshot(value: unknown): value is IndexSnapshot {
   if (!value || typeof value !== "object") return false;
   const v = value as { version?: unknown; entries?: unknown };
-  return v.version === 2 && Array.isArray(v.entries);
+  return v.version === 3 && Array.isArray(v.entries);
 }
 
 async function loadIndexCache(): Promise<void> {
@@ -770,7 +769,7 @@ async function loadIndexCache(): Promise<void> {
   if (mergedEntries.length > 0 && folderSequence === workspaceFolderRequestSequence) {
     const unique = new Map<string, IndexSnapshot["entries"][number]>();
     for (const e of mergedEntries) unique.set(e.uri, e);
-    const count = loadIndexSnapshot({ version: 2, entries: Array.from(unique.values()) });
+    const count = loadIndexSnapshot({ version: 3, entries: Array.from(unique.values()) });
     // Open buffers are authoritative, including unsaved contents.
     for (const doc of documents.all()) indexWorkspaceDocument(doc);
     connection.console.log(`[index] merged cache (${count} files)`);
@@ -786,7 +785,7 @@ async function saveIndexCache(): Promise<void> {
     try {
       const cacheRoot = path.dirname(path.dirname(cachePath));
       const scopedSnapshot: IndexSnapshot = {
-        version: 2,
+        version: 3,
         entries: snapshot.entries.filter((entry) => isPathWithinRoots(entry.uri, [cacheRoot])).slice(0, 4096),
       };
       await fs.mkdir(path.dirname(cachePath), { recursive: true });
@@ -1548,11 +1547,15 @@ connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token?: Cance
     try {
       const roots = await resolveWorkspaceRoots();
       const sourceDocsByUri = new Map<string, TextDocument>();
-      const scanDeadline = Date.now() + 450;
+      const scanBudget = DEFAULT_WORKSPACE_SOURCE_SCAN_BUDGET;
+      const scanDeadline = Date.now() + scanBudget.timeLimitMs;
       for (const root of roots) {
         if (cancelled(token) || configurationRevision !== requestedConfigurationRevision || workspaceContentRevision !== requestedWorkspaceRevision) return [];
-        if (sourceDocsByUri.size >= 256 || Date.now() >= scanDeadline) {
-          explainUnavailable("workspace symbols", "Le scan a dépassé sa limite de 256 documents ou de 450 ms.");
+        if (sourceDocsByUri.size >= scanBudget.fileLimit || Date.now() >= scanDeadline) {
+          const reason = sourceDocsByUri.size >= scanBudget.fileLimit
+            ? `Le scan a dépassé sa limite de ${scanBudget.fileLimit} documents.`
+            : `Le scan a dépassé sa limite de ${scanBudget.timeLimitMs} ms.`;
+          explainUnavailable("workspace symbols", reason);
           return [];
         }
         const environment = await resolveCompletionEnvironment(pathToFileURL(root).toString());
@@ -1565,7 +1568,7 @@ connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token?: Cance
         for (const item of scan.documents) {
           if (cancelled(token)) return [];
           sourceDocsByUri.set(item.uri, item.doc);
-          if (sourceDocsByUri.size >= 256) break;
+          if (sourceDocsByUri.size >= scanBudget.fileLimit) break;
         }
       }
       if (cancelled(token) || configurationRevision !== requestedConfigurationRevision || workspaceContentRevision !== requestedWorkspaceRevision) return [];
@@ -2098,7 +2101,7 @@ async function collectWorkspaceRenameDocuments(
           queue.push(absolute);
           continue;
         }
-        if (!isFile || !/\.(?:vit|vitl|vitte)$/i.test(entry.name)) continue;
+        if (!isFile || !/\.(?:vit|vitl)$/i.test(entry.name)) continue;
         try {
           const realFile = await fs.realpath(absolute);
           if (realPathWithinRoots(realFile)) {
@@ -2155,7 +2158,7 @@ async function collectWorkspaceRenameDocuments(
         reason = "Le renommage a été annulé après un changement de document, configuration ou workspace.";
         break;
       }
-      out.set(uri, TextDocument.create(uri, file.endsWith(".vitte") ? "vitte" : "vit", 0, source));
+      out.set(uri, TextDocument.create(uri, "vit", 0, source));
       diskFiles.set(uri, { path: file, mtimeMs: stats.mtimeMs, size: stats.size, contentHash: hashRenameText(source) });
     } catch {
       complete = false;
@@ -2173,7 +2176,7 @@ async function collectWorkspaceRenameDocuments(
       const stats = await fs.stat(file);
       if (stats.size > 1024 * 1024) throw new Error("source exceeds safe file size");
       const source = await fs.readFile(file, "utf8");
-      out.set(targetUri, TextDocument.create(targetUri, file.endsWith(".vitte") ? "vitte" : "vit", 0, source));
+      out.set(targetUri, TextDocument.create(targetUri, "vit", 0, source));
       diskFiles.set(targetUri, { path: file, mtimeMs: stats.mtimeMs, size: stats.size, contentHash: hashRenameText(source) });
     } catch {
       complete = false;
@@ -2264,7 +2267,7 @@ async function prepareModulePathFileRename(
     if (!file.oldUri.startsWith("file:") || !file.newUri.startsWith("file:")) continue;
     const oldPath = fileURLToPath(file.oldUri);
     const newPath = fileURLToPath(file.newUri);
-    if (!/\.(?:vit|vitl|vitte)$/i.test(oldPath) || !/\.(?:vit|vitl|vitte)$/i.test(newPath)) continue;
+    if (!/\.(?:vit|vitl)$/i.test(oldPath) || !/\.(?:vit|vitl)$/i.test(newPath)) continue;
     const result = findUniqueModulePathFileMove(oldPath, newPath, roots);
     if (!result.mapping) {
       return { reason: `Le fichier « ${oldPath} » correspond à ${result.candidateCount} mappings de projet; les chemins de modules ne seront pas devinés.` };
@@ -2289,41 +2292,19 @@ async function prepareModulePathFileRename(
   const scan = await collectWorkspaceRenameDocuments(environment, mappings[0]?.oldUri, token, keepGoing);
   if (!scan.complete) return { reason: scan.reason ?? "Le workspace n’a pas pu être indexé entièrement avant le renommage du fichier." };
   const grouped = new Map<string, TextEdit[]>();
-  const imports = /\b(?:use|pull)\s+([A-Za-z_]\w*(?:\s*(?:::|\/)\s*[A-Za-z_]\w*)*)/g;
   for (const { uri, doc } of scan.documents) {
     if (cancelled(token) || !keepGoing()) return { reason: "Le renommage du fichier a été annulé après un changement de configuration ou de workspace." };
-    const code = maskNonCode(doc.getText());
+    const importReferences = vitteImportPathReferences(doc.getText());
     for (const mapping of mappings) {
-      if (uri === mapping.oldUri && mapping.newModule !== mapping.oldModule) {
-        const namespace = /\bspace\s+([A-Za-z_]\w*(?:(?:::|\/)\s*[A-Za-z_]\w*)*)/g;
-        let spaceMatch: RegExpExecArray | null;
-        while ((spaceMatch = namespace.exec(code))) {
-          const name = spaceMatch[1]?.replace(/\s+/g, "").replace(/\//g, "::");
-          if (name !== mapping.oldModule) continue;
-          const start = spaceMatch.index + spaceMatch[0].indexOf(spaceMatch[1] ?? "");
-          addFileRenameEdit(grouped, uri, doc, start, (spaceMatch[1] ?? "").length, mapping.newModule);
-        }
-      }
-      imports.lastIndex = 0;
-      let importMatch: RegExpExecArray | null;
-      while ((importMatch = imports.exec(code))) {
-        const rawPath = importMatch[1] ?? "";
-        const normalized = rawPath.replace(/\s+/g, "").replace(/\//g, "::");
-        if (normalized !== mapping.oldModule) continue;
-        const resolved = await resolveModuleFiles(normalized, uri, environment);
+      for (const reference of importReferences) {
+        if (reference.modulePath !== mapping.oldModule) continue;
+        const resolved = await resolveModuleFiles(reference.modulePath, uri, environment);
         if (cancelled(token) || !keepGoing()) return { reason: "Le renommage du fichier a été annulé après un changement de configuration ou de workspace." };
         if (resolved.length > 1) {
           return { reason: `L’import « ${mapping.oldModule} » se résout vers plusieurs modules depuis « ${uri} »; le renommage du fichier est refusé.` };
         }
         if (resolved.length !== 1 || path.resolve(resolved[0] ?? "") !== path.resolve(mapping.oldPath)) continue;
-        const oldSegments = mapping.oldModule.split("::");
-        const prefixPattern = new RegExp(`^[A-Za-z_]\\w*(?:\\s*(?:::|\\/)\\s*[A-Za-z_]\\w*){${Math.max(0, oldSegments.length - 1)}}`);
-        const rawPrefix = prefixPattern.exec(rawPath)?.[0];
-        if (!rawPrefix || rawPrefix.replace(/\s+/g, "").replace(/\//g, "::") !== mapping.oldModule) continue;
-        const separator = rawPrefix.includes("/") && !rawPrefix.includes("::") ? "/" : "::";
-        const replacement = mapping.newModule.replace(/::/g, separator);
-        const pathStart = importMatch.index + importMatch[0].indexOf(rawPath);
-        addFileRenameEdit(grouped, uri, doc, pathStart, rawPrefix.length, replacement);
+        addFileRenameEdit(grouped, uri, doc, reference.start, reference.end - reference.start, formatVitteImportPath(mapping.newModule, reference.rawPath));
       }
     }
   }
@@ -2398,7 +2379,7 @@ async function walkVitteFiles(root: string, limit: number, deadline: number, tok
         }
         if (!isFile) continue;
         const extension = path.extname(e.name).toLocaleLowerCase();
-        if (extension !== ".vit" && extension !== ".vitl" && extension !== ".vitte") continue;
+        if (extension !== ".vit" && extension !== ".vitl") continue;
         out.push(entryPath);
       }
     } catch {
@@ -2420,10 +2401,10 @@ interface WorkspaceSourceScanBudget {
 }
 
 const DEFAULT_WORKSPACE_SOURCE_SCAN_BUDGET: WorkspaceSourceScanBudget = {
-  fileLimit: 256,
-  fileByteLimit: 1024 * 1024,
-  totalByteLimit: 16 * 1024 * 1024,
-  timeLimitMs: 450,
+  fileLimit: 1024,
+  fileByteLimit: 4 * 1024 * 1024,
+  totalByteLimit: 64 * 1024 * 1024,
+  timeLimitMs: 2000,
   scanLabel: "du workspace",
 };
 
@@ -2529,7 +2510,7 @@ async function collectWorkspaceSourceDocuments(
         }
         const source = await fs.readFile(file, "utf8");
         if (cancelled(token) || !keepGoing()) return { documents: [], complete: false, reason: "La requête a été annulée après un changement de document ou de workspace." };
-        const doc = TextDocument.create(uri, path.extname(file).toLocaleLowerCase() === ".vitte" ? "vitte" : "vit", 0, source);
+        const doc = TextDocument.create(uri, "vit", 0, source);
         if (cacheable) {
           if (workspaceSourceCache.size >= 512) {
             const oldest = workspaceSourceCache.keys().next().value;

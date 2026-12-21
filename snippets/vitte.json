@@ -1,412 +1,213 @@
 {
-  "Async procedure": {
-    "scope": "vit,vitte",
-    "prefix": "aproc",
-    "body": [
-      "async proc ${1:name}() {",
-      "    $0",
-      "}"
-    ],
-    "description": "Async procedure"
-  },
-  "Assembly": {
-    "scope": "vit,vitte",
-    "prefix": "asm",
-    "body": [
-      "asm(\"${1:nop}\");"
-    ],
-    "description": "Assembly"
-  },
-  "Assertion": {
-    "scope": "vit,vitte",
-    "prefix": "assert",
-    "body": [
-      "assert(${1:true});"
-    ],
-    "description": "Assertion"
-  },
-  "Outer attribute": {
-    "scope": "vit,vitte",
-    "prefix": "attr",
-    "body": [
-      "#[${1:feature}]"
-    ],
-    "description": "Outer attribute"
-  },
-  "Block comment": {
-    "scope": "vit,vitte",
-    "prefix": "blockcomment",
-    "body": [
-      "/* ${1:comment} */"
-    ],
-    "description": "Block comment"
-  },
-  "Break loop": {
-    "scope": "vit,vitte",
-    "prefix": "break",
-    "body": [
-      "break;"
-    ],
-    "description": "Break loop"
-  },
-  "Constant": {
-    "scope": "vit,vitte",
-    "prefix": "const",
-    "body": [
-      "const ${1:NAME}: ${2:int} = ${3:0};"
-    ],
-    "description": "Constant"
-  },
-  "Continue loop": {
-    "scope": "vit,vitte",
-    "prefix": "continue",
-    "body": [
-      "continue;"
-    ],
-    "description": "Continue loop"
-  },
-  "Defer": {
-    "scope": "vit,vitte",
-    "prefix": "defer",
-    "body": [
-      "defer {",
-      "    $0",
-      "}"
-    ],
-    "description": "Defer"
-  },
-  "Documentation comment": {
-    "scope": "vit,vitte",
-    "prefix": "doc",
-    "body": [
-      "/// ${1:Summary}",
-      "///",
-      "/// ${2:Details}"
-    ],
-    "description": "Documentation comment"
-  },
-  "Else if branch": {
-    "scope": "vit,vitte",
-    "prefix": "elif",
-    "body": [
-      "elif ${1:true} {",
-      "    $0",
-      "}"
-    ],
-    "description": "Else if branch"
-  },
-  "Entry procedure": {
-    "scope": "vit,vitte",
+  "Main procedure": {
+    "scope": "vit",
     "prefix": "main",
     "body": [
-      "proc main() -> int {",
-      "    return 0;",
-      "}"
+      "proc main()",
+      "    println(\"Hello, Vitte!\")"
     ],
-    "description": "Entry procedure"
-  },
-  "Export": {
-    "scope": "vit,vitte",
-    "prefix": "export",
-    "body": [
-      "export ${1:name};"
-    ],
-    "description": "Export"
-  },
-  "Export symbols": {
-    "scope": "vit,vitte",
-    "prefix": "exports",
-    "body": [
-      "export { ${1:Symbol} };"
-    ],
-    "description": "Export symbols"
-  },
-  "Extern procedure": {
-    "scope": "vit,vitte",
-    "prefix": "extern",
-    "body": [
-      "extern \"C\" proc ${1:name}(${2:value: int}) -> ${3:int};"
-    ],
-    "description": "Extern procedure"
-  },
-  "For loop": {
-    "scope": "vit,vitte",
-    "prefix": "for",
-    "body": [
-      "for ${1:item} in 0..${2:0} {",
-      "    $0",
-      "}"
-    ],
-    "description": "For loop"
-  },
-  "Form": {
-    "scope": "vit,vitte",
-    "prefix": "form",
-    "body": [
-      "form ${1:Name} {",
-      "    ${2:field}: ${3:int},",
-      "    $0",
-      "}"
-    ],
-    "description": "Form"
-  },
-  "If": {
-    "scope": "vit,vitte",
-    "prefix": "if",
-    "body": [
-      "if ${1:false} {",
-      "    $0",
-      "}"
-    ],
-    "description": "If"
-  },
-  "If / else": {
-    "scope": "vit,vitte",
-    "prefix": "ife",
-    "body": [
-      "if ${1:false} {",
-      "    ${2}",
-      "} else {",
-      "    $0",
-      "}"
-    ],
-    "description": "If / else"
-  },
-  "Implementation": {
-    "scope": "vit,vitte",
-    "prefix": "impl",
-    "body": [
-      "impl ${1:Type} {",
-      "    $0",
-      "}"
-    ],
-    "description": "Implementation"
-  },
-  "Intrinsic": {
-    "scope": "vit,vitte",
-    "prefix": "intrinsic",
-    "body": [
-      "intrinsic ${1:name}() -> ${2:int};"
-    ],
-    "description": "Intrinsic"
-  },
-  "Local binding": {
-    "scope": "vit,vitte",
-    "prefix": "let",
-    "body": [
-      "let ${1:name}: ${2:int} = ${3:0};"
-    ],
-    "description": "Local binding"
-  },
-  "Mutable local binding": {
-    "scope": "vit,vitte",
-    "prefix": "letm",
-    "body": [
-      "let mut ${1:name}: ${2:int} = ${3:0};"
-    ],
-    "description": "Mutable local binding"
-  },
-  "Loop": {
-    "scope": "vit,vitte",
-    "prefix": "loop",
-    "body": [
-      "loop {",
-      "    ${1:break;}",
-      "}"
-    ],
-    "description": "Loop"
-  },
-  "Macro": {
-    "scope": "vit,vitte",
-    "prefix": "macro",
-    "body": [
-      "macro ${1:name}(${2:value: int}) {",
-      "    $0",
-      "}"
-    ],
-    "description": "Macro"
-  },
-  "Match": {
-    "scope": "vit,vitte",
-    "prefix": "match",
-    "body": [
-      "match ${1:value} {",
-      "    ${2:pattern} => {",
-      "        $0",
-      "    },",
-      "}"
-    ],
-    "description": "Match"
-  },
-  "Module scaffold": {
-    "scope": "vit,vitte",
-    "prefix": "module",
-    "body": [
-      "space ${1:app::module};",
-      "",
-      "$0"
-    ],
-    "description": "Module scaffold"
-  },
-  "Opaque type": {
-    "scope": "vit,vitte",
-    "prefix": "opaque",
-    "body": [
-      "opaque ${1:Name};"
-    ],
-    "description": "Opaque type"
-  },
-  "Pick": {
-    "scope": "vit,vitte",
-    "prefix": "pick",
-    "body": [
-      "pick ${1:Name} {",
-      "    ${2:Ready},",
-      "    ${3:Failed}(${4:int}),",
-      "    $0",
-      "}"
-    ],
-    "description": "Pick"
+    "description": "Minimal executable procedure"
   },
   "Procedure": {
-    "scope": "vit,vitte",
+    "scope": "vit",
     "prefix": "proc",
     "body": [
-      "proc ${1:name}(${2:value: int}) -> ${3:int} {",
-      "    $0",
-      "}"
+      "proc ${1:name}(${2:value}: i32) -> i32",
+      "    return ${2:value}"
     ],
-    "description": "Procedure"
+    "description": "Procedure with typed parameters and return value"
   },
-  "Procedure with contracts": {
-    "scope": "vit,vitte",
-    "prefix": "proccontracts",
+  "External procedure": {
+    "scope": "vit",
+    "prefix": "extern",
     "body": [
-      "proc ${1:name}() -> int",
-      "requires ${2:true};",
-      "ensures ${3:true};",
-      "{",
-      "    $0",
-      "}"
+      "extern proc ${1:c_function}(${2:value}: i32) -> i32"
     ],
-    "description": "Procedure with contracts"
+    "description": "External procedure declaration"
   },
-  "Public procedure": {
-    "scope": "vit,vitte",
-    "prefix": "pubproc",
+  "Structure": {
+    "scope": "vit",
+    "prefix": "struct",
     "body": [
-      "pub proc ${1:name}(${2:value: int}) -> ${3:int} {",
-      "    $0",
-      "}"
+      "struct ${1:Point}",
+      "    ${2:x}: f64",
+      "    ${3:y}: f64"
     ],
-    "description": "Public procedure"
+    "description": "Structure with typed fields"
   },
-  "Return value": {
-    "scope": "vit,vitte",
-    "prefix": "return",
+  "Generic structure": {
+    "scope": "vit",
+    "prefix": "struct_generic",
     "body": [
-      "return ${1:0};"
+      "struct ${1:Box}<${2:T}>",
+      "    ${3:value}: ${2:T}"
     ],
-    "description": "Return value"
+    "description": "Generic structure with one type parameter"
   },
-  "Assignment": {
-    "scope": "vit,vitte",
-    "prefix": "set",
+  "Constant": {
+    "scope": "vit",
+    "prefix": "const",
     "body": [
-      "set ${1:name} = ${2:0};"
+      "const ${1:LIMIT}: i32 = ${2:10}"
     ],
-    "description": "Assignment"
+    "description": "Immutable binding"
   },
-  "Space": {
-    "scope": "vit,vitte",
-    "prefix": "space",
+  "Mutable variable": {
+    "scope": "vit",
+    "prefix": "mut",
     "body": [
-      "space ${1:app};",
-      "",
-      "$0"
+      "mut ${1:count}: i32 = ${2:0}"
     ],
-    "description": "Space"
+    "description": "Mutable typed binding"
   },
-  "Static": {
-    "scope": "vit,vitte",
-    "prefix": "static",
+  "If block": {
+    "scope": "vit",
+    "prefix": "if",
     "body": [
-      "static ${1:name}: ${2:int} = ${3:0};"
+      "if ${1:condition}",
+      "    $0"
     ],
-    "description": "Static"
+    "description": "Indentation-delimited conditional"
   },
-  "Test": {
-    "scope": "vit,vitte",
-    "prefix": "test",
+  "If else blocks": {
+    "scope": "vit",
+    "prefix": "if_else",
     "body": [
-      "test ${1:name} {",
-      "    $0",
-      "}"
+      "if ${1:condition}",
+      "    ${2:println(\"yes\")}",
+      "else",
+      "    $0"
     ],
-    "description": "Test"
+    "description": "Conditional with fallback block"
   },
-  "Trait": {
-    "scope": "vit,vitte",
-    "prefix": "trait",
+  "Else-if branch": {
+    "scope": "vit",
+    "prefix": "elif",
     "body": [
-      "trait ${1:Name} {",
-      "    $0",
-      "}"
+      "elif ${1:condition}",
+      "    $0"
     ],
-    "description": "Trait"
-  },
-  "Type alias": {
-    "scope": "vit,vitte",
-    "prefix": "type",
-    "body": [
-      "type ${1:Name} = ${2:int};"
-    ],
-    "description": "Type alias"
-  },
-  "Unsafe block": {
-    "scope": "vit,vitte",
-    "prefix": "unsafe",
-    "body": [
-      "unsafe {",
-      "    $0",
-      "}"
-    ],
-    "description": "Unsafe block"
-  },
-  "Unsafe procedure": {
-    "scope": "vit,vitte",
-    "prefix": "uproc",
-    "body": [
-      "unsafe proc ${1:name}() {",
-      "    $0",
-      "}"
-    ],
-    "description": "Unsafe procedure"
-  },
-  "Use module": {
-    "scope": "vit,vitte",
-    "prefix": "use",
-    "body": [
-      "use ${1:module}::{${2:item}};"
-    ],
-    "description": "Use module"
-  },
-  "Import alias": {
-    "scope": "vit,vitte",
-    "prefix": "useas",
-    "body": [
-      "use ${1:package/module} as ${2:alias};"
-    ],
-    "description": "Import alias"
+    "description": "Additional conditional branch"
   },
   "While loop": {
-    "scope": "vit,vitte",
+    "scope": "vit",
     "prefix": "while",
     "body": [
-      "while ${1:false} {",
-      "    $0",
-      "}"
+      "while ${1:condition}",
+      "    $0"
     ],
-    "description": "While loop"
+    "description": "Condition-controlled loop"
+  },
+  "Integer range loop": {
+    "scope": "vit",
+    "prefix": "for",
+    "body": [
+      "for ${1:index} in ${2:0}..${3:10}",
+      "    $0"
+    ],
+    "description": "Integer range loop"
+  },
+  "Fixed array": {
+    "scope": "vit",
+    "prefix": "array4",
+    "body": [
+      "mut ${1:values}: i32[4] = [${2:0}, ${3:0}, ${4:0}, ${5:0}]"
+    ],
+    "description": "Fixed-length array binding"
+  },
+  "Slice": {
+    "scope": "vit",
+    "prefix": "slice",
+    "body": [
+      "mut ${1:values}: i32[] = [${2:1}, ${3:2}, ${4:3}]"
+    ],
+    "description": "Slice type and array literal"
+  },
+  "Mutable pointer": {
+    "scope": "vit",
+    "prefix": "pointer",
+    "body": [
+      "proc pointer_example()",
+      "    mut ${1:value}: i32 = ${2:1}",
+      "    mut ${3:address}: *i32 = &mut ${1:value}"
+    ],
+    "description": "Mutable pointer binding"
+  },
+  "Import": {
+    "scope": "vit",
+    "prefix": "import",
+    "body": [
+      "#import <${1:core}>"
+    ],
+    "description": "Import a Vitte package"
+  },
+  "Console read line": {
+    "scope": "vit",
+    "prefix": "read_line",
+    "body": [
+      "#import <io>",
+      "",
+      "proc main()",
+      "    const ${1:line} = io_console_read_line()",
+      "    println(${1:line})"
+    ],
+    "description": "Read one console line with the IO package API"
+  },
+  "Print line": {
+    "scope": "vit",
+    "prefix": "println",
+    "body": [
+      "println(${1:value})"
+    ],
+    "description": "Write one expression and append a newline"
+  },
+  "Print without newline": {
+    "scope": "vit",
+    "prefix": "printn",
+    "body": [
+      "printn(${1:value})"
+    ],
+    "description": "Write one expression without a newline"
+  },
+  "Use Core": {
+    "scope": "vit",
+    "prefix": "core",
+    "body": [
+      "#import <core>",
+      "",
+      "proc main()",
+      "    $0"
+    ],
+    "description": "Start a file that imports Core"
+  },
+  "Use Math": {
+    "scope": "vit",
+    "prefix": "math",
+    "body": [
+      "#import <math>",
+      "",
+      "proc main()",
+      "    $0"
+    ],
+    "description": "Start a file that imports Math"
+  },
+  "Use IO": {
+    "scope": "vit",
+    "prefix": "io",
+    "body": [
+      "#import <io>",
+      "",
+      "proc main()",
+      "    $0"
+    ],
+    "description": "Start a file that imports IO"
+  },
+  "Line comment": {
+    "scope": "vit",
+    "prefix": "comment",
+    "body": [
+      "# ${1:comment}"
+    ],
+    "description": "Vitte line comment"
   }
 }

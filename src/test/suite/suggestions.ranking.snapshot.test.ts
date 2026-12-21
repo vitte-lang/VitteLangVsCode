@@ -40,18 +40,16 @@ suite("Suggestions ranking snapshots", () => {
 
   test("snapshot: default ranking (vitte, prefix gre)", async () => {
     const doc = await openDoc(
-      "vitte",
+      "vit",
       [
-        "module demo/app",
-        "use math/vector",
-        "fn greet_user(name: Text) gives Text {",
-        "  let helperScope = 1",
-        "  let localCache = 2",
-        "  gre",
-        "}",
+        "#import <math/vector>",
+        "proc greet_user(name: String) -> String",
+        "    const helperScope: i32 = 1",
+        "    const localCache: i32 = 2",
+        "    gre",
       ].join("\n"),
     );
-    const pos = new vscode.Position(5, 5);
+    const pos = new vscode.Position(4, 7);
     const items = [
       createItem("greet_user", vscode.CompletionItemKind.Function),
       createItem("gret_user", vscode.CompletionItemKind.Function),
@@ -68,8 +66,8 @@ suite("Suggestions ranking snapshots", () => {
 
     assert.deepEqual(labels, [
       "greet_user",
-      "gret_user",
       "greatTool",
+      "gret_user",
       "helperScope",
       "vectorLength",
       "assertEqual",
@@ -80,12 +78,11 @@ suite("Suggestions ranking snapshots", () => {
 
   test("snapshot: intent modes (test/docs)", async () => {
     const doc = await openDoc(
-      "vitte",
+      "vit",
       [
-        "module demo/tests",
-        "fn suite() gives Bool {",
-        "  ",
-        "}",
+        "# test suite",
+        "proc suite()",
+        "    ",
       ].join("\n"),
     );
     const pos = new vscode.Position(2, 2);
@@ -102,9 +99,9 @@ suite("Suggestions ranking snapshots", () => {
     const testRanked = rankAndTrimCompletionItems(items, doc, pos, tuningTest, []);
     const testLabels = testRanked.map((it) => (typeof it.label === "string" ? it.label : it.label.label));
     assert.deepEqual(testLabels, [
-      "mockUser",
       "assertEqual",
       "fixtureFactory",
+      "mockUser",
       "renameSymbol",
       "docComment",
       "readmeGuide",
@@ -114,26 +111,25 @@ suite("Suggestions ranking snapshots", () => {
     const docsRanked = rankAndTrimCompletionItems(items, doc, pos, tuningDocs, []);
     const docsLabels = docsRanked.map((it) => (typeof it.label === "string" ? it.label : it.label.label));
     assert.deepEqual(docsLabels, [
-      "mockUser",
       "docComment",
       "readmeGuide",
       "assertEqual",
       "fixtureFactory",
+      "mockUser",
       "renameSymbol",
     ]);
   });
 
   test("snapshot: ranking variants (default/prefix/scope)", async () => {
     const doc = await openDoc(
-      "vitte",
+      "vit",
       [
-        "fn compute() gives Text {",
-        "  let helperScope = 1",
-        "  he",
-        "}",
+        "proc compute() -> String",
+        "    const helperScope: i32 = 1",
+        "    he",
       ].join("\n"),
     );
-    const pos = new vscode.Position(2, 4);
+    const pos = new vscode.Position(2, 6);
     const items = [
       createItem("helperScope", vscode.CompletionItemKind.Variable),
       createItem("helloWorld", vscode.CompletionItemKind.Function),

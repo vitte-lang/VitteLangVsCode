@@ -250,7 +250,7 @@ async function moduleNameForUri(uri: vscode.Uri): Promise<string> {
 
 function moduleNameFromPath(uri: vscode.Uri): string {
   const rel = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, "/");
-  const noExt = rel.replace(/\.(vit|vitte)$/i, "");
+  const noExt = rel.replace(/\.(vit|vitl)$/i, "");
   const base = path.basename(noExt).toLowerCase();
   if (base === "main" || base === "mod" || base === "index") {
     const parent = path.dirname(noExt).replace(/\\/g, "/");

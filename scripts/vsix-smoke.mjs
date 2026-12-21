@@ -55,8 +55,8 @@ async function main() {
   await fs.mkdir(path.dirname(userSettings), { recursive: true });
   await fs.mkdir(otherExtensionDir, { recursive: true });
   await fs.writeFile(sourceSentinel, "keep-this-project-file\n", "utf8");
-  await fs.writeFile(path.join(hostWorkspaceDir, "vitte.toml"), '[project]\nname = "editor-host-test"\n', "utf8");
-  await fs.writeFile(path.join(hostWorkspaceDir, "src", "main.vit"), "proc main() -> int {\n    give 0;\n}\n", "utf8");
+  await fs.writeFile(path.join(hostWorkspaceDir, "vitte.toml"), 'schema-version = 1\n\n[package]\nname = "editor-host-test"\nversion = "1.0.0"\ntype = "bin"\n\n[build]\nentry = "src/main.vit"\n', "utf8");
+  await fs.writeFile(path.join(hostWorkspaceDir, "src", "main.vit"), 'proc main()\n    println("VSIX smoke")\n', "utf8");
   await fs.writeFile(path.join(hostWorkspaceDir, ".vscode", "settings.json"), JSON.stringify({ "vitte.compiler.path": process.execPath }, null, 2) + "\n", "utf8");
   await fs.writeFile(workspaceFile, JSON.stringify({
     folders: [

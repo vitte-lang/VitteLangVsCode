@@ -15,7 +15,7 @@ import { spawnManaged } from './managedProcesses';
  * - Caches results in globalState with a short TTL to avoid costy lookups
  */
 
-export type BinKind = 'cli' | 'runtime' | 'lsp' | 'build' | 'fmt' | 'bench';
+export type BinKind = 'cli' | 'runtime' | 'lsp' | 'build' | 'fmt';
 
 export interface ToolchainInfo {
   /** Toolchain root directory, if known (folder that contains `bin/`). */
@@ -117,7 +117,6 @@ export async function getToolchain(ctx?: vscode.ExtensionContext, forceRefresh =
   const lsp = await resolveBinary('vitte-lsp', { settingKeys: ['lsp.path'], ...rootOpt });
   const build = await resolveBinary('vitte', { settingKeys: ['build.path', 'compiler.path'], ...rootOpt }) ?? cli;
   const fmt = await resolveBinary('vitte-fmt', { settingKeys: ['fmt.path'], ...rootOpt });
-  const bench = await resolveBinary('vitte-bench', { settingKeys: ['bench.path'], ...rootOpt });
 
   const bins: ToolchainInfo['bins'] = {};
   if (cli !== undefined) bins.cli = cli;
@@ -125,7 +124,6 @@ export async function getToolchain(ctx?: vscode.ExtensionContext, forceRefresh =
   if (lsp !== undefined) bins.lsp = lsp;
   if (build !== undefined) bins.build = build;
   if (fmt !== undefined) bins.fmt = fmt;
-  if (bench !== undefined) bins.bench = bench;
 
   const ok = !!cli || !!runtime;
   if (!ok) messages.push('vitte was not found (check vitte.compiler.path, vitte.toolchain.root or PATH).');

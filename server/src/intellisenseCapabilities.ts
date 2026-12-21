@@ -52,6 +52,6 @@ export function capabilityStatusLabel(status: CapabilityStatus): string {
     case "implemented": return "Implemented and tested";
     case "partial": return "Partial; see scope";
     case "planned": return "Planned; not advertised";
-    case "unavailable": return "Unavailable in compiler 0.1.1";
+    case "unavailable": return "Unavailable in the active Vitte toolchain";
   }
 }

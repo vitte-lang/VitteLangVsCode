@@ -7,6 +7,20 @@ and adheres to [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 ### Added
+- Align the TextMate grammar, language server, project detection, snippets and fixtures with the Vitte 1.0_12.2026 compiler grammar and `vitte.toml` manifest contract.
+- Generate compiler vocabulary facts and package import names from the adjacent Vitte source checkout, and fail synchronization checks when generated data is stale.
+- Add CI jobs for Linux x64/arm64, macOS x64/arm64, Windows x64/arm64 and the VS Code 1.105.0 minimum engine. Platform rows remain partial until their jobs pass.
+- Add command, configuration, language-server and troubleshooting references, plus contributor guidance for compiler synchronization and release validation.
+
+### Changed
+- Remove obsolete syntax diagnostics, unsupported benchmark report assumptions, legacy language-service code and stale test fixtures; document unavailable or source-derived behavior explicitly.
+- Build module graphs from current `#import` declarations and escape file-derived labels before rendering them in the VS Code webview.
+- Validate a separately named temporary VSIX through manifest checks and an isolated install/update/rollback/activation/uninstall smoke test.
+
+### Fixed
+- Retry the extension-host rename assertion while the language server is completing startup, without weakening its expected workspace edit.
+- Use valid current Vitte syntax and a real `vitte.toml` project manifest in the packaged-extension smoke fixtures.
+
 - Add status and project quick picks for compiler selection, project workflows and build targets; show the active server, verified CLI and project diagnostics from the status bar.
 - Add English/French strings for the status item, project/compiler/target pickers, module view and diagnostic summaries/views through `vitte.lang`; document remaining localization and accessibility work as CAP-UX-001.
 

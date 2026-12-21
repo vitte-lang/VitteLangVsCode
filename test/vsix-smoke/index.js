@@ -34,7 +34,7 @@ exports.run = async function run() {
       const workspace = vscode.workspace.workspaceFolders?.[0];
       assert.ok(workspace, "The smoke workspace did not open.");
       const sourceFile = path.join(workspace.uri.fsPath, "activation smoke.vit");
-      fs.writeFileSync(sourceFile, "proc main() -> int {\n  give 0;\n}\n", "utf8");
+      fs.writeFileSync(sourceFile, 'proc main()\n    println("VSIX smoke")\n', "utf8");
       const document = await vscode.workspace.openTextDocument(vscode.Uri.file(sourceFile));
       assert.equal(document.languageId, "vit");
       await vscode.window.showTextDocument(document, { preview: false });

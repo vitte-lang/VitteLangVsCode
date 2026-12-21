@@ -35,7 +35,6 @@ interface QuickActionOverrideConfig {
 }
 
 export interface QuickActionsContext {
-  hasBenchConfig: boolean;
   activeIsTestFile: boolean;
   workspaceBuilt: boolean;
   diagnosticsLastRefresh?: number | undefined;
@@ -99,24 +98,9 @@ const BUILTIN_ACTION_DEFS: QuickActionDefinition[] = [
   {
     id: 'bench',
     label: '📈 Bench',
-    description: 'Run vitte.bench with current settings',
+    description: 'Run the compiler benchmark with `vitte bench compiler`',
     command: 'vitte.bench',
-    when: (ctx) => ctx.hasBenchConfig,
     highlightLastRun: true,
-  },
-  {
-    id: 'benchReport',
-    label: '📊 Report',
-    description: 'Run vitte.bench and open the latest report',
-    command: 'vitte.benchReport',
-    when: (ctx) => ctx.hasBenchConfig,
-  },
-  {
-    id: 'benchDir',
-    label: '📁 Bench dir',
-    description: 'Reveal .vitte/bench or configured bench.reportDir',
-    command: 'vitte.openBenchDir',
-    when: (ctx) => ctx.hasBenchConfig,
   },
   {
     id: 'diagnostics.refresh',
@@ -250,7 +234,7 @@ export function registerQuickActions(context: vscode.ExtensionContext): void {
     const loadConfig = memoizeConfiguration();
     const recentEntries = getRecentCommands(context);
     const cfg = loadConfig();
-    const ctx = await resolveContext(context, cfg);
+    const ctx = resolveContext(context, cfg);
     const definitions = getActionDefinitions(cfg);
     const buildWithDefinitions = (pinned?: string) => buildItems(definitions, ctx, recentEntries, pinned);
     let pinnedCommand = getPinnedCommand(context);
@@ -484,17 +468,15 @@ function getActionDefinitions(config?: vscode.WorkspaceConfiguration): QuickActi
   return applyQuickActionOverrides([...BUILTIN_ACTION_DEFS, ...readConfiguredSequences(cfg)], cfg);
 }
 
-async function resolveContext(
+function resolveContext(
   extCtx: vscode.ExtensionContext,
   config?: vscode.WorkspaceConfiguration,
-): Promise<QuickActionsContext> {
+): QuickActionsContext {
   const active = vscode.window.activeTextEditor;
   const activePath = active?.document?.uri?.fsPath ?? '';
   const activeLanguage = active?.document?.languageId;
   const isVitteLanguage = activeLanguage ? ['vitte', 'vit'].includes(activeLanguage) : false;
-  const activeIsTestFile = Boolean(isVitteLanguage && activePath && /(_test\.(vit|vitl|vitte)|\.(vit|vitl|vitte))$/i.test(activePath));
-
-  const hasBenchConfig = await workspaceHasBenchConfig();
+  const activeIsTestFile = Boolean(isVitteLanguage && activePath && /(_test\.(vit|vitl)|\.(vit|vitl))$/i.test(activePath));
 
   const workspaceBuilt = hasWorkspaceBeenBuilt(extCtx);
   const diagnosticsState = getDiagnosticsRefreshState(extCtx);
@@ -505,7 +487,6 @@ async function resolveContext(
   const usageStats: Record<string, UsageEntry> = telemetryEnabled ? getUsageStats(extCtx) : createEmptyUsageStats();
 
   return {
-    hasBenchConfig,
     activeIsTestFile,
     workspaceBuilt,
     diagnosticsLastRefresh: diagnosticsState.lastRefresh,
@@ -515,31 +496,6 @@ async function resolveContext(
     buildProfile,
     buildIncremental,
   };
-}
-
-async function workspaceHasBenchConfig(): Promise<boolean> {
-  const folders = vscode.workspace.workspaceFolders;
-  if (!folders || folders.length === 0) return false;
-
-  try {
-    const files = await vscode.workspace.findFiles('vitte.config.json', '**/node_modules/**', 1);
-    if (files.length > 0) return true;
-
-    // fallback: check hidden folder `.vitte/config.json`
-    for (const folder of folders) {
-      const candidate = vscode.Uri.file(path.join(folder.uri.fsPath, '.vitte', 'config.json'));
-      try {
-        await vscode.workspace.fs.stat(candidate);
-        return true;
-      } catch {
-        // ignore
-      }
-    }
-  } catch {
-    // ignore lookup errors
-  }
-
-  return false;
 }
 
 function readConfiguredSequences(config?: vscode.WorkspaceConfiguration): QuickActionDefinition[] {

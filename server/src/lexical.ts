@@ -14,46 +14,21 @@ export function scanLexical(text: string): { mask: Uint8Array; spans: LexicalSpa
     const start = i;
     let kind: LexicalSpan["kind"] = "comment";
     let closed = false;
-    if (text.startsWith("//", i) || (text[i] === "#" &&
-        !text.startsWith("#[", i) && !text.startsWith("#![", i))) {
+    if (text[i] === "#" && !/^#import\b/.test(text.slice(i))) {
       while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
       // At a line-ending caret, completion is still inside the comment.
       closed = false;
-    } else if (text.startsWith("/*", i)) {
-      i += 2;
-      let depth = 1;
-      while (i < text.length && depth > 0) {
-        if (text.startsWith("/*", i)) { depth++; i += 2; }
-        else if (text.startsWith("*/", i)) { depth--; i += 2; }
-        else i++;
-      }
-      closed = depth === 0;
-    } else if (text.startsWith("<<<", i)) {
-      const end = text.indexOf(">>>", i + 3);
-      closed = end !== -1;
-      i = closed ? end + 3 : text.length;
-    } else {
+    } else if (text[i] === '"') {
       kind = "string";
-      // A raw-string prefix must begin a token, not end an identifier.
-      const raw = text[i] === "r" && (i === 0 || !/[\p{L}\p{N}_]/u.test(text[i - 1]))
-        ? /^r(#*)"/.exec(text.slice(i)) : null;
-      if (raw) {
-        const terminator = '"' + raw[1];
-        const end = text.indexOf(terminator, i + raw[0].length);
-        closed = end !== -1;
-        i = closed ? end + terminator.length : text.length;
-      } else if (text[i] === '"' || text[i] === "'") {
-        const quote = text.startsWith('"""', i) ? '"""' : text[i];
-        i += quote.length;
-        while (i < text.length) {
-          if (text[i] === "\\") { i = Math.min(i + 2, text.length); continue; }
-          if (text.startsWith(quote, i)) { i += quote.length; closed = true; break; }
-          i++;
-        }
-      } else {
+      i++;
+      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") {
+        if (text[i] === "\\") { i = Math.min(i + 2, text.length); continue; }
+        if (text[i] === '"') { i++; closed = true; break; }
         i++;
-        continue;
       }
+    } else {
+      i++;
+      continue;
     }
     mask.fill(0, start, i);
     spans.push({ start, end: i, kind, closed });

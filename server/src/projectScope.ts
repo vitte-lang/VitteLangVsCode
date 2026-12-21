@@ -42,7 +42,7 @@ function findCliConfig(startPath: string): { root: string; configFile: string } 
   try { if (!fs.statSync(current).isDirectory()) current = path.dirname(current); }
   catch { current = path.extname(current) ? path.dirname(current) : current; }
   while (true) {
-    for (const relative of ["vitte.toml", path.join(".vitte", "config")]) {
+    for (const relative of ["vitte.toml"]) {
       const configFile = path.join(current, relative);
       try { if (fs.statSync(configFile).isFile()) return { root: current, configFile }; }
       catch { /* only the CLI-supported project files are markers */ }

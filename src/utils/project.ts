@@ -3,8 +3,8 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 
 export const BUILD_PROFILES = ['default', 'debug', 'release', 'size', 'sanitize', 'freestanding'] as const;
-/** Project configuration files loaded by the native CLI (see `vitte --help`). */
-export const PROJECT_CONFIG_FILES = ['vitte.toml', path.join('.vitte', 'config')] as const;
+/** The current public CLI reads only the root `vitte.toml` manifest. */
+export const PROJECT_CONFIG_FILES = ['vitte.toml'] as const;
 
 export interface DetectedVitteProject {
   root: string;
@@ -20,12 +20,20 @@ export function compilerProfile(profile = 'default'): string {
 /** Locate the compiler checkout even when VS Code opens a nested folder. */
 export function findCompilerRepository(start: string): string | undefined {
   let current = path.resolve(start);
+  const isRepository = (directory: string): boolean =>
+    ['Makefile', 'syntax/grammar.ebnf', 'src/main.c'].every(p => fs.existsSync(path.join(directory, p)));
   while (true) {
-    if (['Makefile', 'grammar/vitte.ebnf', 'src/bootstrap/cli/command_spec.def'].every(p => fs.existsSync(path.join(current, p)))) return current;
+    if (isRepository(current)) return current;
     const parent = path.dirname(current);
-    if (parent === current) return undefined;
+    if (parent === current) break;
     current = parent;
   }
+  const configured = process.env.VITTE_SOURCE_ROOT;
+  const candidates = [
+    ...(configured ? [path.resolve(start, configured)] : []),
+    path.resolve(start, '..', 'vitte'),
+  ];
+  return candidates.find(isRepository);
 }
 
 export function hasMakeTarget(repository: string, target: string): boolean {
@@ -42,7 +50,9 @@ export function workspaceBinaryRoots(roots: readonly string[]): string[] {
   return [...new Set(roots.flatMap(root => {
     const repository = findCompilerRepository(root);
     return [
+      ...(repository ? [path.join(repository, '.bin')] : []),
       ...(repository ? [path.join(repository, 'build', 'bin')] : []),
+      path.join(root, '.bin'),
       path.join(root, 'build', 'bin'), path.join(root, '.vitte', 'bin'),
       path.join(root, 'vitte', 'bin'), path.join(root, '.bin'), path.join(root, 'tools', 'vitte', 'bin'),
     ];
@@ -101,7 +111,6 @@ export function projectCommand(options: {
   programArgs?: readonly string[] | undefined; modulePaths?: readonly string[] | undefined;
   env?: Readonly<Record<string, string>> | undefined;
   compilerRepository?: boolean | undefined;
-  manifestPath?: string | undefined;
 }): ProjectCommand {
   const { root, compiler, action, input } = options;
   const env: NodeJS.ProcessEnv = { ...process.env, ...(options.env ?? {}) };
@@ -117,8 +126,8 @@ export function projectCommand(options: {
     if (detectedProject) {
       throw new Error(`The selected Vitte project config at ${detectedProject.configFile} would be ignored by compiler-repository Make targets. Set currentFileOnly for an explicit CLI source action or remove the project-root conflict before running Make.`);
     }
-    if (options.target?.trim() || options.manifestPath?.trim() || options.args?.length) {
-      throw new Error(`The ${action} task is using the compiler repository Make target, which cannot accept the configured CLI target, manifest or compiler arguments. Set currentFileOnly on the task to invoke the selected CLI file explicitly.`);
+    if (options.target?.trim() || options.args?.length) {
+      throw new Error(`The ${action} task is using the compiler repository Make target, which cannot accept configured CLI targets or compiler arguments. Set currentFileOnly on the task to invoke the selected CLI file explicitly.`);
     }
     const makeTarget = action === 'build' ? 'all' : action;
     if (!hasMakeTarget(repository, makeTarget)) throw new Error(`Make target “${makeTarget}” is unavailable in ${repository}.`);
@@ -129,30 +138,34 @@ export function projectCommand(options: {
   if (action === 'clean') return { bin: '', args: [], cwd: root, outputDir: path.join(root, 'build', 'vscode') };
   if (action === 'test') {
     const scope = options.currentFileOnly ? 'current-file tests are unavailable' : 'vitte test is unavailable for standalone projects';
-    throw new Error(`${scope} in compiler 0.1.1. Use Vitte: Show Capabilities for the current support matrix.`);
+    throw new Error(`${scope}; the Vitte test runner is available only in a source checkout.`);
   }
   if (!input) throw new Error('No active Vitte file or src/main.vit entry point was found.');
-  const args = [action === 'build' ? 'compile' : action, input];
-  if (options.manifestPath?.trim()) args.push(`--manifest-path=${expandToolPath(options.manifestPath.trim(), root)}`);
-  if (options.profile && options.profile !== 'default') args.push(`--profile=${compilerProfile(options.profile)}`);
-  if (options.incremental) args.push('--incremental');
+  if (options.profile && options.profile !== 'default') {
+    throw new Error('Standalone Vitte projects do not support compiler profiles yet. Remove the profile setting or run a compiler-repository Make task.');
+  }
+  if (options.incremental) {
+    throw new Error('The current Vitte CLI does not support incremental compilation. Disable vitte.build.incremental.');
+  }
+  const args = [action, input];
   if (options.target?.trim()) args.push(`--target=${options.target.trim()}`);
   if (options.args) args.push(...options.args);
   if (action === 'run' && options.programArgs?.length) args.push('--', ...options.programArgs);
   if (action === 'build') {
     const outputDir = path.join(root, 'build', 'vscode');
-    args.push('-o', path.join(outputDir, path.parse(input).name + (process.platform === 'win32' ? '.exe' : '')));
+    args.push('--output', path.join(outputDir, path.parse(input).name + (process.platform === 'win32' ? '.exe' : '')));
     return { bin: compiler, args, cwd: root, outputDir, env };
   }
   return { bin: compiler, args, cwd: root, env };
 }
 
 export function projectSource(name: string): string {
-  return `space ${name};\n\nproc main() -> int {\n    return 0;\n}\n`;
+  void name;
+  return 'proc main()\n    println("Hello from Vitte")\n';
 }
 
 // The current configuration reader accepts flat keys, without TOML sections.
-export const PROJECT_CONFIG = 'profile = "debug"\nbackend = "c17"\n';
+export const PROJECT_CONFIG = 'schema-version = 1\n\n[package]\nname = "vitte-project"\nversion = "1.0.0"\ntype = "bin"\n\n[build]\nentry = "src/main.vit"\n';
 
 export function workspaceConfiguration(root: string, launchSupport: { enabled: boolean; nativeBackend: boolean } = { enabled: false, nativeBackend: false }) {
   const repository = findCompilerRepository(root);

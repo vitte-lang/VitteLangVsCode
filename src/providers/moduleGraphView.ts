@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import * as path from "node:path";
 
 interface NodeInfo {
   id: string;
@@ -17,22 +18,25 @@ interface GraphData {
   focus?: string;
 }
 
-function rxEscape(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function activeModule(): string | undefined {
   const editor = vscode.window.activeTextEditor;
   if (!editor) return undefined;
-  const m = /^\s*space\s+([A-Za-z_][\w./:]*)/m.exec(editor.document.getText());
-  return m?.[1];
+  return moduleId(editor.document.uri);
+}
+
+function moduleId(uri: vscode.Uri): string {
+  let relative = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, "/");
+  relative = relative.replace(/\.(?:vit|vitl)$/i, "");
+  return relative.replace(/(?:^|\/)mod$/i, "").replace(/^\/+/, "");
 }
 
 async function buildGraph(): Promise<GraphData> {
-  const files = await vscode.workspace.findFiles("**/*.{vit,vitl,vitte}", "**/{node_modules,.git,out,dist,build}/**", 4000);
+  const files = await vscode.workspace.findFiles("**/*.{vit,vitl}", "**/{node_modules,.git,out,dist,build}/**", 4000);
   const nodeMap = new Map<string, NodeInfo>();
   const edges: EdgeInfo[] = [];
   const diagMap = new Map<string, number>();
+  const targets = new Map<string, Set<string>>();
+  const sources: { uri: vscode.Uri; id: string; text: string }[] = [];
   for (const [uri, diags] of vscode.languages.getDiagnostics()) {
     diagMap.set(uri.toString(), diags.filter((d) => (d.severity ?? vscode.DiagnosticSeverity.Hint) <= vscode.DiagnosticSeverity.Warning).length);
   }
@@ -44,23 +48,35 @@ async function buildGraph(): Promise<GraphData> {
     } catch {
       continue;
     }
-    const from = /^\s*space\s+([A-Za-z_][\w./:]*)/m.exec(text)?.[1]
-      ?? vscode.workspace.asRelativePath(uri, false).replace(/\\/g, "/");
-    if (!nodeMap.has(from)) {
-      nodeMap.set(from, {
-        id: from,
-        file: vscode.workspace.asRelativePath(uri, false).replace(/\\/g, "/"),
-        errors: diagMap.get(uri.toString()) ?? 0,
-      });
+    const id = moduleId(uri);
+    sources.push({ uri, id, text });
+    const parts = id.split("/").filter(Boolean);
+    for (let start = 0; start < parts.length; start += 1) {
+      const suffix = parts.slice(start).join("/");
+      const candidates = targets.get(suffix) ?? new Set<string>();
+      candidates.add(id);
+      targets.set(suffix, candidates);
     }
-    const depRx = /^\s*(?:use|pull)\s+([A-Za-z_][\w./:]*)/gm;
+    if (!nodeMap.has(id)) {
+      nodeMap.set(id, { id, file: vscode.workspace.asRelativePath(uri, false).replace(/\\/g, "/"), errors: diagMap.get(uri.toString()) ?? 0 });
+    }
+  }
+
+  for (const source of sources) {
+    const depRx = /^\s*#import\s*<([^<>\r\n]+)>/gm;
     let m: RegExpExecArray | null;
-    while ((m = depRx.exec(text))) {
-      const target = m[1] ?? "";
-      if (!target) continue;
-      edges.push({ source: from, target });
+    while ((m = depRx.exec(source.text))) {
+      const rawTarget = m[1]?.trim().replace(/\\/g, "/");
+      if (!rawTarget) continue;
+      const normalized = rawTarget.replace(/\.(?:vit|vitl)$/i, "").replace(/^\.\//, "");
+      const relative = rawTarget.startsWith("./") || rawTarget.startsWith("../")
+        ? path.posix.normalize(path.posix.join(path.posix.dirname(source.id), normalized))
+        : normalized;
+      const candidates = targets.get(relative) ?? targets.get(normalized);
+      const target = candidates?.size === 1 ? candidates.values().next().value ?? `import:${rawTarget}` : `import:${rawTarget}`;
+      edges.push({ source: source.id, target });
       if (!nodeMap.has(target)) {
-        nodeMap.set(target, { id: target, file: "(virtual)", errors: 0 });
+        nodeMap.set(target, { id: target, file: "(unresolved import)", errors: 0 });
       }
       if (m[0].length === 0) depRx.lastIndex++;
     }
@@ -94,7 +110,9 @@ class ModuleGraphProvider implements vscode.WebviewViewProvider {
 }
 
 function html(data: GraphData): string {
-  const payload = JSON.stringify(data);
+  const payload = JSON.stringify(data).replace(/[<>&\u2028\u2029]/g, (character) => ({
+    "<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "\u2028": "\\u2028", "\u2029": "\\u2029",
+  })[character] ?? character);
   return `<!doctype html>
 <html>
 <head>
@@ -112,7 +130,7 @@ function html(data: GraphData): string {
 </head>
 <body>
   <div class="toolbar">
-    <label>Package <input id="packageFilter" type="text" placeholder="std/net or app/core"/></label>
+    <label>Module path <input id="packageFilter" type="text" placeholder="io/descriptor or app/core"/></label>
     <label><input id="errorsOnly" type="checkbox"/> errors only</label>
     <label><input id="orphansOnly" type="checkbox"/> orphans only</label>
     <button id="focusActive">focus active module</button>
@@ -203,9 +221,10 @@ function html(data: GraphData): string {
         const focus = state.focus && n.id === state.focus;
         const r = focus ? 8 : 6;
         const fill = n.errors > 0 ? "#d9534f" : (focus ? "#5bc0de" : "#7aa2f7");
-        return '<g class="node" data-id="'+n.id+'">'+
+        const safeId = String(n.id).replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[character]));
+        return '<g class="node" data-id="'+safeId+'">'+
           '<circle cx="'+n.x+'" cy="'+n.y+'" r="'+r+'" fill="'+fill+'"/>'+
-          '<text class="label" x="'+(n.x+8)+'" y="'+(n.y+3)+'">'+n.id+'</text>'+
+          '<text class="label" x="'+(n.x+8)+'" y="'+(n.y+3)+'">'+safeId+'</text>'+
           '</g>';
       }).join("");
       svg.innerHTML = edgesSvg + nodesSvg;
@@ -242,14 +261,11 @@ export function registerModuleGraphView(context: vscode.ExtensionContext): void 
     vscode.commands.registerCommand("vitte.moduleGraph.refresh", async () => provider.refresh()),
     vscode.commands.registerCommand("vitte.moduleGraph.openModule", async (moduleName: string) => {
       if (!moduleName) return;
-      const files = await vscode.workspace.findFiles("**/*.{vit,vitl,vitte}", "**/{node_modules,.git,out,dist,build}/**", 4000);
-      const modRx = new RegExp(`^\\s*(?:space|module)\\s+${rxEscape(moduleName)}\\b`, "m");
+      const files = await vscode.workspace.findFiles("**/*.{vit,vitl}", "**/{node_modules,.git,out,dist,build}/**", 4000);
       for (const uri of files) {
-        const doc = await vscode.workspace.openTextDocument(uri);
-        if (modRx.test(doc.getText())) {
-          await vscode.window.showTextDocument(doc, { preview: true });
-          return;
-        }
+        if (moduleId(uri) !== moduleName) continue;
+        await vscode.window.showTextDocument(uri, { preview: true });
+        return;
       }
     }),
   );

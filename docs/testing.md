@@ -21,7 +21,7 @@ npm run vsix:smoke
 
 Native DWARF runtime scenarios are experimental and are skipped by default. To run them, use `VITTE_RUN_NATIVE_DAP_TESTS=1 npm test` on Linux x86_64 / Ubuntu 24.04 with the audited Vitte compiler, LLDB and Expect installed. The adapter configuration tests remain part of the normal cross-platform suite.
 
-The VSIX smoke installs the artifact into an isolated profile and temporary workspace, then checks install, update, rollback, activation, editor-host workflows, shutdown and uninstall. The editor-host regression subset loads the installed `VitteStudio.vitte-studio` package while test code comes from `out/test`; it does not load the development extension. CI runs packaging and activation on Linux x64, macOS arm64 and Windows x64, with a separate Linux run at the declared VS Code minimum, 1.105.0. Advertised capability coverage and the VSIX smoke must pass before a release is ready.
+The VSIX smoke installs the artifact into an isolated profile and temporary workspace, then checks install, update, rollback, activation, editor-host workflows, shutdown and uninstall. The editor-host regression subset loads the installed `VitteStudio.vitte-studio` package while test code comes from `out/test`; it does not load the development extension. The workflow is configured for Linux x64 and arm64, macOS x64 and arm64, Windows x64 and arm64, plus a separate Linux x64 run at the declared VS Code minimum, 1.105.0. Each platform row remains partial until its GitHub Actions job records a green run. Compiler and debugger support are separate claims from extension-host activation. Advertised capability coverage and the VSIX smoke must pass before a release is ready.
 
 ## Add a language-server capability
 
@@ -53,7 +53,7 @@ For source-changing behavior, test both the returned edits and the exact text th
 
 Use small source fixtures with readable names. Keep a valid baseline and an invalid/incomplete baseline, then add focused files for imports, multiple modules, edits, Unicode or other feature-specific cases. Test UTF-8 compiler byte spans against LSP UTF-16 ranges around multibyte characters. Tests that change source must prove unrelated comments, strings and shadowed symbols remain unchanged.
 
-The platform matrix currently claims extension packaging/activation support on Linux x64, macOS arm64 and Windows x64. Compiler, formatter and debugger support are separate capability-matrix claims and must not be inferred from extension activation. Keep platform-specific paths, executable permissions, environment and process-shutdown checks in the platform suites. Use an installed VS Code profile and a VSIX outside the checkout for release packaging evidence.
+The workflow covers extension packaging and activation on Linux x64/arm64, macOS x64/arm64 and Windows x64/arm64. These configured jobs do not certify a platform until they pass. Compiler, formatter and debugger support are separate capability-matrix claims and must not be inferred from extension activation. Keep platform-specific paths, executable permissions, environment and process-shutdown checks in the platform suites. Use an installed VS Code profile and a VSIX outside the checkout for release packaging evidence.
 
 ## Screenshots and short demos
 

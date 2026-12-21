@@ -147,12 +147,12 @@ async function createNewModule(): Promise<void> {
     void vscode.window.showErrorMessage("Invalid module path. Use slash-separated identifiers (letters, digits, underscore).");
     return;
   }
-  const file = path.join(ws, "src", `${rel}.vit`);
+  const file = path.join(ws, `${rel}.vitl`);
   if (!isSafeChildPath(ws, file)) {
     void vscode.window.showErrorMessage("Invalid module path.");
     return;
   }
-  const wrote = await writeWithOverwriteConfirm(file, `space ${rel};\n\npub proc run() -> i32 {\n  return 0;\n}\n`);
+  const wrote = await writeWithOverwriteConfirm(file, `proc run() -> i32\n    return 0\n`);
   if (!wrote) return;
   await generateWorkspaceVscodeFiles(ws);
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
@@ -175,20 +175,20 @@ async function createNewPackage(): Promise<void> {
     void vscode.window.showErrorMessage("Invalid package path.");
     return;
   }
-  await ensureDir(path.join(dir, "src"));
-  const modFile = path.join(dir, "src", "lib.vit");
-  const pkgPath = name;
+  await ensureDir(dir);
+  const modFile = path.join(dir, "lib.vitl");
   const wrote = await writeWithOverwriteConfirm(
     modFile,
-    `space ${pkgPath};\n\npub proc ready() -> bool {\n  return true;\n}\n`,
+    `proc ready() -> Bool\n    return true\n`,
   );
   if (!wrote) return;
+  await writeIfMissing(path.join(dir, "vitte.toml"), `schema-version = 1\n\n[package]\nname = "${name}"\nversion = "1.0.0"\ntype = "lib"\nmodule-root = "."\n\n[build]\nentry = "lib.vitl"\n`);
   await generateWorkspaceVscodeFiles(ws);
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(modFile));
   await vscode.window.showTextDocument(doc, { preview: false });
 }
 
-type DoctorTool = "check" | "lex" | "parse";
+type DoctorTool = "check";
 
 interface ToolRunResult {
   tool: DoctorTool;
@@ -337,13 +337,13 @@ function diagnosticsFromToolResult(ws: string, res: ToolRunResult): Map<string, 
 async function runTool(ws: string, tool: DoctorTool, runtime: Awaited<ReturnType<typeof locateVitteRuntime>>): Promise<ToolRunResult> {
   const current = vscode.window.activeTextEditor?.document.uri;
   const candidates = [
-    ...(current?.scheme === "file" && /\.(vit|vitl|vitte)$/i.test(current.fsPath) ? [current.fsPath] : []),
+    ...(current?.scheme === "file" && /\.(vit|vitl)$/i.test(current.fsPath) ? [current.fsPath] : []),
     path.join(ws, "src/main.vit"), path.join(ws, "main.vit"), path.join(ws, "examples/hello.vit"),
   ];
   let input: string | undefined;
   for (const candidate of candidates) if (await existsFile(candidate)) { input = candidate; break; }
   const cmd = runtime.cliPath ?? "vitte";
-  const args = [tool, "--diagnostic=json", "--no-color", ...(input ? [input] : [])];
+  const args = ["--diagnostic-format=json", "--color=never", tool, ...(input ? [input] : [])];
   if (!input) return { tool, cmd, args, code: 1, stdout: "", stderr: "Open a Vitte source file or create src/main.vit before running Doctor.", durationMs: 0 };
   const t0 = Date.now();
   return await new Promise<ToolRunResult>((resolve) => {
@@ -493,9 +493,7 @@ export function registerProjectAssistant(
     vscode.commands.registerCommand("vitte.doctor", async () => runDoctor(output)),
     vscode.commands.registerCommand("vitte.doctor.runTool", async (tool?: string) => {
       const t = String(tool ?? "").toLowerCase();
-      if (t === "check" || t === "lex" || t === "parse") {
-        await runDoctor(output, t);
-      }
+      if (t === "check") await runDoctor(output, t);
     }),
     vscode.commands.registerCommand("vitte.benchExtensionCi", async () => {
       await runExtensionBench(getClient, output, getActivationMs());

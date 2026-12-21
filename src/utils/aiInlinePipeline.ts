@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Worker } from "node:worker_threads";
 import * as vscode from "vscode";
+import { COMPILER_KEYWORDS } from "../generated/vitteLanguageFacts";
 
 interface Chunk {
   id: string;
@@ -99,7 +100,7 @@ export class AiInlinePipeline {
   async initialize(): Promise<void> {
     if (!this.opts.enabled) return;
     if (this.opts.useWorkerIndexing) this.ensureWorker();
-    const files = await vscode.workspace.findFiles("**/*.{vit,vitte,vitl}", "**/{node_modules,.git,out,dist,build,target}/**", 5000);
+    const files = await vscode.workspace.findFiles("**/*.{vit,vitl}", "**/{node_modules,.git,out,dist,build,target}/**", 5000);
     for (const uri of files) {
       try {
         const text = await fs.promises.readFile(uri.fsPath, "utf8");
@@ -249,11 +250,12 @@ export class AiInlinePipeline {
       ...top.map((c, index) => `--- related source ${index + 1}\n${c.text.slice(0, 700)}`),
     ].join("\n");
     const safeContext = this.opts.redactSecrets ? redactSensitive(context) : context;
+    const safeLeft = this.opts.redactSecrets ? redactSensitive(cursorContext) : cursorContext;
 
     let backendCandidates: string[] = [];
     if (this.opts.backendEnabled && this.opts.backendUrl.trim().length > 0 && this.canUseBackend()) {
       this.stats.backendRequests += 1;
-      backendCandidates = await this.fetchBackendCandidates(safeContext, cursorContext);
+      backendCandidates = await this.fetchBackendCandidates(safeContext, safeLeft);
     }
 
     const merged = this.rankAndFilter(localCandidates, backendCandidates, left);
@@ -412,9 +414,9 @@ function postProcessCandidate(text: string, left: string): string {
   const oParen = (left.match(/\(/g) ?? []).length;
   const cParen = (left.match(/\)/g) ?? []).length;
   if (oParen > cParen && !out.includes(")")) out += ")";
-  const oBrace = (left.match(/\{/g) ?? []).length;
-  const cBrace = (left.match(/\}/g) ?? []).length;
-  if (oBrace > cBrace && !out.includes("}")) out += "\n}";
+  const oBracket = (left.match(/\[/g) ?? []).length;
+  const cBracket = (left.match(/\]/g) ?? []).length;
+  if (oBracket > cBracket && !out.includes("]")) out += "]";
   return out;
 }
 
@@ -431,7 +433,7 @@ function isNoisyCandidate(text: string): boolean {
   const t = text.trim();
   if (t.length === 0) return true;
   if (/^(.)\1{5,}$/.test(t)) return true;
-  if (t === "{}" || t === "()" || t === "[]") return true;
+  if (t === "()" || t === "[]") return true;
   return false;
 }
 
@@ -446,12 +448,8 @@ function relevanceScore(candidate: string, left: string): number {
 
 function extractSymbols(text: string): Set<string> {
   const out = new Set<string>();
-  for (const m of text.matchAll(/\b(?:let|const|fn|proc|test|type|enum|struct)\s+([A-Za-z_][A-Za-z0-9_]*)/g)) {
+  for (const m of text.matchAll(/\b(?:(?:extern\s+)?proc|struct|const|mut)\s+([A-Za-z_][A-Za-z0-9_]*)/g)) {
     if (m[1]) out.add(m[1]);
-  }
-  for (const m of text.matchAll(/\b([A-Z][A-Za-z0-9_]*)::([A-Z][A-Za-z0-9_]*)/g)) {
-    if (m[1]) out.add(m[1]);
-    if (m[2]) out.add(m[2]);
   }
   return out;
 }
@@ -507,7 +505,7 @@ function extractImportTargets(document: vscode.TextDocument): string[] {
   const maxLines = Math.min(document.lineCount, 300);
   for (let i = 0; i < maxLines; i += 1) {
     const t = document.lineAt(i).text.trim();
-    const m = /^(?:import|use|pull)\s+([A-Za-z_][\w./:]*)/.exec(t);
+    const m = /^#import\s*<([^>]+)>/.exec(t);
     if (m?.[1]) out.push(m[1]);
   }
   return out;
@@ -542,6 +540,4 @@ function percentile(xs: number[], q: number): number {
   return s[i] ?? 0;
 }
 
-const KEYWORDS = new Set([
-  "if", "else", "for", "while", "match", "let", "const", "return", "break", "continue", "fn", "proc", "test", "import", "export", "type", "enum", "struct",
-]);
+const KEYWORDS = new Set<string>(COMPILER_KEYWORDS);

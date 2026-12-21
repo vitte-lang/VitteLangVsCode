@@ -101,12 +101,21 @@ function spanOffsets(raw: unknown, text: string, bytes: Buffer, defaultSource?: 
   const range = record(value.range);
   const lspStart = record(range.start);
   const lspEnd = record(range.end);
-  if (number(lspStart.line) !== undefined && number(lspStart.character) !== undefined
-      && number(lspEnd.line) !== undefined && number(lspEnd.character) !== undefined) {
+  const startLine = number(lspStart.line);
+  const endLine = number(lspEnd.line);
+  const startCharacter = number(lspStart.character);
+  const endCharacter = number(lspEnd.character);
+  const startColumn = number(lspStart.column);
+  const endColumn = number(lspEnd.column);
+  if (startLine !== undefined && endLine !== undefined
+      && (startCharacter !== undefined || startColumn !== undefined)
+      && (endCharacter !== undefined || endColumn !== undefined)) {
+    // LSP ranges use zero-based `character`; the native CLI JSON contract uses
+    // one-based `line` and `column` coordinates.
     return {
       source,
-      start: offsetAt(text, number(lspStart.line)!, number(lspStart.character)!),
-      end: offsetAt(text, number(lspEnd.line)!, number(lspEnd.character)!),
+      start: offsetAt(text, startLine - (startCharacter === undefined ? 1 : 0), (startCharacter ?? startColumn!) - (startCharacter === undefined ? 1 : 0)),
+      end: offsetAt(text, endLine - (endCharacter === undefined ? 1 : 0), (endCharacter ?? endColumn!) - (endCharacter === undefined ? 1 : 0)),
     };
   }
 
@@ -274,7 +283,7 @@ export function normalizeCompilerDiagnostics(payload: unknown, text: string, fil
     const item = record(raw);
     const data = record(item.data);
     const position = record(data.position ?? item.position ?? item.location);
-    const source = string(position.source) ?? string(position.uri) ?? string(item.sourcePath);
+    const source = string(position.source) ?? string(position.uri) ?? string(item.sourcePath) ?? string(item.file);
     if (!sourceMatches(source, file, cwd)) continue;
 
     const hasByteSpan = (number(position.start_byte) ?? number(position.startByte)) !== undefined
@@ -309,7 +318,15 @@ export function normalizeCompilerDiagnostics(payload: unknown, text: string, fil
     const span = hasByteSpan ? explicitSpan : lspSpan ?? explicitSpan;
     if (!span) continue;
     const start = Math.max(0, Math.min(span.start, text.length));
-    const end = Math.max(start, Math.min(span.end, text.length));
+    let end = Math.max(start, Math.min(span.end, text.length));
+    // The current CLI sometimes marks an unknown object with a zero-width
+    // range at the token start. Expand only when its diagnostic message names
+    // the identifier immediately at that exact offset.
+    if (end === start) {
+      const unknownObject = /^Unknown object ['"`]([A-Za-z_][A-Za-z0-9_]*)['"`]/i.exec(string(item.message) ?? '');
+      const symbol = unknownObject?.[1];
+      if (symbol && text.startsWith(symbol, start)) end += symbol.length;
+    }
     const reportedByteStart = number(position.start_byte) ?? number(position.startByte);
     const byteDelta = lspSpan && reportedByteStart !== undefined
       ? lspSpan.start - utf16Offset(bytes, reportedByteStart)

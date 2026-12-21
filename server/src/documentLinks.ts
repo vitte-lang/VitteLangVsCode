@@ -2,21 +2,20 @@ import { DocumentLink, Range } from "vscode-languageserver/node";
 import type { TextDocument } from "vscode-languageserver-textdocument";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { maskNonCode } from "./lexical.js";
 import { resolveModuleFiles, type CompletionEnvironment } from "./moduleResolver.js";
 
 export async function provideDocumentLinks(doc: TextDocument, environment: CompletionEnvironment): Promise<DocumentLink[]> {
   const text = doc.getText();
-  const code = maskNonCode(text);
   const roots = [...(environment.workspaceRoots ?? []), environment.projectRoot, ...(environment.modulePaths ?? [])]
     .filter((root): root is string => Boolean(root))
     .map((root) => path.resolve(root));
   const links: DocumentLink[] = [];
-  const imports = /\buse\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)/g;
-  for (const match of code.matchAll(imports)) {
-    const modulePath = match[1];
-    if (!modulePath || match.index === undefined) continue;
-    const start = match.index + match[0].indexOf(modulePath);
+  const imports = /^\s*#import\s*<([^<>\r\n]+)>\s*$/gm;
+  for (const match of text.matchAll(imports)) {
+    const capturedPath = match[1];
+    const modulePath = capturedPath?.trim();
+    if (!capturedPath || !modulePath || match.index === undefined) continue;
+    const start = match.index + match[0].indexOf("<") + 1 + capturedPath.indexOf(modulePath);
     const candidates = await resolveModuleFiles(modulePath, doc.uri, environment);
     const local = candidates.filter((candidate) => {
       if (!candidate.startsWith("file:")) return roots.some((root) => isWithin(root, candidate));

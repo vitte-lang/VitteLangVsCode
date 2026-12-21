@@ -10,7 +10,7 @@ const { redactLogText } = require('../out/utils/logRedaction');
 const { spawnManaged, stopManagedProcesses } = require('../out/utils/managedProcesses');
 const extensionRoot = path.resolve(__dirname, '..');
 const repo = findCompilerRepository(extensionRoot);
-const nativeCompiler = repo && path.join(repo, 'build/bin', process.platform === 'win32' ? 'vitte.exe' : 'vitte');
+const nativeCompiler = repo && path.join(repo, '.bin', process.platform === 'win32' ? 'vitte.exe' : 'vitte');
 
 function temporaryProject(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-project-'));
@@ -20,16 +20,16 @@ function temporaryProject(t) {
 
 test('compiler checkout detection works from nested folders without selecting a seed', (t) => {
   const root = temporaryProject(t);
-  for (const file of ['Makefile', 'grammar/vitte.ebnf', 'src/bootstrap/cli/command_spec.def']) {
+  for (const file of ['Makefile', 'syntax/grammar.ebnf', 'src/main.c']) {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), '');
   }
   const nested = path.join(root, 'vscode', 'extension');
   assert.equal(findCompilerRepository(nested), root);
-  assert.equal(workspaceBinaryRoots([nested])[0], path.join(root, 'build/bin'));
+  assert.equal(workspaceBinaryRoots([nested])[0], path.join(root, '.bin'));
   assert.equal(findCompilerRepository(path.dirname(root)), undefined);
-  assert.equal(expandToolPath('${workspaceFolder}/build/bin/vitte', root), path.join(root, 'build/bin/vitte'));
-  assert.equal(expandToolPath('build/bin/vitte', root), path.join(root, 'build/bin/vitte'));
+  assert.equal(expandToolPath('${workspaceFolder}/.bin/vitte', root), path.join(root, '.bin/vitte'));
+  assert.equal(expandToolPath('.bin/vitte', root), path.join(root, '.bin/vitte'));
   assert.equal(resolveProjectRoot('app', root), path.join(root, 'app'));
   assert.equal(resolveProjectRoot('', root), root);
 });
@@ -41,13 +41,12 @@ test('project detection follows the nearest native CLI config and keeps workspac
   const alpha = path.join(workspace, 'alpha');
   const beta = path.join(workspace, 'beta');
   for (const project of [alpha, beta]) fs.mkdirSync(path.join(project, 'src'), { recursive: true });
-  fs.mkdirSync(path.join(alpha, '.vitte'), { recursive: true });
-  fs.writeFileSync(path.join(alpha, '.vitte', 'config'), 'profile = "release"\n');
+  fs.writeFileSync(path.join(alpha, 'vitte.toml'), PROJECT_CONFIG);
   const alphaFile = path.join(alpha, 'src', 'main.vit');
   const betaFile = path.join(beta, 'src', 'main.vit');
-  fs.writeFileSync(alphaFile, 'proc main() {}\n');
-  fs.writeFileSync(betaFile, 'proc main() {}\n');
-  assert.deepEqual(detectVitteProject(alphaFile), { root: alpha, configFile: path.join(alpha, '.vitte', 'config') });
+  fs.writeFileSync(alphaFile, 'proc main()\n    println("alpha")\n');
+  fs.writeFileSync(betaFile, 'proc main()\n    println("beta")\n');
+  assert.deepEqual(detectVitteProject(alphaFile), { root: alpha, configFile: path.join(alpha, 'vitte.toml') });
   assert.equal(resolveProjectRoot('', workspace, alphaFile), alpha);
   assert.equal(resolveProjectRoot('', workspace, betaFile), workspace, 'the workspace root config applies when no closer project file exists');
   assert.equal(resolveProjectRoot('beta', workspace, alphaFile), beta, 'an explicit folder root takes precedence over discovered config');
@@ -100,15 +99,16 @@ test('compiler repository Make workflows are explicit; Check and Build use the a
 test('application commands use canonical CLI options and isolate editor output', (t) => {
   const root = temporaryProject(t);
   const input = path.join(root, 'src/main.vit');
-  const command = projectCommand({ root, compiler: 'vitte', action: 'build', input, profile: 'dev', incremental: true });
-  assert.deepEqual(command.args.slice(0, 4), ['compile', input, '--profile=debug', '--incremental']);
+  const command = projectCommand({ root, compiler: 'vitte', action: 'build', input });
+  assert.deepEqual(command.args.slice(0, 2), ['build', input]);
+  assert.equal(command.args[2], '--output');
   assert.equal(command.outputDir, path.join(root, 'build/vscode'));
+  assert.throws(() => projectCommand({ root, compiler: 'vitte', action: 'build', input, profile: 'release' }), /do not support compiler profiles/);
+  assert.throws(() => projectCommand({ root, compiler: 'vitte', action: 'build', input, incremental: true }), /does not support incremental compilation/);
   assert.equal(projectCommand({ root, compiler: 'vitte', action: 'clean' }).outputDir, path.join(root, 'build/vscode'));
-  const check = projectCommand({ root, compiler: 'vitte', action: 'check', input, target: 'x86_64-unknown-linux-gnu', args: ['--quiet'], modulePaths: ['modules'] });
-  assert.deepEqual(check.args, ['check', input, '--target=x86_64-unknown-linux-gnu', '--quiet']);
+  const check = projectCommand({ root, compiler: 'vitte', action: 'check', input, target: 'x86_64-apple-darwin', modulePaths: ['modules'] });
+  assert.deepEqual(check.args, ['check', input, '--target=x86_64-apple-darwin']);
   assert.ok(check.env.VITTE_MODULE_PATH.split(path.delimiter).includes(path.join(root, 'modules')));
-  const withManifest = projectCommand({ root, compiler: 'vitte', action: 'check', input, manifestPath: 'config/custom.toml' });
-  assert.ok(withManifest.args.includes(`--manifest-path=${path.join(root, 'config/custom.toml')}`));
   const run = projectCommand({ root, compiler: 'vitte', action: 'run', input, programArgs: ['hello world', '--flag'] });
   assert.deepEqual(run.args.slice(-3), ['--', 'hello world', '--flag']);
   assert.equal(compilerProfile('bench'), 'release');
@@ -129,9 +129,9 @@ test('workspace scaffolding uses scoped Vitte tasks and verified launch template
   assert.equal(launch.program, '${workspaceFolder}/build/vscode/${fileBasenameNoExtension}');
   assert.equal(launch.nativeBackend, true);
   assert.equal(config.launch.configurations.some(item => item.request === 'attach'), true);
-  assert.ok(!PROJECT_CONFIG.includes('[build]'));
-  assert.ok(projectSource('demo').includes('proc main() -> int'));
-  assert.ok(projectSource('demo').includes('return 0;'));
+  assert.ok(PROJECT_CONFIG.includes('[build]'));
+  assert.ok(projectSource('demo').includes('proc main()'));
+  assert.ok(projectSource('demo').includes('println("Hello from Vitte")'));
 });
 
 test('generated repository tasks defer to folder-scoped compiler and Make capabilities', { skip: !repo }, () => {
@@ -160,18 +160,17 @@ test('contributed Vitte task matcher captures compiler severity, code and source
 });
 
 test('native JSON diagnostics translate UTF-8 bytes to UTF-16 and exclude imported files', () => {
-  const text = '// café 😀\nreturn missing;';
+  const text = '# café 😀\nproc main()\n    println(missing)\n';
   const start = text.indexOf('missing');
-  const position = { source: 'main.vit', start_byte: Buffer.byteLength(text.slice(0, start)), end_byte: Buffer.byteLength(text.slice(0, start + 7)) };
-  const payload = { schema: 'vitte-diagnostics', version: 1, diagnostics: [
-    { code: 'E0401', severity: 'error', message: 'unknown symbol', position },
-    { code: 'E0401', position: { ...position, source: 'imported.vit' } },
+  const payload = { schemaVersion: 1, diagnostics: [
+    { code: 'E0501', severity: 'error', message: "Unknown object 'missing'", file: '/tmp/main.vit', range: { start: { line: 3, column: 13 }, end: { line: 3, column: 13 } } },
+    { code: 'E0501', file: '/tmp/imported.vit', range: { start: { line: 3, column: 13 }, end: { line: 3, column: 13 } } },
   ] };
   const result = normalizeCompilerDiagnostics(payload, text, '/tmp/main.vit', '/tmp');
   assert.equal(result.length, 1);
   assert.equal(result[0].start, start);
   assert.equal(text.slice(result[0].start, result[0].end), 'missing');
-  assert.equal(result[0].code, 'E0401');
+  assert.equal(result[0].code, 'E0501');
   assert.equal(normalizeCompilerDiagnostics({ diagnostics: [{ start: 1, end: 3 }] }, text, '/tmp/main.vit', '/tmp')[0].end, 3);
 });
 
@@ -181,8 +180,8 @@ test('new project config and source pass the actual Vitte compiler', { skip: !na
   fs.writeFileSync(source, projectSource('editor_project'));
   fs.writeFileSync(path.join(root, 'vitte.toml'), PROJECT_CONFIG);
   fs.mkdirSync(path.join(root, 'generated'));
-  const checkPlan = projectCommand({ root, compiler: nativeCompiler, action: 'check', currentFileOnly: true, input: source, manifestPath: 'vitte.toml', modulePaths: ['generated'] });
-  const checked = spawnSync(checkPlan.bin, [...checkPlan.args, '--diagnostic=json'], { cwd: checkPlan.cwd, env: checkPlan.env, encoding: 'utf8', timeout: 10000 });
+  const checkPlan = projectCommand({ root, compiler: nativeCompiler, action: 'check', currentFileOnly: true, input: source, modulePaths: ['generated'] });
+  const checked = spawnSync(checkPlan.bin, ['--diagnostic-format=json', '--color=never', ...checkPlan.args], { cwd: checkPlan.cwd, env: checkPlan.env, encoding: 'utf8', timeout: 10000 });
   assert.equal(checked.status, 0, checked.stdout + checked.stderr);
   const compilePlan = projectCommand({ root, compiler: nativeCompiler, action: 'build', input: source });
   fs.mkdirSync(compilePlan.outputDir, { recursive: true });
@@ -193,48 +192,48 @@ test('new project config and source pass the actual Vitte compiler', { skip: !na
   assert.equal(executed.status, 0, executed.error?.message ?? executed.stderr ?? 'compiled program returned a non-zero status');
 });
 
-test('packaged snippets expand to syntax accepted by the active Vitte parser', { skip: !nativeCompiler || !fs.existsSync(nativeCompiler) }, (t) => {
+test('packaged snippets expand to source accepted by the active Vitte compiler', { skip: !nativeCompiler || !fs.existsSync(nativeCompiler) }, (t) => {
   const snippets = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'snippets/vitte.json'), 'utf8'));
   const temporary = temporaryProject(t);
-  const statementPrefixes = new Set(['asm', 'assert', 'break', 'continue', 'defer', 'elif', 'for', 'if', 'ife', 'let', 'letm', 'loop', 'match', 'return', 'set', 'unsafe', 'while']);
-  const expand = (body) => body.replace(/\$\{\d+:([^{}]*)\}|\$\{\d+\}|\$(\d+)/g, (_match, defaultValue) => defaultValue ?? '');
+  const statementPrefixes = new Set(['const', 'mut', 'if', 'if_else', 'elif', 'while', 'for', 'array4', 'slice', 'pointer', 'println', 'printn']);
+  const expand = (body) => body
+    .replace(/\$\{\d+:([^{}]*)\}/g, (_match, defaultValue) => defaultValue)
+    .replace(/\$\{\d+\}/g, 'value')
+    .replace(/\$0/g, 'println("ok")');
 
-  for (const snippet of Object.values(snippets)) {
+  for (const [name, snippet] of Object.entries(snippets)) {
     let source = expand(snippet.body.join('\n'));
-    if (statementPrefixes.has(snippet.prefix)) {
-      if (snippet.prefix === 'break' || snippet.prefix === 'continue') {
-        source = `proc __snippet() { loop {\n${source}\n} }`;
-      } else if (snippet.prefix === 'elif') {
-        source = `proc __snippet() { if false {}\n${source}\n}`;
-      } else {
-        source = `proc __snippet() {\n${source}\n}`;
-      }
-    } else if (['attr', 'blockcomment', 'doc'].includes(snippet.prefix)) {
-      source += '\nproc __snippet() {}';
+    if (['if', 'if_else', 'elif', 'while'].includes(snippet.prefix)) source = source.replace(/condition/g, 'true');
+    if (['println', 'printn'].includes(snippet.prefix)) source = source.replace(/\bvalue\b/g, '1');
+    if (snippet.prefix === 'elif') source = `if false\n    println("no")\n${source}`;
+    if (statementPrefixes.has(snippet.prefix) && !/^proc\s+/m.test(source)) {
+      source = `proc __snippet()\n    ${source.replace(/\n/g, '\n    ')}\n`;
+    } else if (snippet.prefix !== 'main' && !/^proc\s+main\b/m.test(source)) {
+      source += '\nproc main()\n    return\n';
     }
-    if (!['module', 'space'].includes(snippet.prefix)) source = `space __snippet;\n${source}`;
     const file = path.join(temporary, `${snippet.prefix}.vit`);
     fs.writeFileSync(file, `${source}\n`, 'utf8');
-    const parsed = spawnSync(nativeCompiler, ['parse', '--no-color', file], {
+    const checked = spawnSync(nativeCompiler, ['--diagnostic-format=json', '--color=never', 'check', file], {
       cwd: temporary,
       encoding: 'utf8',
       timeout: 10000,
+      env: { ...process.env, VITTE_MODULE_PATH: [path.join(repo, 'package'), process.env.VITTE_MODULE_PATH].filter(Boolean).join(path.delimiter) },
     });
-    assert.equal(parsed.status, 0, `${snippet.description} (${snippet.prefix}) is not accepted by the active parser:\n${parsed.stdout}${parsed.stderr}`);
+    assert.equal(checked.status, 0, `${name} (${snippet.prefix}) is not accepted by the active compiler:\n${checked.stdout}${checked.stderr}`);
   }
 });
 
 test('real compiler diagnostic envelopes identify the correct Unicode source span', { skip: !nativeCompiler || !fs.existsSync(nativeCompiler) }, (t) => {
   const root = temporaryProject(t);
   const file = path.join(root, 'main.vit');
-  const text = '// français 😀\nspace editor;\nproc main() -> int { return missing_value; }\n';
+  const text = '# français 😀\nproc main()\n    println(missing_value)\n';
   fs.writeFileSync(file, text);
-  const run = spawnSync(nativeCompiler, ['check', '--diagnostic=lsp', '--no-color', file], { cwd: root, encoding: 'utf8', timeout: 10000 });
-  assert.equal(run.status, 1, run.stdout + run.stderr);
+  const run = spawnSync(nativeCompiler, ['--diagnostic-format=json', '--color=never', 'check', file], { cwd: root, encoding: 'utf8', timeout: 10000 });
+  assert.notEqual(run.status, 0, run.stdout + run.stderr);
   const payload = JSON.parse(run.stdout || run.stderr);
-  assert.ok(Array.isArray(payload), JSON.stringify(payload));
+  assert.ok(Array.isArray(payload.diagnostics), JSON.stringify(payload));
   const diagnostics = normalizeCompilerDiagnostics(payload, text, file, root);
-  const unknown = diagnostics.find(diagnostic => diagnostic.code === 'E0401');
+  const unknown = diagnostics.find(diagnostic => diagnostic.code === 'E0501');
   assert.ok(unknown, JSON.stringify(payload));
   assert.equal(text.slice(unknown.start, unknown.end), 'missing_value');
 });

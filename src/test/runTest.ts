@@ -62,8 +62,8 @@ async function main(): Promise<void> {
   const testExtensions = path.join(testProfileRoot, "e");
   await fs.mkdir(path.dirname(hostSourcePath), { recursive: true });
   await fs.mkdir(path.dirname(hostSettingsPath), { recursive: true });
-  await fs.writeFile(path.join(hostProjectPath, "vitte.toml"), '[project]\nname = "editor-host-test"\n', "utf8");
-  await fs.writeFile(hostSourcePath, "proc main() -> int {\n    give 0;\n}\n", "utf8");
+  await fs.writeFile(path.join(hostProjectPath, "vitte.toml"), 'schema-version = 1\n\n[package]\nname = "editor-host-test"\nversion = "1.0.0"\ntype = "bin"\n\n[build]\nentry = "src/main.vit"\n', "utf8");
+  await fs.writeFile(hostSourcePath, "proc main()\n    return 0\n", "utf8");
   await fs.writeFile(hostSettingsPath, JSON.stringify({ "vitte.compiler.path": process.execPath }, null, 2) + "\n", "utf8");
   await fs.writeFile(workspaceFile, JSON.stringify({
     folders: [

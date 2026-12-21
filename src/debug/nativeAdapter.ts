@@ -39,7 +39,6 @@ interface LaunchArguments extends JsonObject {
   env?: unknown;
   compilerArgs?: unknown;
   target?: unknown;
-  manifestPath?: unknown;
   stopOnEntry?: unknown;
 }
 
@@ -168,7 +167,7 @@ function quoteLldb(value: string): string {
 }
 
 function isVitteSource(program: string): boolean {
-  return /\.(vit|vitl|vitte)$/i.test(program);
+  return /\.(vit|vitl)$/i.test(program);
 }
 
 function compilerPath(): string {
@@ -350,10 +349,9 @@ async function compileProgram(program: string, cwd: string, env: NodeJS.ProcessE
   const compilerArgs = Array.isArray(launch.compilerArgs)
     ? launch.compilerArgs.filter((argument): argument is string => typeof argument === 'string')
     : [];
-  const args = ['compile', '--debug-info', '--line-directives'];
-  if (typeof launch.manifestPath === 'string' && launch.manifestPath.trim()) args.push(`--manifest-path=${launch.manifestPath}`);
+  const args = ['build', '-g1', '--output', target];
   if (typeof launch.target === 'string' && launch.target.trim()) args.push(`--target=${launch.target.trim()}`);
-  args.push(...compilerArgs, program, '-o', target);
+  args.push(...compilerArgs, program);
   await new Promise<void>((resolve, reject) => {
     const compiler = spawn(
       compilerPath(),
@@ -645,7 +643,7 @@ async function installBreakpoints(requested: unknown[], requestedPath: string | 
       response.push({
         verified: false,
         line,
-        message: 'LLDB found no DWARF line entry here. Rebuild with Vitte: Build (which enables debug information) or compile with --debug-info.',
+        message: 'LLDB found no DWARF line entry here. Rebuild the program with `vitte build -g1` before debugging.',
       });
       continue;
     }

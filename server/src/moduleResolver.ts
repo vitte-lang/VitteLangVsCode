@@ -31,9 +31,9 @@ export interface ImportedCompletionSymbol {
   uri: string;
   procedure?: ProcedureSymbol;
   type?: TypeSymbol;
-  kind: "procedure" | "form" | "pick" | "trait" | "type" | "opaque" | "constant";
+  kind: "procedure" | "struct" | "form" | "pick" | "trait" | "type" | "opaque" | "constant" | "variable";
   documentation?: string;
-  constantType?: string;
+  valueType?: string;
   location?: Location;
   memberLocations?: Record<string, Location>;
 }
@@ -64,19 +64,26 @@ interface ModuleFileSnapshot {
   document: TextDocument;
   procedures: ProcedureSymbol[];
   types: TypeSymbol[];
-  constants: ModuleConstant[];
+  globals: ModuleGlobal[];
 }
 
-interface ModuleConstant {
+interface ModuleGlobal {
   name: string;
   nameStart: number;
+  kind: "constant" | "variable";
   type?: string;
   documentation?: string;
 }
 
-interface UseImport {
+export interface VitteImportPathReference {
   modulePath: string;
-  suffix: string;
+  rawPath: string;
+  start: number;
+  end: number;
+}
+
+interface VitteImport {
+  modulePath: string;
 }
 
 const MODULE_FILE_CACHE = new Map<string, ModuleFileSnapshot>();
@@ -103,7 +110,7 @@ export async function listModulePathCandidates(
       const isDirectory = entry.isDirectory();
       if (entry.isFile()) {
         const extension = path.extname(name).toLowerCase();
-        if (![".vit", ".vitl", ".vitte"].includes(extension)) continue;
+        if (![".vit", ".vitl"].includes(extension)) continue;
         name = path.basename(name, extension);
       } else if (isDirectory) {
         if (!(await directoryContainsVitteModule(path.join(directory, entry.name)))) continue;
@@ -132,42 +139,17 @@ export async function importedCompletionModel(
 ): Promise<ImportedCompletionModel> {
   const source = document.getText();
   const code = maskNonCode(source);
-  const imports = parseUseImports(source, code);
+  const imports = parseVitteImports(code);
   const symbols = new Map<string, ImportedCompletionSymbol>();
-  const modules = new Map<string, ImportedModuleAlias>();
 
   for (const imported of imports) {
     const snapshot = await readModule(imported.modulePath, document.uri, environment);
     if (!snapshot) continue;
-    const aliasMatch = /^\s*as\s+([A-Za-z_]\w*)/.exec(imported.suffix);
-    if (aliasMatch?.[1]) {
-      modules.set(aliasMatch[1], { alias: aliasMatch[1], modulePath: imported.modulePath, uri: snapshot.uri });
-      continue;
-    }
-    const glob = /^\s*::\s*\*/.test(imported.suffix);
-    const group = /^\s*::\s*\{([\s\S]*)\}/.exec(imported.suffix)?.[1];
-    if (group !== undefined) {
-      const itemSpecs = parseImportItems(group);
-      for (const spec of itemSpecs) {
-        if (spec.nestedPath) {
-          const nestedPath = `${imported.modulePath}::${spec.nestedPath}`;
-          const nested = await readModule(nestedPath, document.uri, environment);
-          if (nested) addModuleExports(symbols, nested, nestedPath, spec.aliases);
-        } else {
-          addModuleExports(symbols, snapshot, imported.modulePath, spec.aliases);
-        }
-      }
-      continue;
-    }
-    if (glob) {
-      addModuleExports(symbols, snapshot, imported.modulePath);
-      continue;
-    }
-    const namespaceName = imported.modulePath.split(/::|\//).pop();
-    if (namespaceName) modules.set(namespaceName, { alias: namespaceName, modulePath: imported.modulePath, uri: snapshot.uri });
+    // Current Vitte imports expose declarations from the imported module directly.
+    addModuleExports(symbols, snapshot, imported.modulePath);
   }
 
-  return { symbols: Array.from(symbols.values()), modules: Array.from(modules.values()) };
+  return { symbols: Array.from(symbols.values()), modules: [] };
 }
 
 export async function readModuleExports(
@@ -184,13 +166,12 @@ export async function readModuleExports(
 
 export function importPosition(text: string, offset: number): { parentPath: string; partialName: string; segmentStart: number; segmentEnd: number } | undefined {
   const code = maskNonCode(text);
-  const useStart = code.lastIndexOf("use", offset);
-  if (useStart < 0 || code.slice(useStart, offset).includes(";")) return undefined;
-  const prefix = code.slice(useStart, offset);
-  const match = /^use\s+([A-Za-z0-9_:/.-]*)$/.exec(prefix);
+  const lineStart = code.lastIndexOf("\n", offset) + 1;
+  const prefix = code.slice(lineStart, offset);
+  const match = /^\s*#import\s*<([^<>\r\n]*)$/.exec(prefix);
   if (!match) return undefined;
   const raw = match[1] ?? "";
-  const pathStart = useStart + prefix.indexOf(raw);
+  const pathStart = lineStart + prefix.indexOf(raw);
   const hasTrailingSeparator = /(?:::|\/)$/.test(raw);
   const segments = raw.split(/::|\//).filter((segment, index, all) => segment || index < all.length - 1);
   const partialName = hasTrailingSeparator ? "" : (segments.pop() ?? "");
@@ -205,20 +186,30 @@ export function importPosition(text: string, offset: number): { parentPath: stri
   return { parentPath, partialName, segmentStart, segmentEnd: offset + rightSegmentLength };
 }
 
-export function importItemPosition(text: string, offset: number): { modulePath: string; partialName: string; segmentStart: number; segmentEnd: number } | undefined {
+export function vitteImportPathReferences(text: string): VitteImportPathReference[] {
   const code = maskNonCode(text);
-  const useStart = code.lastIndexOf("use", offset);
-  if (useStart < 0 || code.slice(useStart, offset).includes(";")) return undefined;
-  const prefix = code.slice(useStart, offset);
-  const match = /^use\s+([A-Za-z0-9_:/.-]+)::\s*\{([\s\S]*)$/.exec(prefix);
-  if (!match) return undefined;
-  const modulePath = match[1] ?? "";
-  const group = match[2] ?? "";
-  const partialName = /^[A-Za-z_]\w*$/.exec(group.slice(Math.max(0, group.lastIndexOf(",") + 1)).trim())?.[0] ?? "";
-  const end = code.indexOf("\n", offset);
-  const right = code.slice(offset, end < 0 ? code.length : end);
-  const rightSegmentLength = /^[A-Za-z_]\w*/.exec(right)?.[0].length ?? 0;
-  return { modulePath, partialName, segmentStart: offset - partialName.length, segmentEnd: offset + rightSegmentLength };
+  const result: VitteImportPathReference[] = [];
+  const declaration = /^\s*#import\s*<([^<>\r\n]+)>/gm;
+  let match: RegExpExecArray | null;
+  while ((match = declaration.exec(code))) {
+    const rawPath = match[1] ?? "";
+    const trimmed = rawPath.trim();
+    if (!trimmed) continue;
+    const trimOffset = rawPath.indexOf(trimmed);
+    const start = match.index + match[0].indexOf(rawPath) + trimOffset;
+    result.push({
+      modulePath: normalizeImportModulePath(trimmed),
+      rawPath: trimmed,
+      start,
+      end: start + trimmed.length,
+    });
+  }
+  return result;
+}
+
+export function formatVitteImportPath(modulePath: string, existingPath: string): string {
+  const separator = existingPath.includes("/") && !existingPath.includes("::") ? "/" : "::";
+  return modulePath.replace(/::/g, separator);
 }
 
 export function getModuleSearchRoots(uri: string, environment: CompletionEnvironment = {}): string[] {
@@ -291,7 +282,7 @@ export async function resolveModuleFiles(
   const resolved = new Map<string, string>();
   for (const root of getModuleSearchRoots(importerUri, environment)) {
     const base = path.join(root, relative);
-    for (const candidate of [`${base}.vit`, `${base}.vitl`, `${base}.vitte`, path.join(base, "mod.vit"), path.join(base, "mod.vitte")]) {
+    for (const candidate of [`${base}.vit`, `${base}.vitl`, path.join(base, "mod.vit"), path.join(base, "mod.vitl")]) {
       try {
         if (!(await fs.stat(candidate)).isFile()) continue;
         // macOS commonly exposes the same temporary directory through both
@@ -323,18 +314,8 @@ async function readModule(modulePath: string, importerUri: string, environment: 
     const document = requireTextDocument(uri, text);
     const model = parseCompletionModel(document);
     const code = maskNonCode(text);
-    const constants = Array.from(code.matchAll(/\b(?:pub|export)\s+(?:const|static)\s+([A-Za-z_]\w*)\s*(?::\s*([^=;,\n]+))?/g), (match) => {
-      const name = match[1];
-      if (!name) return undefined;
-      const offset = match.index + match[0].indexOf(name);
-      return {
-        name,
-        nameStart: offset,
-        type: match[2]?.trim(),
-        documentation: getDocstringAtLine(document, document.positionAt(offset).line) ?? undefined,
-      };
-    }).filter(isPresent);
-    const snapshot: ModuleFileSnapshot = { mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs, size: stats.size, uri, document, procedures: model.procedures, types: model.types, constants };
+    const globals = parseModuleGlobals(document, code);
+    const snapshot: ModuleFileSnapshot = { mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs, size: stats.size, uri, document, procedures: model.procedures, types: model.types, globals };
     if (!cached && MODULE_FILE_CACHE.size >= MAX_MODULE_CACHE_ENTRIES) {
       const oldest = MODULE_FILE_CACHE.keys().next().value;
       if (oldest) MODULE_FILE_CACHE.delete(oldest);
@@ -351,40 +332,41 @@ function requireTextDocument(uri: string, text: string): TextDocument {
   return TextDocument.create(uri, "vit", 0, text);
 }
 
-function parseUseImports(source: string, code: string): UseImport[] {
-  const imports: UseImport[] = [];
-  const declaration = /\buse\s+([A-Za-z_]\w*(?:(?:::|\/)[A-Za-z_]\w*)*)/g;
+function parseVitteImports(code: string): VitteImport[] {
+  const imports: VitteImport[] = [];
+  const declaration = /^\s*#import\s*<([^<>\r\n]+)>/gm;
   let match: RegExpExecArray | null;
   while ((match = declaration.exec(code))) {
-    if (!match[1] || !code[match.index]) continue;
-    const pathEnd = declaration.lastIndex;
-    const semicolon = code.indexOf(";", pathEnd);
-    const statementEnd = semicolon < 0 ? code.length : semicolon + 1;
-    const suffix = source.slice(pathEnd, statementEnd);
-    if (semicolon >= 0) imports.push({ modulePath: match[1], suffix });
-    declaration.lastIndex = Math.max(declaration.lastIndex, statementEnd);
+    const modulePath = match[1]?.trim();
+    if (modulePath) imports.push({ modulePath });
   }
   return imports;
 }
 
-function parseImportItems(group: string): { aliases?: Map<string, string>; nestedPath?: string }[] {
-  const result: { aliases?: Map<string, string>; nestedPath?: string }[] = [];
-  for (const item of splitTopLevel(group)) {
-    const value = item.trim();
-    if (!value) continue;
-    const nested = /^([A-Za-z_]\w*(?:(?:::|\/)[A-Za-z_]\w*)*)::\s*\{/.exec(value);
-    if (nested?.[1]) {
-      const inner = value.slice(nested[0].length, value.lastIndexOf("}"));
-      const aliases = new Map<string, string>();
-      for (const child of parseImportItems(inner)) {
-        if (!child.aliases) continue;
-        for (const [originalName, alias] of child.aliases) aliases.set(originalName, alias);
-      }
-      result.push({ nestedPath: nested[1], aliases });
-      continue;
-    }
-    const match = /^([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?$/.exec(value);
-    if (match?.[1]) result.push({ aliases: new Map([[match[1], match[2] ?? match[1]]]) });
+function normalizeImportModulePath(modulePath: string): string {
+  return modulePath.replace(/\s+/g, "").replace(/\//g, "::");
+}
+
+function parseModuleGlobals(document: TextDocument, code: string): ModuleGlobal[] {
+  const result: ModuleGlobal[] = [];
+  const declaration = /^(const|mut)\s+([A-Za-z_]\w*)([^\r\n]*)/gm;
+  let match: RegExpExecArray | null;
+  while ((match = declaration.exec(code))) {
+    const keyword = match[1];
+    const name = match[2];
+    const rest = match[3] ?? "";
+    const constant = keyword === "const" ? /^\s*(?::\s*([^=\r\n]+?))?\s*=/.exec(rest) : undefined;
+    const mutableWithType = keyword === "mut" ? /^\s*:\s*([^=\r\n]+?)(?:\s*=.*)?\s*$/.exec(rest) : undefined;
+    const mutableWithInitializer = keyword === "mut" && /^\s*=/.test(rest);
+    if (!name || (keyword === "const" && !constant) || (keyword === "mut" && !mutableWithType && !mutableWithInitializer)) continue;
+    const offset = match.index + match[0].indexOf(name);
+    result.push({
+      name,
+      nameStart: offset,
+      kind: keyword === "const" ? "constant" : "variable",
+      type: (constant?.[1] ?? mutableWithType?.[1])?.trim(),
+      documentation: getDocstringAtLine(document, document.positionAt(offset).line) ?? undefined,
+    });
   }
   return result;
 }
@@ -432,37 +414,20 @@ function addModuleExports(
       ]),
     });
   }
-  for (const constant of module.constants) {
-    if (wanted && !wanted.has(constant.name)) continue;
-    const name = wanted?.get(constant.name) ?? constant.name;
+  for (const global of module.globals) {
+    if (wanted && !wanted.has(global.name)) continue;
+    const name = wanted?.get(global.name) ?? global.name;
     target.set(`${name}:${module.uri}`, {
       name,
-      originalName: constant.name,
+      originalName: global.name,
       modulePath,
       uri: module.uri,
-      kind: "constant",
-      constantType: constant.type,
-      documentation: constant.documentation,
-      location: moduleLocation(module, constant.nameStart, constant.nameStart + constant.name.length),
+      kind: global.kind,
+      valueType: global.type,
+      documentation: global.documentation,
+      location: moduleLocation(module, global.nameStart, global.nameStart + global.name.length),
     });
   }
-}
-
-function splitTopLevel(value: string): string[] {
-  const items: string[] = [];
-  const stack: string[] = [];
-  let start = 0;
-  for (let index = 0; index < value.length; index++) {
-    const character = value[index];
-    if (character === "{" || character === "(" || character === "[") stack.push(character);
-    else if (character === "}" || character === ")" || character === "]") stack.pop();
-    else if (character === "," && stack.length === 0) {
-      items.push(value.slice(start, index));
-      start = index + 1;
-    }
-  }
-  if (start < value.length) items.push(value.slice(start));
-  return items;
 }
 
 function directoryContainsVitteModule(directory: string, depth = 0): Promise<boolean> {
@@ -471,7 +436,7 @@ function directoryContainsVitteModule(directory: string, depth = 0): Promise<boo
     const entries = await readDirectoryEntries(directory, MAX_MODULE_ENTRIES);
     const subdirectories: string[] = [];
     for (const entry of entries) {
-      if (entry.isFile() && [".vit", ".vitl", ".vitte"].includes(path.extname(entry.name).toLowerCase())) return true;
+      if (entry.isFile() && [".vit", ".vitl"].includes(path.extname(entry.name).toLowerCase())) return true;
       if (entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules") subdirectories.push(path.join(directory, entry.name));
     }
     for (const subdirectory of subdirectories.slice(0, 12)) {
@@ -538,5 +503,3 @@ function fuzzyPrefix(candidate: string, query: string): boolean {
   for (const character of candidate.toLowerCase()) if (character === query.toLowerCase()[index]) index++;
   return index === query.length;
 }
-
-function isPresent<T>(value: T | undefined): value is T { return value !== undefined; }

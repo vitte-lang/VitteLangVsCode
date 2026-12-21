@@ -80,7 +80,6 @@ suite("Quick Actions (unit)", () => {
 
   test("buildItems orders pinned and recent items deterministically", async () => {
     const ctx: QuickActionsContext = {
-      hasBenchConfig: false,
       activeIsTestFile: false,
       workspaceBuilt: false,
       diagnosticsStale: true,
