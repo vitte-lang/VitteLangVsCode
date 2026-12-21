@@ -19,6 +19,7 @@ import {
   PRIMITIVE_TYPES,
 } from "./languageFacts.js";
 import { parseCompletionModel, type ProcedureSymbol, type TypeSymbol } from "./completionModel.js";
+import { compilerMembersForBinding, readCompilerSemanticSnapshot, sanitizeMemberCompletionSource } from "./compilerSemantic.js";
 import { COMPILER_BUILTINS } from "./callableFacts.js";
 import { getKeywordDocumentation, keywordDocumentationMarkdown } from "./keywordDocs.js";
 import {
@@ -123,26 +124,38 @@ export async function provideCompletions(
 
   if (site.context === "member") {
     const binding = model.bindings.find((candidate) => candidate.name === site.receiver);
+    let compilerResolved: { owner: string; members: { name: string; type: string }[] } | undefined;
+    if (binding && site.receiver) {
+      const sanitizedSource = sanitizeMemberCompletionSource(doc, position, site.receiver, current.range.end);
+      if (sanitizedSource !== undefined) {
+        const snapshot = await readCompilerSemanticSnapshot(doc, environment, sanitizedSource);
+        compilerResolved = compilerMembersForBinding(snapshot, binding.name, doc.positionAt(binding.start).line);
+      }
+    }
     const receiverType = normalizeTypeName(binding?.type);
-    if (!receiverType) return [];
-    const localType = model.types.find((candidate) => candidate.name === receiverType);
-    const type = localType ?? imported.symbols.find((candidate) => candidate.name === receiverType)?.type;
-    if (!type) {
+    const localType = receiverType ? model.types.find((candidate) => candidate.name === receiverType) : undefined;
+    const type = receiverType
+      ? localType ?? imported.symbols.find((candidate) => candidate.name === receiverType)?.type
+      : undefined;
+    if (!compilerResolved && !receiverType) return [];
+    if (!compilerResolved && !type) {
       if (binding) return [unavailableCompletion("Type du récepteur non résolu", "Ajoutez une annotation de type ou utilisez une toolchain avec API sémantique éditeur.", current.range, current.token)];
       return [];
     }
-    for (const field of type?.fields ?? []) {
+    const fields = compilerResolved?.members.map((field) => ({ ...field, documentation: undefined })) ?? type?.fields ?? [];
+    const owner = compilerResolved?.owner ?? type?.name ?? receiverType ?? site.receiver;
+    for (const field of fields) {
       if (fuzzyScore(field.name, current.token) <= 0) continue;
       items.push({
         label: field.name,
         kind: CompletionItemKind.Field,
         detail: field.type,
-        documentation: md(field.documentation ?? "Champ " + field.name + ": " + field.type + " de " + (type?.name ?? receiverType ?? "ce type") + "."),
+        documentation: md(field.documentation ?? "Champ " + field.name + ": " + field.type + " de " + owner + "."),
         sortText: tier(0, field.name),
         filterText: field.name,
         textEdit: edit(current.range, field.name),
         commitCharacters: SAFE_COMMIT_CHARS,
-        data: { source: "field", owner: type?.name ?? receiverType, name: field.name, type: field.type },
+        data: { source: "field", owner, name: field.name, type: field.type },
       });
     }
     return dedupe(items.sort((left, right) => (left.sortText ?? "").localeCompare(right.sortText ?? "")), (item) => String(item.label)).slice(0, completionSettings.maxItems);

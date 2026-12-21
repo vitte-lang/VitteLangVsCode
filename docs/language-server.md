@@ -4,7 +4,7 @@
 
 The VSIX bundles the TypeScript language server and its production dependencies. It starts for Vitte source files and recognized project workspaces, subject to Workspace Trust and the offline settings. `vitte.lsp.path` can select an external stdio language server; the extension checks its reported version before using it. The native C `vitte-lsp` is an alternative compiler-backed diagnostics server, not a replacement for every bundled editor provider.
 
-The Vitte compiler remains authoritative for syntax, types and semantic diagnostics. The compiler exposes a batch `vittec --editor-json` snapshot of checked scopes, symbols, signatures, member shapes, visibility and locations. This extension release does not consume that snapshot for editor requests, and the CLI interface does not provide cursor queries, reference results or incremental updates. Many editor results are still derived from indexed source declarations and explicit imports. They are conservative editor assistance, not compiler inference.
+The Vitte compiler remains authoritative for syntax, types and semantic diagnostics. It exposes a batch `vittec --editor-json` snapshot of checked scopes, symbols, signatures, member shapes, visibility and locations. The language server consumes this snapshot for member completion when the current source can be checked, including inferred local aggregate types. The interface does not provide cursor queries, reference results or incremental updates, so invalid or incomplete documents fall back to source-derived completion. Other editor providers still use indexed source declarations and explicit imports unless noted below.
 
 ## Provider scope
 
@@ -35,7 +35,7 @@ Project scope is selected per workspace folder. The nearest `vitte.toml` is the 
 
 Vitte imports use `#import <path>`. Imported module declarations are source-derived. File moves update matching `#import` paths only when the project-root mapping and resolved target are unique; comment text is ignored. The server does not treat `use`, `module`, `space` or import aliases from another language generation as active Vitte constructs.
 
-Member completion is limited to direct named struct receiver types, including a named generic form such as `Point<i32>`. It does not infer fields through pointers, arrays or slices, and it does not apply generic substitutions to field types. These limits prevent a source-only guess from being presented as compiler-resolved type information.
+Member completion supports direct named struct receiver types and compiler-inferred local aggregate types when the current source passes a semantic check. It does not infer fields through pointers, arrays or slices, and it does not apply generic substitutions to field types. If the current document has unrelated errors or is otherwise incomplete, the compiler snapshot is unavailable and completion falls back to the source index.
 
 ## Resource and lifecycle behavior
 

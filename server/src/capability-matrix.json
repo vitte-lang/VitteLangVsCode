@@ -111,13 +111,13 @@
       "advertised": true,
       "setting": "completion",
       "provider": "Vitte language server",
-      "description": "Source-derived contextual completions for lexical bindings, primitive and declared types, direct named struct fields, procedures, top-level const and mut declarations, #import paths, and declarations from explicitly imported modules.",
-      "limitation": "Vitte has no editor semantic-query API. Completion is derived from a bounded source index and cannot verify overload resolution or generic substitutions. Member completion does not infer through pointer, array or slice receiver types. Missing module roots are shown as non-inserting status items.",
+      "description": "Contextual completion uses bounded source indexes for lexical bindings, types, procedures, imports and declarations. For member access, it also consumes the compiler's checked semantic snapshot when the current source can be checked, including compiler-inferred local aggregate types.",
+      "limitation": "The compiler interface is a whole-input snapshot, not an incremental cursor query. Invalid or incomplete documents fall back to source-derived results, which cannot verify overload resolution or generic substitutions. Member completion does not infer through pointer, array or slice receiver types. Missing module roots are shown as non-inserting status items.",
       "followUp": "CAP-LSP-002",
       "evidence": [
         "test/language.test.cjs: completion follows current struct fields, primitive types and indentation scopes",
         "test/language.test.cjs: completion resolves current #import paths and imported module declarations",
-        "test/language.test.cjs: completion follows current struct fields, primitive types and indentation scopes",
+        "test/language.test.cjs: member completion uses compiler-inferred aggregate fields when a binding has no source annotation",
         "test/language.test.cjs: completion is suppressed inside current comment and string forms, including EOF"
       ]
     },

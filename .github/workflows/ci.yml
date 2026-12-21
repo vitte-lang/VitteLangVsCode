@@ -68,11 +68,8 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Extension tests
-        run: xvfb-run -a npm test --silent
-
       - name: Release gate
-        run: npm run ci:release-gate
+        run: xvfb-run -a npm run ci:release-gate
 
       - name: Package VSIX
         run: npm run package
@@ -154,6 +151,11 @@ jobs:
         run: npm run vsix:verify-artifact
 
       - name: Install and activate packaged VSIX
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run vsix:smoke
+
+      - name: Install and activate packaged VSIX
+        if: runner.os != 'Linux'
         run: npm run vsix:smoke
 
       - name: Upload platform VSIX
@@ -206,4 +208,4 @@ jobs:
         run: npm run vsix:verify-artifact
 
       - name: Install and activate packaged VSIX
-        run: npm run vsix:smoke
+        run: xvfb-run -a npm run vsix:smoke

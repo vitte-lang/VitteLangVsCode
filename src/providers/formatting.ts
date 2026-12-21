@@ -85,6 +85,7 @@ async function formatWithCompiler(
     });
     child.once("error", () => finish(undefined));
     child.once("close", (code) => finish(code === 0 ? stdout : undefined));
+    child.stdin?.once("error", () => finish(undefined));
     child.stdin?.end(document.getText());
   });
 }

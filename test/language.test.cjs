@@ -43,6 +43,7 @@ const compilerRoot = (() => {
     : [path.resolve(root, 'vitte-source'), path.resolve(root, '../vitte')];
   return candidates.find(candidate => fs.existsSync(path.join(candidate, 'syntax/grammar.ebnf')));
 })();
+const nativeSemanticCompiler = compilerRoot && path.join(compilerRoot, '.bin', process.platform === 'win32' ? 'vittec.exe' : 'vittec');
 const doc = (text) => TextDocument.create('file:///vitte-editor-test.vit', 'vit', 1, text);
 
 test('multi-root LSP project scopes select the containing folder and its own CLI config', (t) => {
@@ -211,6 +212,29 @@ test('completion follows current struct fields, primitive types and indentation 
   const unresolvedMemberItems = await provideCompletions(unresolvedMemberDocument, unresolvedMemberDocument.positionAt(unresolvedMemberSource.indexOf('value.') + 6));
   assert.equal(unresolvedMemberItems[0].data.source, 'unavailable');
   assert.match(unresolvedMemberItems[0].label, /Type du récepteur non résolu/);
+});
+
+test('member completion uses compiler-inferred aggregate fields when a binding has no source annotation', {
+  skip: process.env.VITTE_NATIVE_COMPILER_TESTS === '0' || !nativeSemanticCompiler || !fs.existsSync(nativeSemanticCompiler),
+}, async () => {
+  const source = [
+    'struct InferredPoint',
+    '    x: i32',
+    '    y: i32',
+    'proc make_point() -> InferredPoint',
+    '    mut point: InferredPoint',
+    '    return point',
+    'proc inspect()',
+    '    mut point = make_point()',
+    '    point.',
+  ].join('\n');
+  const document = doc(source);
+  const items = await provideCompletions(document, document.positionAt(source.length), {
+    compilerPath: nativeSemanticCompiler,
+    projectRoot: compilerRoot,
+  });
+  assert.deepEqual(items.map(item => item.label).sort(), ['x', 'y']);
+  assert.ok(items.every(item => item.data.source === 'field' && item.data.owner === 'InferredPoint'));
 });
 
 test('completion resolves current #import paths and imported module declarations', async (t) => {

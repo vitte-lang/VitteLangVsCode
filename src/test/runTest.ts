@@ -21,6 +21,19 @@ async function existingExecutable(candidate: string): Promise<string | undefined
   }
 }
 
+async function removeTestPath(target: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rm(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
+      return;
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+      if (!new Set(["EBUSY", "EPERM", "ENOTEMPTY"]).has(code) || attempt >= 7) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+    }
+  }
+}
+
 /**
  * Recent macOS VS Code archives use `Code` as the bundle executable while
  * older @vscode/test-electron releases still derive `Visual Studio Code`.
@@ -93,11 +106,11 @@ async function main(): Promise<void> {
       },
     });
   } finally {
-    await fs.rm(hostProjectPath, { recursive: true, force: true });
-    await fs.rm(workspaceFile, { force: true });
-    await fs.rm(testUserData, { recursive: true, force: true });
-    await fs.rm(testExtensions, { recursive: true, force: true });
-    await fs.rm(testProfileRoot, { recursive: true, force: true });
+    await removeTestPath(hostProjectPath);
+    await removeTestPath(workspaceFile);
+    await removeTestPath(testUserData);
+    await removeTestPath(testExtensions);
+    await removeTestPath(testProfileRoot);
   }
 }
 

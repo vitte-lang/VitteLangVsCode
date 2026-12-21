@@ -3,6 +3,7 @@
 .gitignore
 .vscode/**
 .vscode-test/**
+vitte-source/**
 .vitte/**
 .vitte-cache/**
 **/.DS_Store
