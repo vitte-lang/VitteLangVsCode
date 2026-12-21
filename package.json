@@ -2600,7 +2600,7 @@
     "ci:release-gate": "node ./scripts/release-gate.mjs",
     "clean": "rimraf out server/out server/tsconfig.tsbuildinfo dist",
     "audit:fix": "npm audit fix",
-    "test": "npm run check:imports-sync && npm run check:language-sync && npm run check:manifest && npm run build && node ./scripts/run-unit-tests.mjs && node ./out/test/runTest.js",
+    "test": "npm run check:imports-sync && npm run check:language-sync && npm run build && npm run check:manifest && node ./scripts/run-unit-tests.mjs && node ./out/test/runTest.js",
     "generate:imports": "node ./scripts/generate-vitte-imports.mjs",
     "generate:language-facts": "node ./scripts/generate-vitte-language-facts.mjs",
     "check:imports-sync": "node ./scripts/check-vitte-imports-sync.mjs",

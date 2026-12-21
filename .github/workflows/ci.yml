@@ -29,6 +29,12 @@ jobs:
           ref: main
           path: vitte-source
 
+      - name: Install validated QBE for compiler integration tests
+        run: sudo bash vitte-source/installer/linux/dependencies.sh --install --prefix "$RUNNER_TEMP/vitte-dependencies" --yes
+
+      - name: Select validated QBE
+        run: echo "QBE=$RUNNER_TEMP/vitte-dependencies/libexec/vitte/qbe" >> "$GITHUB_ENV"
+
       - name: Build compiler and formatter used by alignment tests
         run: make -C vitte-source .bin/vittec .bin/vitte-fmt
 

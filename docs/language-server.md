@@ -4,7 +4,7 @@
 
 The VSIX bundles the TypeScript language server and its production dependencies. It starts for Vitte source files and recognized project workspaces, subject to Workspace Trust and the offline settings. `vitte.lsp.path` can select an external stdio language server; the extension checks its reported version before using it. The native C `vitte-lsp` is an alternative compiler-backed diagnostics server, not a replacement for every bundled editor provider.
 
-The Vitte compiler remains authoritative for syntax, types and semantic diagnostics. The active compiler does not expose a general semantic-query API, so many editor results are derived from indexed source declarations and explicit imports. They are conservative editor assistance, not compiler inference.
+The Vitte compiler remains authoritative for syntax, types and semantic diagnostics. The compiler exposes a batch `vittec --editor-json` snapshot of checked scopes, symbols, signatures, member shapes, visibility and locations. This extension release does not consume that snapshot for editor requests, and the CLI interface does not provide cursor queries, reference results or incremental updates. Many editor results are still derived from indexed source declarations and explicit imports. They are conservative editor assistance, not compiler inference.
 
 ## Provider scope
 

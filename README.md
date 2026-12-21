@@ -48,7 +48,7 @@ The TextMate grammar, language configuration, completion facts, and keyword help
 - Commands and tasks for checking, building, running, and cleaning Vitte source. Compiler-repository test tasks are separate from standalone project workflows.
 - Workspace Trust checks before compiler execution, project generation, debugging, or other workspace processes.
 
-Language-server results are source-derived where the compiler has no semantic-query API. They do not replace compiler type checking. Unsupported or unresolved relationships are not represented as verified compiler facts. The [capability matrix](server/src/capability-matrix.json) records the current scope and tests.
+Language-server results remain source-derived where the extension does not consume compiler semantic data. The compiler now has a batch `vittec --editor-json` snapshot of checked scopes, symbols, and types, but this release has not wired that snapshot into editor requests and it does not offer cursor queries or incremental updates. Source-derived results do not replace compiler type checking. Unsupported or unresolved relationships are not represented as verified compiler facts. The [capability matrix](server/src/capability-matrix.json) records the current scope and tests.
 
 ## Install and configure a compiler
 
