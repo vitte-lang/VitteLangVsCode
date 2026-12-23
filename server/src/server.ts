@@ -319,6 +319,13 @@ let configurationRequestSequence = 0;
 let configurationRevision = 0;
 let workspaceContentRevision = 0;
 let workspaceFolderRequestSequence = 0;
+const SCOPED_CONFIGURATION_TIMEOUT_MS = 500;
+const SCOPED_CONFIGURATION_RETRY_MS = 2000;
+const MAX_SCOPED_CONFIGURATION_CACHE_ENTRIES = 24;
+const scopedConfigurationCache = new Map<string, {
+  expiresAt: number;
+  result: Promise<Record<string, unknown>>;
+}>();
 
 connection.onInitialize((params: InitializeParams): InitializeResult => {
   const capabilities = params.capabilities;
@@ -708,11 +715,7 @@ async function resolveCompletionEnvironment(uri: string): Promise<CompletionEnvi
   const workspace = Reflect.get(connection, "workspace") as RemoteWorkspace | undefined;
   let config: Record<string, unknown> = {};
   if (workspace && hasConfigurationCapability) {
-    try {
-      config = await workspace.getConfiguration({ scopeUri: uri, section: "vitte" }) as Record<string, unknown> ?? {};
-    } catch {
-      config = {};
-    }
+    config = await getScopedVitteConfiguration(workspace, uri);
   }
   const readSetting = (key: string): unknown => {
     if (Object.prototype.hasOwnProperty.call(config, key)) return config[key];
@@ -738,6 +741,48 @@ async function resolveCompletionEnvironment(uri: string): Promise<CompletionEnvi
   // A document receives only its own workspace folder and project roots. This
   // keeps module lookup isolated when multi-root folders use different toolchains.
   return { workspaceRoots: [folderRoot], projectRoot, modulePaths, compilerPath };
+}
+
+function getScopedVitteConfiguration(
+  workspace: RemoteWorkspace,
+  uri: string,
+): Promise<Record<string, unknown>> {
+  const cacheKey = `${uri}\0${configurationRevision}`;
+  const cached = scopedConfigurationCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    scopedConfigurationCache.delete(cacheKey);
+    scopedConfigurationCache.set(cacheKey, cached);
+    return cached.result;
+  }
+  if (cached) scopedConfigurationCache.delete(cacheKey);
+
+  const entry = {
+    expiresAt: Number.POSITIVE_INFINITY,
+    result: Promise.resolve({}),
+  };
+  entry.result = withTimeout(
+    Promise.resolve(workspace.getConfiguration({ scopeUri: uri, section: "vitte" })),
+    SCOPED_CONFIGURATION_TIMEOUT_MS,
+  ).then((value): Record<string, unknown> => {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+    return {};
+  }).catch((error: unknown) => {
+    entry.expiresAt = Date.now() + SCOPED_CONFIGURATION_RETRY_MS;
+    connection.console.warn(
+      `[configuration] Failed to load scoped Vitte settings for ${safeDocumentLabel(uri)}: ${formatError(error)}`,
+    );
+    return {};
+  });
+
+  scopedConfigurationCache.set(cacheKey, entry);
+  while (scopedConfigurationCache.size > MAX_SCOPED_CONFIGURATION_CACHE_ENTRIES) {
+    const oldest = scopedConfigurationCache.keys().next().value;
+    if (!oldest) break;
+    scopedConfigurationCache.delete(oldest);
+  }
+  return entry.result;
 }
 
 async function getIndexCachePath(): Promise<string | undefined> {

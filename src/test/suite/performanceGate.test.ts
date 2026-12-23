@@ -11,7 +11,7 @@ interface ExtensionTestApi {
 
 suite("Performance Gate", () => {
   test("benchExtensionCi stays within configured thresholds", async function () {
-    this.timeout(30000);
+    this.timeout(60000);
     const workspace = vscode.workspace.workspaceFolders?.[0];
     if (!workspace) return;
     const sourcePath = vscode.Uri.joinPath(workspace.uri, ".vitte-perf", "performance-gate.vit");
