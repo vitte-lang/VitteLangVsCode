@@ -1,11 +1,9 @@
 import { TextDocument } from "vscode-languageserver-textdocument";
 import type {
   DocumentSymbol as LspDocumentSymbol,
-  Location as LspLocation,
   Position as LspPosition,
   Range as LspRange,
   SymbolInformation as LspSymbolInformation,
-  SymbolKind as LspSymbolKind,
 } from "vscode-languageserver-types";
 import { sourceIndex } from "./sourceSymbols.js";
 
@@ -159,11 +157,11 @@ export function searchWorkspaceSymbols(query: string, limit = 400): IndexedSymbo
 export function toWorkspaceSymbols(symbols: IndexedSymbol[]): LspSymbolInformation[] {
   return symbols.map((symbol) => ({
     name: symbol.name,
-    kind: symbol.kind as unknown as LspSymbolKind,
+    kind: symbol.kind,
     location: {
       uri: symbol.uri,
       range: rangeAt(symbol.line, symbol.character, symbol.endLine ?? symbol.line, symbol.endCharacter ?? symbol.character),
-    } as LspLocation,
+    },
     ...(symbol.containerName ? { containerName: symbol.containerName } : {}),
   }));
 }
@@ -195,8 +193,8 @@ function containsPosition(position: LspPosition, symbol: IndexedSymbol): boolean
 
 function rangeAt(startLine: number, startCharacter: number, endLine: number, endCharacter: number): LspRange {
   return {
-    start: { line: startLine, character: startCharacter } as LspPosition,
-    end: { line: endLine, character: endCharacter } as LspPosition,
+    start: { line: startLine, character: startCharacter },
+    end: { line: endLine, character: endCharacter },
   };
 }
 

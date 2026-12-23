@@ -378,7 +378,7 @@ const semCache = new WeakMap<TextDocument, { version: number; tokens: SemanticTo
 
 export function buildSemanticTokens(doc: TextDocument): SemanticTokens {
   const cached = semCache.get(doc);
-  if (cached && cached.version === doc.version) return cached.tokens;
+  if (cached?.version === doc.version) return cached.tokens;
 
   const text = doc.getText();
   const lex = scanLexical(text);

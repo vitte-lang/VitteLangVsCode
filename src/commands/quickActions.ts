@@ -251,7 +251,7 @@ export function registerQuickActions(context: vscode.ExtensionContext): void {
     quickPick.ignoreFocusOut = true;
     const initialSelection = items.filter((item) => item.__isSuggested);
     if (initialSelection.length > 0) {
-      quickPick.selectedItems = initialSelection.slice(0, 1) as readonly QuickPickWithMeta[];
+      quickPick.selectedItems = initialSelection.slice(0, 1);
     }
 
     quickPick.onDidTriggerItemButton(async ({ item, button }) => {

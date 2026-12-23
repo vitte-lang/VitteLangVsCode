@@ -74,7 +74,7 @@ function parseLevel(input?: string | null): LogLevel {
   const named = NAMED_LEVELS[t];
   if (named !== undefined) return named;
   const numeric = Number(t);
-  return Number.isFinite(numeric) ? (numeric as LogLevel) : LogLevel.INFO;
+  return Number.isFinite(numeric) ? (numeric) : LogLevel.INFO;
 }
 
 let GLOBAL_LEVEL: LogLevel = parseLevel(ENV_LEVEL);

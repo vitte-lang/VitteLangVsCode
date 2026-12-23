@@ -951,7 +951,7 @@ export function workspaceSymbols(
       result.push({
         ws: {
           name: s.name,
-          kind: s.kind as SymbolKind,
+          kind: s.kind,
           location: Location.create(uri, Range.create(start, end)),
           ...(s.containerName ? { containerName: s.containerName } : {}),
         },

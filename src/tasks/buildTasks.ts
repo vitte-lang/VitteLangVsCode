@@ -280,7 +280,7 @@ async function runBuild(sub: SubCmd, ctx: vscode.ExtensionContext, selectedArgs?
     if (/not found|not verified/i.test(message)) {
       const selection = await vscode.window.showErrorMessage(`Vitte: ${message}`, 'Select Compiler', 'Open Settings');
       if (selection === 'Select Compiler') await vscode.commands.executeCommand('vitte.selectRuntime', folder.uri.toString());
-      else if (selection === 'Open Settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:VitteStudio.vitte-studio vitte.compiler.path');
+      else if (selection === 'Open Settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:vitte-lang.vitte-lang vitte.compiler.path');
     } else {
       const selection = await vscode.window.showErrorMessage(`Vitte: ${message}`, 'Show Capabilities');
       if (selection === 'Show Capabilities') await vscode.commands.executeCommand('vitte.showCapabilities');

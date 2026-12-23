@@ -62,7 +62,7 @@ export class VitteProjectTreeProvider implements vscode.TreeDataProvider<Node> {
     // Use the same SVG for light/dark; you can add themed variants later if needed.
     const p = (n: string) => vscode.Uri.file(path.join(this.ctx.extensionUri.fsPath, 'media', 'icons', `${n}.svg`));
     const u = p(name);
-    return { light: u, dark: u } as { light: vscode.Uri; dark: vscode.Uri };
+    return { light: u, dark: u };
   }
 
 private _onDidChangeTreeData = new vscode.EventEmitter<Node | null | undefined>();

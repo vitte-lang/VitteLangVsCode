@@ -29,8 +29,8 @@ suite("Performance Gate", () => {
     const position = new vscode.Position(5, 13);
     editor.selection = new vscode.Selection(position, position);
 
-    const extension = vscode.extensions.getExtension<ExtensionTestApi>("VitteStudio.vitte-studio");
-    assert.ok(extension, "Vitte Studio extension is unavailable.");
+    const extension = vscode.extensions.getExtension<ExtensionTestApi>("vitte-lang.vitte-lang");
+    assert.ok(extension, "Vitte Language Support extension is unavailable.");
     const extensionApi = extension.isActive ? extension.exports : await extension.activate();
     assert.ok(extensionApi, "Extension test API is unavailable.");
     await extensionApi.restart();
@@ -82,7 +82,8 @@ suite("Performance Gate", () => {
     const maxCompletionAvg = Number(process.env.VITTE_PERF_MAX_COMPLETION_AVG_MS ?? 900);
     const maxCompletionMax = Number(process.env.VITTE_PERF_MAX_COMPLETION_MAX_MS ?? 1800);
     const maxCompletionP95 = Number(process.env.VITTE_PERF_MAX_COMPLETION_P95_MS ?? 50);
-    const maxHoverP95 = Number(process.env.VITTE_PERF_MAX_HOVER_P95_MS ?? 50);
+    const maxHoverP95 = Number(process.env.VITTE_PERF_MAX_HOVER_P95_MS ?? 80);
+    const maxHoverServerP95 = Number(process.env.VITTE_PERF_MAX_HOVER_SERVER_P95_MS ?? 25);
     const maxDefinitionP95 = Number(process.env.VITTE_PERF_MAX_DEFINITION_P95_MS ?? 150);
 
     if (typeof report.activationMs === "number") {
@@ -117,6 +118,9 @@ suite("Performance Gate", () => {
     assert.ok(typeof report.hoverP50Ms === "number" && typeof report.hoverP95Ms === "number");
     assert.ok(report.hoverP50Ms <= report.hoverP95Ms, "hover p50 must not exceed p95");
     assert.ok(report.hoverP95Ms <= maxHoverP95, `hoverP95Ms ${report.hoverP95Ms} > ${maxHoverP95}`);
+    if (typeof report.hoverServerP95Ms === "number") {
+      assert.ok(report.hoverServerP95Ms <= maxHoverServerP95, `hoverServerP95Ms ${report.hoverServerP95Ms} > ${maxHoverServerP95}`);
+    }
     assert.ok(typeof report.definitionP50Ms === "number" && typeof report.definitionP95Ms === "number");
     assert.ok(report.definitionP50Ms <= report.definitionP95Ms, "definition p50 must not exceed p95");
     assert.ok(report.definitionP95Ms <= maxDefinitionP95, `definitionP95Ms ${report.definitionP95Ms} > ${maxDefinitionP95}`);

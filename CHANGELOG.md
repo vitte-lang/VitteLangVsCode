@@ -6,6 +6,9 @@ and adheres to [SemVer](https://semver.org/spec/v2.0.0.html).
 ---
 
 ## [Unreleased]
+### Changed
+- Set the extension package identity to `vitte-lang.vitte-lang`, align the Marketplace description and official website metadata, and generate `dist/vitte-lang-VERSION.vsix`. The existing `VitteStudio.vitte-studio` listing is a separate published item; users will not receive updates across these identities automatically, so the legacy listing must remain available until a deliberate migration release. The `vitte.*` settings, `vit` language ID, and `.vit`/`.vitl` associations are unchanged.
+
 ### Added
 - Consume the compiler's one-position query for field identity, checked call/member/index result types, and loaded-module references when the selected toolchain advertises `--editor-query`. Probe support before launching cursor queries; retain snapshot/source fallback for incomplete documents or older toolchains. Refuse field rename unless checked compiler references are available. Procedure overloading remains unsupported by the language.
 - Report compiler-resolved import usage and name collisions in editor snapshots. Add safe unused-import removal, collision-free import sorting, unique-candidate add-import fixes with semantic rechecks, and Fix All composition that drops overlapping edits.

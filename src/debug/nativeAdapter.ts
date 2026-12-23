@@ -175,7 +175,7 @@ function requestObject(request: DapRequest): JsonObject {
 }
 
 function launchObject(request: DapRequest): LaunchArguments {
-  return requestObject(request) as LaunchArguments;
+  return requestObject(request);
 }
 
 function quoteLldb(value: string): string {

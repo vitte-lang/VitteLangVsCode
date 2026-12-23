@@ -64,6 +64,7 @@ const commandDescriptions = {
   "vitte.showCapabilities": "Display the versioned feature, compiler, and platform evidence matrix.",
   "vitte.metrics.refresh": "Refresh the extension metrics view.",
   "vitte.showCommandMenu": "Open the curated Vitte command picker.",
+  "vitte.openCommandCenter": "Focus the Vitte Command Center view container.",
   "vitte.suggestions.loadNextPage": "Ask the language server for the next page of completion candidates in the focused editor.",
   "vitte.inline.nextSuggestion": "Cycle the experimental inline suggestion for the active Vitte source position.",
   "vitte.inline.nextEdit": "Request another experimental inline edit for the active Vitte document.",
@@ -157,6 +158,9 @@ const commandDescriptions = {
   "vitte.crashForensics.bundle": "Create a local diagnostic bundle for crash investigation; review it for source and path data before sharing.",
   "vitte.selectRuntime": "Select the Vitte compiler executable for the active workspace folder.",
   "vitte.clearRuntimeCache": "Clear cached Vitte toolchain discovery results.",
+  "vitte.openInstallationGuide": "Open the installation guide for this host; Linux opens the overview because public APT distribution is not yet available.",
+  "vitte.searchOnlineDocs": "Search and open the official online Vitte installation guides.",
+  "vitte.searchOfflineDocs": "Search the versioned installation guides bundled with the extension for offline use.",
 };
 
 function availability(command) {

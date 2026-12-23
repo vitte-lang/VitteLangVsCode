@@ -549,7 +549,7 @@ function relativeLabel(uri: vscode.Uri | undefined): string {
 }
 
 function iconForSeverity(severity: vscode.DiagnosticSeverity | undefined): vscode.ThemeIcon {
-  const makeIcon = (id: string): vscode.ThemeIcon => ({ id } as vscode.ThemeIcon);
+  const makeIcon = (id: string): vscode.ThemeIcon => ({ id });
   switch (severity) {
     case vscode.DiagnosticSeverity.Error:
       return makeIcon("error");

@@ -92,13 +92,14 @@ function which(bin: string): string | undefined {
     return undefined;
   }
 
-  // Common extra roots: Homebrew, /usr/local, Nix, ~/.local/bin
+  // Common extra roots: Homebrew, MacPorts, /usr/local, Nix, ~/.local/bin
   const candidates: string[] = [];
   const home = os.homedir();
   if (isWindows()) {
     candidates.push(path.join(process.env.ProgramFiles ?? 'C:/Program Files', 'Vitte', 'bin', `${bin}.exe`));
   } else {
     candidates.push('/opt/homebrew/bin/' + bin);
+    candidates.push('/opt/local/bin/' + bin);
     candidates.push('/usr/local/bin/' + bin);
     candidates.push('/usr/bin/' + bin);
     candidates.push(path.join(home, '.local', 'bin', bin));
@@ -459,12 +460,19 @@ export function registerRuntimeLocatorCommand(ctx: vscode.ExtensionContext, outp
   });
 
   const pickCmd = vscode.commands.registerCommand('vitte.selectRuntime', async (requestedFolderUri?: unknown) => {
+    const folders = vscode.workspace.workspaceFolders ?? [];
     const requestedFolder = typeof requestedFolderUri === 'string'
-      ? (vscode.workspace.workspaceFolders ?? []).find(folder => folder.uri.toString() === requestedFolderUri)
+      ? folders.find(folder => folder.uri.toString() === requestedFolderUri)
       : undefined;
-    const activeFolder = requestedFolder ?? (vscode.window.activeTextEditor
+    if (typeof requestedFolderUri === 'string' && !requestedFolder) {
+      void vscode.window.showErrorMessage(uiText('The requested workspace folder is no longer available.', 'Le dossier de travail demandé n’est plus disponible.'));
+      return;
+    }
+    const editorFolder = vscode.window.activeTextEditor
       ? vscode.workspace.getWorkspaceFolder(vscode.window.activeTextEditor.document.uri)
-      : await selectToolchainFolder());
+      : undefined;
+    const activeFolder = requestedFolder ?? editorFolder ?? (typeof requestedFolderUri === 'string' ? undefined : await selectToolchainFolder());
+    if (!activeFolder && folders.length > 1) return;
     const runtime = await locateVitteRuntime(undefined, activeFolder?.uri);
     const config = vscode.workspace.getConfiguration('vitte', activeFolder?.uri);
     const currentSetting = config.get<string>('compiler.path', '').trim();

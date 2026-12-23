@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.3.0",
   "description": "Language Server Protocol (LSP) server for the Vitte/Vit language",
-  "author": "VitteStudio",
+  "author": "vitte-lang",
   "license": "MIT",
   "type": "commonjs",
   "main": "./out/src/server.js",

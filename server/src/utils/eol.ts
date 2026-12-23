@@ -165,7 +165,7 @@ export interface EolPolicy {
 
 /** Applies an EOL policy in a single pass (ensure wins over strip when both). */
 export function applyEolPolicy(text: string, policy: EolPolicy): string {
-  const target: EolKind = policy.mode === 'preserve' ? 'auto' : (policy.mode as EolKind);
+  const target: EolKind = policy.mode === 'preserve' ? 'auto' : (policy.mode);
   let out = normalizeEol(text, target === 'auto' ? detectEol(text) : target);
   if (policy.stripFinalNewline) out = stripFinalNewline(out);
   if (policy.ensureFinalNewline) out = ensureFinalNewline(out, target === 'auto' ? detectEol(text) : target);

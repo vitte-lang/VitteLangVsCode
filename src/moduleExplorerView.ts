@@ -336,7 +336,7 @@ function uriToBasename(uri: string): string {
 }
 
 function themeIcon(id: string): vscode.ThemeIcon {
-  return { id } as vscode.ThemeIcon;
+  return { id };
 }
 
 function isVitteDocument(document: vscode.TextDocument): boolean {

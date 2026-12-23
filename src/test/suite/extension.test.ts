@@ -4,12 +4,13 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { storeCompilerSuggestions } from "../../utils/compilerDiagnostics";
 import { AiInlinePipeline } from "../../utils/aiInlinePipeline";
-import { renderCommandCenterHtml } from "../../providers/commandCenterView";
+import { isCommandCenterCommand, renderCommandCenterHtml } from "../../providers/commandCenterView";
 import { renderModuleGraphHtml } from "../../providers/moduleGraphView";
 import { renderPlaygroundHtml } from "../../providers/playgroundPanel";
 import { renderSuggestionsHtml } from "../../providers/suggestionsView";
+import { INSTALLATION_DOCS, OFFLINE_DOCS_VERSION } from "../../commands/documentation";
 
-const EXTENSION_ID = "VitteStudio.vitte-studio";
+const EXTENSION_ID = "vitte-lang.vitte-lang";
 
 interface ExtensionTestApi {
   apiVersion: "1.0.0";
@@ -57,6 +58,19 @@ suite("Vitte extension", () => {
     api = extension.exports as ExtensionTestApi;
   });
 
+  test("Offline installation documentation is versioned and packaged", async () => {
+    assert.match(OFFLINE_DOCS_VERSION, /^\d+\.\d+_[A-Za-z0-9._+-]+$/);
+    assert.ok(extension);
+    const commands = await getRegisteredCommands();
+    assert.ok(commands.has("vitte.openInstallationGuide"));
+    assert.ok(commands.has("vitte.searchOnlineDocs"));
+    assert.ok(commands.has("vitte.searchOfflineDocs"));
+    for (const page of INSTALLATION_DOCS) {
+      assert.match(page.url, /^https:\/\/vitte-lang\.org\/installation\//);
+      assert.ok(fs.existsSync(path.join(extension.extensionPath, page.offlinePath)), `${page.offlinePath} must ship with the extension`);
+    }
+  });
+
   test("Extension s’active sans erreur", () => {
     assert.ok(extension, "Extension non initialisée");
     assert.ok(extension.isActive, "Extension non active après activation");
@@ -88,6 +102,23 @@ suite("Vitte extension", () => {
     assert.match(commandCenter, /:focus-visible/);
     assert.match(commandCenter, /forced-colors:active/);
     assert.ok(commandCenter.includes("src/été &lt;core&gt;"), "Workspace paths must be safely rendered as text.");
+    assert.match(commandCenter, /default-src 'none'/, "The Command Center webview must restrict resource loading.");
+    const installCommandCenter = renderCommandCenterHtml(
+      { errors: 0, warnings: 0, info: 0, hints: 0 },
+      [],
+      [],
+      true,
+    );
+    assert.match(installCommandCenter, /No Vitte compiler detected/);
+    assert.match(installCommandCenter, /data-cmd="vitte\.openInstallationGuide"/);
+    const commandCenterNonce = /script-src 'nonce-([^']+)'/.exec(commandCenter);
+    assert.ok(commandCenterNonce, "The Command Center script must use a CSP nonce.");
+    assert.ok(commandCenter.includes(`<script nonce="${commandCenterNonce[1]}">`));
+    assert.ok(commandCenter.includes(`<style nonce="${commandCenterNonce[1]}">`));
+    assert.equal(isCommandCenterCommand("vitte.doctor"), true);
+    assert.equal(isCommandCenterCommand("vitte.searchOnlineDocs"), true);
+    assert.equal(isCommandCenterCommand("vitte.searchOfflineDocs"), true);
+    assert.equal(isCommandCenterCommand("workbench.action.reloadWindow"), false, "Webview messages must not invoke arbitrary VS Code commands.");
 
     const graph = renderModuleGraphHtml({
       nodes: [{ id: "root/src/été.vit", file: "root/src/été.vit", errors: 2 }],
@@ -171,6 +202,7 @@ suite("Vitte extension", () => {
   test("Les commandes principales sont déclarées", async () => {
     const commands = await getRegisteredCommands();
     const expected = [
+      "vitte.openCommandCenter",
       "vitte.showServerLog",
       "vitte.restartServer",
       "vitte.runAction",
@@ -183,6 +215,9 @@ suite("Vitte extension", () => {
       "vitte.topSyntaxErrors.setCodeFilter",
       "vitte.topSyntaxErrors.clearCodeFilter",
       "vitte.codelens.openRefs",
+      "vitte.openInstallationGuide",
+      "vitte.searchOnlineDocs",
+      "vitte.searchOfflineDocs",
     ];
 
     for (const cmd of expected) {
@@ -208,6 +243,7 @@ suite("Vitte extension", () => {
 
   test("Smoke E2E: commandes critiques exécutables sans crash", async () => {
     const critical = [
+      "vitte.openCommandCenter",
       "vitte.moduleGraph.refresh",
       "vitte.commandCenter.refresh",
       "vitte.packageProblems.refresh",
@@ -1297,10 +1333,13 @@ suite("Vitte extension", () => {
         return;
       }
 
-      windowAny.showQuickPick = ((items: readonly unknown[]) => {
-        detectedChoice = items.find((item) => (item as { action?: string }).action === "detected");
+      windowAny.showQuickPick = (...args: unknown[]) => {
+        const items = args[0];
+        detectedChoice = Array.isArray(items)
+          ? items.find((item: unknown) => typeof item === "object" && item !== null && "action" in item && item.action === "detected")
+          : undefined;
         return Promise.resolve(detectedChoice);
-      }) as typeof windowAny.showQuickPick;
+      };
       await withTimeout(vscode.commands.executeCommand("vitte.selectRuntime", folder.uri.toString()), 8000, "select the configured host compiler");
       assert.ok(detectedChoice, "The configured executable should appear as a discovered compiler.");
       assert.equal(
@@ -1312,7 +1351,7 @@ suite("Vitte extension", () => {
       windowAny.showErrorMessage = ((message: unknown) => {
         errorMessage = typeof message === "string" ? message : "";
         return Promise.resolve(undefined);
-      }) as typeof windowAny.showErrorMessage;
+      });
       await withTimeout(vscode.commands.executeCommand("vitte.check"), 8000, "report an unsupported host compiler");
       assert.match(errorMessage, /not verified/i, "An incompatible compiler version must produce an actionable explanation.");
       assert.ok(errorMessage.includes(folder.name), "Toolchain failures must identify the affected workspace folder.");
@@ -1320,7 +1359,7 @@ suite("Vitte extension", () => {
       windowAny.showWarningMessage = ((message: unknown) => {
         warningMessage = typeof message === "string" ? message : "";
         return Promise.resolve(undefined);
-      }) as typeof windowAny.showWarningMessage;
+      });
       await withTimeout(vscode.commands.executeCommand("vitte.testCurrent"), 8000, "report an active file that is not a discovered test");
       assert.match(warningMessage, /not a discovered Vitte test/i, "Files outside a test/ or tests/ directory must not be executed as tests.");
 
@@ -1337,6 +1376,15 @@ suite("Vitte extension", () => {
       errorMessage = "";
       await vscode.commands.executeCommand("vitte.check");
       assert.match(errorMessage, /compiler (?:was )?not found/i, `Missing compiler discovery must give a repair path: ${errorMessage}`);
+
+      await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+      let folderPickerCalls = 0;
+      windowAny.showQuickPick = (() => {
+        folderPickerCalls += 1;
+        return Promise.resolve(undefined);
+      });
+      await withTimeout(vscode.commands.executeCommand("vitte.selectRuntime"), 8000, "cancel workspace-folder selection");
+      assert.equal(folderPickerCalls, 1, "Cancelling the multi-root folder picker must stop before showing compiler choices.");
     } finally {
       windowAny.showQuickPick = originalQuickPick;
       windowAny.showErrorMessage = originalError;
@@ -1392,6 +1440,7 @@ async function withTimeout<T>(promise: Thenable<T>, timeout: number, label: stri
 }
 
 class QuickPickStub<T extends vscode.QuickPickItem> implements vscode.QuickPick<T> {
+  public prompt: string | undefined = undefined;
   private readonly acceptEmitter = new vscode.EventEmitter<void>();
   private readonly hideEmitter = new vscode.EventEmitter<void>();
   private readonly selectionEmitter = new vscode.EventEmitter<readonly T[]>();

@@ -9,7 +9,8 @@ exports.run = async function run() {
 
   suite("Installed Vitte VSIX", () => {
     test("activates from an isolated profile outside the checkout", async () => {
-      const extension = vscode.extensions.getExtension("VitteStudio.vitte-studio");
+      const extensionId = process.env.VITTE_SMOKE_EXTENSION_ID ?? "vitte-lang.vitte-lang";
+      const extension = vscode.extensions.getExtension(extensionId);
       assert.ok(extension, "The installed Vitte VSIX was not discovered.");
 
       const installedPath = path.resolve(extension.extensionPath);

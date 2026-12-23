@@ -6,6 +6,7 @@ Open the Command Palette with `Ctrl/Cmd+Shift+P` and search for `Vitte`. The com
 
 | Command | Behavior |
 | --- | --- |
+| **Vitte: Command Center** | Focus the Vitte Command Center view container. |
 | **Vitte: Select Compiler** | Set the compiler executable for the selected workspace folder. |
 | **Vitte: Detect Toolchain** | Report compiler, formatter and language-server candidates for the selected folder. |
 | **Vitte: Detect Project** | Show the nearest recognized `vitte.toml` project root. |

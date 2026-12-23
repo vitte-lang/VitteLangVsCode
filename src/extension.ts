@@ -37,6 +37,7 @@ import { registerAdvancedCodeActions } from "./providers/advancedCodeActions";
 import { registerVitteCodeLens } from "./providers/vitteCodeLens";
 import { registerVitteFormatting } from "./providers/formatting";
 import { registerEnterpriseSuite } from "./commands/enterpriseSuite";
+import { registerDocumentationCommands } from "./commands/documentation";
 import { registerCommandCenterView } from "./providers/commandCenterView";
 import { registerDiagnosticsView } from "./diagnosticsView";
 import { registerPackageProblemsView } from "./providers/packageProblemsView";
@@ -1407,7 +1408,7 @@ function reportSettingsIssues(outputChannel: vscode.OutputChannel, phase: "activ
   const openSettings = uiText("Open Vitte Settings", "Ouvrir les paramètres Vitte");
   void vscode.window.showWarningMessage(uiText(`Vitte settings validation: ${issues[0]}${suffix}`, `Validation des paramètres Vitte : ${issues[0]}${suffix}`), openSettings)
     .then((choice) => choice === openSettings
-      ? vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio vitte")
+      ? vscode.commands.executeCommand("workbench.action.openSettings", "@ext:vitte-lang.vitte-lang vitte")
       : undefined);
 }
 
@@ -2155,11 +2156,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   }));
 
   // Register command shortcuts early so they're available even if later init fails.
+  registerDocumentationCommands(context);
   context.subscriptions.push(
     vscode.commands.registerCommand('vitte.openPlayground', () => PlaygroundPanel.createOrShow(context)),
+    vscode.commands.registerCommand("vitte.openCommandCenter", () =>
+      vscode.commands.executeCommand("workbench.view.extension.vitte-sidebar")),
     vscode.commands.registerCommand("vitte.debugActivationStatus", async () => {
       const ext =
-        vscode.extensions.getExtension("vittestudio.vitte-studio")
+        vscode.extensions.getExtension("vitte-lang.vitte-lang")
         ?? vscode.extensions.getExtension("VitteStudio.vitte-studio");
       const clientState = client ? ClientState[client.state] : "none";
       const details = [
@@ -2218,7 +2222,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     const cand = inlineTopCandidateByDoc.get(docKey);
     if (cand && e.contentChanges.length > 0) {
       const ch = e.contentChanges[0];
-      if (ch && ch.range.start.line === cand.line && ch.range.start.character === cand.character && ch.text.length > 0) {
+      if (ch?.range.start.line === cand.line && ch.range.start.character === cand.character && ch.text.length > 0) {
         const normalizedCandidate = cand.text.replace(/\r/g, "");
         if (normalizedCandidate.startsWith(ch.text) || ch.text.startsWith(normalizedCandidate.slice(0, Math.min(normalizedCandidate.length, ch.text.length)))) {
           localInlineEngine?.noteAccepted(cand.left, normalizedCandidate);
@@ -2451,7 +2455,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       }
     }),
     vscode.commands.registerCommand("vitte.exportPerfSession", async () => {
-      if (!client || client.state !== ClientState.Running) {
+      if (client?.state !== ClientState.Running) {
         void vscode.window.showWarningMessage("Vitte server is not running.");
         return;
       }
@@ -2505,7 +2509,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
         if (!dir) return;
         await fs.promises.mkdir(dir, { recursive: true });
         let metrics: ServerMetricEntry[] | undefined;
-        if (client && client.state === ClientState.Running) {
+        if (client?.state === ClientState.Running) {
           try {
             metrics = await client.sendRequest<ServerMetricEntry[]>("vitte/metrics");
           } catch {
@@ -3219,7 +3223,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   safeRegisterView("vittePackageProblems", () => registerPackageProblemsView(context));
   safeRegisterView("vitteModuleGraph", () => registerModuleGraphView(context));
   safeRegisterView("vitteTopSyntaxErrors", () => registerTopSyntaxErrorsView(context));
-  safeRegisterView("vitteCommandCenter", () => registerCommandCenterView(context, () => client));
+  safeRegisterView("vitteCommandCenter", () => registerCommandCenterView(
+    context,
+    () => client,
+    () => Array.from(compilerRuntimeDetailsByFolder.values()).some((details) => Boolean(details.path)),
+  ));
   // safeRegisterView("vitteOffline", () => registerOfflineView(
   //   context,
   //   () => offlineReason,
@@ -3515,7 +3523,7 @@ async function validateCompilerRuntime(scopeUri?: vscode.Uri): Promise<boolean> 
         "Show Capabilities",
       );
       if (selection === "Select Compiler") await vscode.commands.executeCommand("vitte.selectRuntime", selectedFolder.uri.toString());
-      else if (selection === "Open Settings") await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio vitte.compiler.path");
+      else if (selection === "Open Settings") await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:vitte-lang.vitte-lang vitte.compiler.path");
       else if (selection === "Show Capabilities") await vscode.commands.executeCommand("vitte.showCapabilities");
     }
     return false;
@@ -3557,7 +3565,7 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
     void vscode.window.showErrorMessage(`Vitte language server could not start. ${msg}`, "Open Vitte Log", "Open Settings")
       .then((choice) => {
         if (choice === "Open Vitte Log") output.show(true);
-        else if (choice === "Open Settings") return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio vitte.serverPath");
+        else if (choice === "Open Settings") return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:vitte-lang.vitte-lang vitte.serverPath");
         return undefined;
       });
     return false;
@@ -3861,7 +3869,7 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
             const timedOutBeforePaint = completionTraceActiveByKey.get(key)?.fallbackCause === "timeout";
             if (isPrefetch || !autoRefresh || items.length === 0 || (!isIncomplete && !timedOutBeforePaint)) return;
             const editor = vscode.window.activeTextEditor;
-            if (!editor || editor.document.uri.toString() !== requestUri) return;
+            if (editor?.document.uri.toString() !== requestUri) return;
             if (editor.selection.active.line !== position.line) return;
             if (Math.abs(editor.selection.active.character - position.character) > 2) return;
             if (completionStreamingRefreshGuard) return;
@@ -4003,7 +4011,7 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
       "Open Settings",
     ).then((choice) => {
       if (choice === "Open Vitte Log") output.show(true);
-      else if (choice === "Open Settings") return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio vitte.serverPath");
+      else if (choice === "Open Settings") return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:vitte-lang.vitte-lang vitte.serverPath");
       return undefined;
     });
     return false;
@@ -4023,7 +4031,7 @@ async function startClient(context: vscode.ExtensionContext | undefined): Promis
     void vscode.window.showErrorMessage(`${message} Clear vitte.serverPath or vitte.lsp.path to use the packaged server.`, "Open Vitte Log", "Open Settings")
       .then((choice) => {
         if (choice === "Open Vitte Log") output.show(true);
-        else if (choice === "Open Settings") return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:VitteStudio.vitte-studio serverPath");
+        else if (choice === "Open Settings") return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:vitte-lang.vitte-lang serverPath");
         return undefined;
       });
     return false;
@@ -4138,7 +4146,7 @@ function startHealthChecks(context: vscode.ExtensionContext): void {
     void (async () => {
       if (extensionShuttingDown) return;
       if (isOfflineEffective()) return;
-      if (!client || client.state !== ClientState.Running) return;
+      if (client?.state !== ClientState.Running) return;
       try {
         const requestId = nextRequestId("health-ping");
         await client.sendRequest("vitte/ping");
@@ -4526,7 +4534,7 @@ async function readOfflineLogTail(lines: number): Promise<string> {
 }
 
 function isVitteDocument(doc: vscode.TextDocument): boolean {
-  return LANGUAGE_SET.has(doc.languageId as typeof LANGUAGES[number]) || VITTE_FILE_EXTENSION.test(doc.uri.path);
+  return LANGUAGE_SET.has(doc.languageId) || VITTE_FILE_EXTENSION.test(doc.uri.path);
 }
 
 function shouldRunLiveSyntaxDiagnostics(doc: vscode.TextDocument): boolean {
@@ -5471,7 +5479,7 @@ async function validateRenameWorkspaceSnapshot(
     if (current.files.size !== before.files.size) return "The set of Vitte files changed during the preview; request a new rename.";
     for (const [uri, oldFile] of before.files) {
       const newFile = current.files.get(uri);
-      if (!newFile || newFile.hash !== oldFile.hash || newFile.version !== oldFile.version) {
+      if (newFile?.hash !== oldFile.hash || newFile?.version !== oldFile.version) {
         return `${vscode.workspace.asRelativePath(vscode.Uri.parse(uri), false)} changed during the preview; request a new rename.`;
       }
     }

@@ -201,7 +201,7 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
     const mergedEnvRaw: unknown = {
       ...(settings.get<Record<string, string>>('build.env', {}) ?? {}),
       ...(project.debug?.env ?? {}),
-      ...(configEnvObject as Record<string, unknown> | undefined ?? {}),
+      ...(configEnvObject ?? {}),
     };
     const mergedEnv = sanitizeEnv(mergedEnvRaw);
     const modulePaths = settings.get<unknown>('modulePaths', []);
@@ -333,7 +333,7 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
           'Open Settings',
         );
         if (choice === 'Select Compiler') await vscode.commands.executeCommand('vitte.selectRuntime', selectedFolder?.uri.toString());
-        else if (choice === 'Open Settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:VitteStudio.vitte-studio vitte.compiler.path');
+        else if (choice === 'Open Settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:vitte-lang.vitte-lang vitte.compiler.path');
         return undefined;
       }
       const compiler = runtime.cliPath;

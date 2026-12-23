@@ -166,7 +166,7 @@ export class PlaygroundPanel implements vscode.Disposable {
         'Open Settings',
       );
       if (choice === 'Select Compiler') await vscode.commands.executeCommand('vitte.selectRuntime');
-      else if (choice === 'Open Settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:VitteStudio.vitte-studio vitte.compiler.path');
+      else if (choice === 'Open Settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:vitte-lang.vitte-lang vitte.compiler.path');
       return;
     }
     const file = saveFirst ? (await this.saveSnippet(text)) : (this.lastFile ?? await this.saveSnippet(text));

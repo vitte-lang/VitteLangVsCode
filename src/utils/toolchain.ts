@@ -143,7 +143,7 @@ export async function getToolchain(ctx?: vscode.ExtensionContext, forceRefresh =
     messages.push('Workspace trust is required before running toolchain version checks.');
   }
 
-  if (state) await state.update(CACHE_KEY, { info, ts: Date.now() } as CacheEntry);
+  if (state) await state.update(CACHE_KEY, { info, ts: Date.now() });
   return info;
 }
 

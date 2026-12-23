@@ -750,12 +750,20 @@ test('every advertised editor capability has positive and negative regression ev
 
 test('extension manifest exposes the matrix and keeps unverified hints off', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.equal(manifest.name, 'vitte-lang');
+  assert.equal(manifest.publisher, 'vitte-lang');
+  assert.equal(manifest.displayName, 'Vitte Language Support');
+  assert.equal(manifest.description, 'Official language support for Vitte, featuring advanced IntelliSense, semantic highlighting, compiler integration, diagnostics, formatting and documentation.');
+  assert.equal(manifest.homepage, 'https://vitte-lang.org');
+  assert.equal(manifest.icon, 'assets/logo.png');
   const commands = manifest.contributes.commands.map(command => command.command);
   assert.ok(commands.includes('vitte.showCapabilities'));
   assert.ok(commands.includes('vitte.detectProject'));
   assert.ok(commands.includes('vitte.check'));
   assert.ok(commands.includes('vitte.formatDocument'));
   assert.equal(manifest.contributes.commands.find(command => command.command === 'vitte.formatDocument').title, 'Vitte: Format Document');
+  assert.equal(manifest.contributes.commands.find(command => command.command === 'vitte.openCommandCenter').title, 'Vitte: Command Center');
+  assert.equal(manifest.contributes.commands.find(command => command.command === 'vitte.selectRuntime').title, 'Vitte: Select Compiler');
   const settings = manifest.contributes.configuration.properties;
   assert.equal(settings['vitte.features.formatting'], undefined);
   assert.equal(settings['vitte.format.onSave'], undefined);

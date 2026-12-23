@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const yauzl = require("yauzl");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const vsixPath = path.resolve(process.argv[2] ?? path.join(root, "vitte-studio.vsix"));
+const sourceManifest = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
+const defaultArtifact = path.join(root, "dist", `${sourceManifest.name}-${sourceManifest.version}.vsix`);
+const vsixPath = path.resolve(process.argv[2] ?? defaultArtifact);
 
 const requiredEntries = [
   "extension/README.md",
@@ -64,16 +66,16 @@ function readRequiredFiles(archivePath, names) {
 
 async function main() {
   await fs.access(vsixPath);
-  const sourceManifest = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
   const productionDependencies = Object.keys(sourceManifest.dependencies ?? {});
   const files = await readRequiredFiles(vsixPath, [
-    ...requiredEntries,
+    ...requiredEntries.flatMap((name) => [name, name.toLowerCase()]),
     "extension/package.json",
     "extension.vsixmanifest",
     ...productionDependencies.map((dependency) => `extension/node_modules/${dependency}/package.json`),
   ]);
+  const hasEntry = (name) => files.has(name) || files.has(name.toLowerCase());
   const missing = [...requiredEntries, "extension/package.json", "extension.vsixmanifest"]
-    .filter((name) => !files.has(name));
+    .filter((name) => !hasEntry(name));
   if (missing.length > 0) throw new Error(`VSIX is missing packaged files: ${missing.join(", ")}`);
 
   const manifest = JSON.parse(files.get("extension/package.json").toString("utf8"));

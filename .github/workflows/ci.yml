@@ -107,7 +107,6 @@ jobs:
       VITTE_SOURCE_ROOT: vitte-source
       VITTE_NATIVE_COMPILER_TESTS: "0"
       VSCODE_TEST_VERSION: 1.151.1
-      VITTE_VSIX_PATH: vitte-studio.vsix
 
     steps:
       - name: Checkout extension
@@ -164,8 +163,8 @@ jobs:
       - name: Upload platform VSIX
         uses: actions/upload-artifact@v4
         with:
-          name: vitte-studio-${{ matrix.id }}-vsix
-          path: vitte-studio.vsix
+          name: vitte-lang-${{ matrix.id }}-vsix
+          path: dist/vitte-lang-*.vsix
           if-no-files-found: error
 
   extension-minimum-engine:
@@ -176,7 +175,6 @@ jobs:
       VITTE_SOURCE_ROOT: vitte-source
       VITTE_NATIVE_COMPILER_TESTS: "0"
       VSCODE_TEST_VERSION: 1.105.0
-      VITTE_VSIX_PATH: vitte-studio.vsix
 
     steps:
       - name: Checkout extension

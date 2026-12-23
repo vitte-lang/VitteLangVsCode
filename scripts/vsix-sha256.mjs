@@ -8,7 +8,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const verify = args.includes("--verify");
 const artifactArgument = args.find((argument) => argument !== "--verify" && !argument.startsWith("-"));
-const artifactPath = path.resolve(artifactArgument ?? path.join(root, "vitte-studio.vsix"));
+const packageManifest = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
+const defaultArtifact = path.join(root, "dist", `${packageManifest.name}-${packageManifest.version}.vsix`);
+const artifactPath = path.resolve(artifactArgument ?? defaultArtifact);
 const checksumPath = `${artifactPath}.sha256`;
 
 async function main() {

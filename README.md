@@ -5,20 +5,21 @@
 <h1 align="center">Vitte Language Support for Visual Studio Code</h1>
 
 <p align="center">
-  A Vitte editor extension with syntax support, a bundled language server, and compiler-backed project workflows.
+  Official language support for Vitte, featuring advanced IntelliSense, semantic highlighting, compiler integration, diagnostics, formatting and documentation.
 </p>
 
 <p align="center">
   <a href="https://github.com/vitte-lang/VitteLangVsCode/actions/workflows/ci.yml"><img src="https://github.com/vitte-lang/VitteLangVsCode/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI workflow status"></a>
+  <a href="https://vitte-lang.org">Official website</a>
   <img src="https://img.shields.io/badge/VS%20Code-1.105%2B-007ACC?logo=visualstudiocode" alt="Requires Visual Studio Code 1.105 or later">
   <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license">
 </p>
 
 Vitte Language Support recognizes Vitte source files, runs a bundled TypeScript language server, and delegates compiler checks and project tasks to a separately installed Vitte toolchain. The extension does not include the compiler or any Vitte package archives.
 
-**Manifest identifier:** <code>VitteStudio.vitte-studio</code> · **Source:** [vitte-lang/VitteLangVsCode](https://github.com/vitte-lang/VitteLangVsCode) · **License:** MIT.
+**Manifest identifier:** <code>vitte-lang.vitte-lang</code> · **Website:** [vitte-lang.org](https://vitte-lang.org) · **Source:** [vitte-lang/VitteLangVsCode](https://github.com/vitte-lang/VitteLangVsCode) · **License:** MIT.
 
-> Registry status: the Visual Studio Marketplace item and Open VSX API did not resolve during this documentation audit. This README therefore documents locally built VSIX and source installation only, and does not display registry badges.
+> Marketplace migration: `VitteStudio.vitte-studio` is the existing published item. The target identity `vitte-lang.vitte-lang` is a distinct item; current users will not receive its updates automatically. The new listing must be claimed and published separately, while the existing listing remains available through an explicit migration release. No publication is performed by this repository workflow.
 
 ## Contents
 
@@ -48,7 +49,7 @@ Vitte Language Support recognizes Vitte source files, runs a bundled TypeScript 
 <!-- prettier-ignore-start -->
 
 <!-- BEGIN GENERATED:manifest -->
-- **Extension:** VitteStudio.vitte-studio 2.3.10
+- **Extension:** vitte-lang.vitte-lang 2.3.10
 - **License:** MIT
 - **VS Code engine:** ^1.105.0
 - **Language ID and files:** `vit: .vit, .vitl`
@@ -166,7 +167,7 @@ Extension-host validation is different from compiler or debugger support. The ca
 Install a locally built or otherwise verified VSIX:
 
 ```sh
-code --install-extension ./vitte-studio.vsix
+code --install-extension ./dist/vitte-lang-2.3.10.vsix
 ```
 
 The packaged extension includes its client, bundled TypeScript language server, runtime dependencies, grammar, snippets, and editor resources. It does not include <code>vitte</code>, <code>vittec</code>, QBE, a C compiler, or the Core, IO, Math, or other Vitte packages.
@@ -353,6 +354,7 @@ Use the Command Palette and search for <code>Vitte</code>. The complete contribu
 | `vitte.showCapabilities` | Vitte: Show Capabilities | Display the versioned feature, compiler, and platform evidence matrix. | Command Palette; action-specific context may be required. |
 | `vitte.metrics.refresh` | Vitte: Refresh Metrics View | Refresh the extension metrics view. | Command Palette; action-specific context may be required. |
 | `vitte.showCommandMenu` | Vitte: Show Command Menu | Open the curated Vitte command picker. | Command Palette; action-specific context may be required. |
+| `vitte.openCommandCenter` | Vitte: Command Center | Focus the Vitte Command Center view container. | Command Palette; action-specific context may be required. |
 | `vitte.suggestions.loadNextPage` | Vitte: Suggestions Load Next Page | Ask the language server for the next page of completion candidates in the focused editor. | a focused editor |
 | `vitte.inline.nextSuggestion` | Vitte: Inline Next Suggestion | Cycle the experimental inline suggestion for the active Vitte source position. | Command Palette; action-specific context may be required. Inline suggestions are opt-in and may be heuristic; they are not compiler-checked. |
 | `vitte.inline.nextEdit` | Vitte: Inline Next Edit | Request another experimental inline edit for the active Vitte document. | Command Palette; action-specific context may be required. Inline suggestions are opt-in and may be heuristic; they are not compiler-checked. |
@@ -446,6 +448,9 @@ Use the Command Palette and search for <code>Vitte</code>. The complete contribu
 | `vitte.crashForensics.bundle` | Vitte: Crash Forensics Bundle | Create a local diagnostic bundle for crash investigation; review it for source and path data before sharing. | an open workspace && `vitte.experimental.commands = true` |
 | `vitte.selectRuntime` | Vitte: Select Compiler | Select the Vitte compiler executable for the active workspace folder. | Command Palette; action-specific context may be required. |
 | `vitte.clearRuntimeCache` | Vitte: Clear Toolchain Cache | Clear cached Vitte toolchain discovery results. | Command Palette; action-specific context may be required. |
+| `vitte.openInstallationGuide` | Vitte: Installation Guide | Open the installation guide for this host; Linux opens the overview because public APT distribution is not yet available. | Command Palette; action-specific context may be required. |
+| `vitte.searchOnlineDocs` | Vitte: Search Online Docs | Search and open the official online Vitte installation guides. | Command Palette; action-specific context may be required. |
+| `vitte.searchOfflineDocs` | Vitte: Search Offline Docs | Search the versioned installation guides bundled with the extension for offline use. | Command Palette; action-specific context may be required. |
 <!-- END GENERATED:commands -->
 
 <!-- prettier-ignore-end -->
@@ -770,7 +775,7 @@ npm run vsix:verify-checksum
 npm run vsix:smoke
 ```
 
-<code>npm run vsix</code> creates <code>vitte-studio.vsix</code> and a SHA-256 sidecar. Artifact verification checks packaged resources and metadata; the smoke test installs the VSIX into an isolated profile and checks activation and lifecycle behavior. Do not publish a VSIX or claim release readiness from a local TypeScript build alone.
+<code>npm run vsix</code> creates <code>dist/vitte-lang-VERSION.vsix</code> and a SHA-256 sidecar. Artifact verification checks packaged resources and metadata; the smoke test installs the VSIX into an isolated profile and checks activation and lifecycle behavior. Do not publish a VSIX or claim release readiness from a local TypeScript build alone.
 
 ### Generated documentation
 

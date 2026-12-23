@@ -24,7 +24,7 @@ async function exists(relativePath) {
   }
 }
 
-function trackedVsixArtifacts() {
+async function trackedVsixArtifacts() {
   let gitRoot;
   try {
     gitRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
@@ -43,8 +43,14 @@ function trackedVsixArtifacts() {
     stdio: ["ignore", "pipe", "ignore"],
   }).split(/\r?\n/).filter(Boolean);
 
-  return trackedFiles.filter((file) =>
+  const scopedFiles = trackedFiles.filter((file) =>
     file.endsWith(".vsix") && (!packageRoot || file.startsWith(`${packageRoot}/`)));
+  const existingFiles = [];
+  for (const file of scopedFiles) {
+    const relativePath = packageRoot ? file.slice(packageRoot.length + 1) : file;
+    if (await exists(relativePath)) existingFiles.push(file);
+  }
+  return existingFiles;
 }
 
 function ignoreMatcher(pattern) {
@@ -106,12 +112,27 @@ function contributionPaths(pkg) {
 
 async function main() {
   const pkg = JSON.parse(await fs.readFile(packagePath, "utf8"));
+  const lock = JSON.parse(await fs.readFile(path.join(root, "package-lock.json"), "utf8"));
   const matrix = JSON.parse(await fs.readFile(path.join(root, "server/src/capability-matrix.json"), "utf8"));
   const ignorePath = path.join(root, ".vscodeignore");
   const ignoreText = await fs.readFile(ignorePath, "utf8").catch(() => "");
   const ignoreRules = ignoreText.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
   const errors = [];
 
+  if (pkg.name !== "vitte-lang") errors.push('Manifest name must be "vitte-lang".');
+  if (pkg.publisher !== "vitte-lang") errors.push('Manifest publisher must be "vitte-lang".');
+  if (pkg.displayName !== "Vitte Language Support") errors.push('Manifest display name must be "Vitte Language Support".');
+  if (pkg.description !== "Official language support for Vitte, featuring advanced IntelliSense, semantic highlighting, compiler integration, diagnostics, formatting and documentation.") {
+    errors.push("Manifest description does not match the official extension description.");
+  }
+  if (pkg.homepage !== "https://vitte-lang.org") errors.push('Manifest homepage must be "https://vitte-lang.org".');
+  if (pkg.icon !== "assets/logo.png") errors.push('Manifest icon must use the official Vitte logo at "assets/logo.png".');
+  if (!asArray(pkg.categories).includes("Programming Languages")) {
+    errors.push('Manifest must include the "Programming Languages" category.');
+  }
+  if (lock.name !== pkg.name || lock.packages?.[""]?.name !== pkg.name) {
+    errors.push("package-lock.json root identity must match package.json.");
+  }
   if (Array.isArray(pkg.files)) {
     errors.push('Use .vscodeignore as the sole package filter; VSCE rejects a simultaneous package.json "files" field.');
   }
@@ -137,6 +158,13 @@ async function main() {
     const actual = languageExtensions.get(id) ?? [];
     for (const extension of extensions) {
       if (!actual.includes(extension)) errors.push(`Language "${id}" is missing file extension "${extension}".`);
+    }
+    const commandTitles = new Map(asArray(pkg.contributes?.commands).map((command) => [command.command, command.title]));
+    for (const [id, title] of [
+      ["vitte.openCommandCenter", "Vitte: Command Center"],
+      ["vitte.selectRuntime", "Vitte: Select Compiler"],
+    ]) {
+      if (commandTitles.get(id) !== title) errors.push(`Command "${id}" must retain the title "${title}".`);
     }
   }
   const activationEvents = asArray(pkg.activationEvents);
@@ -215,7 +243,7 @@ async function main() {
     }
   }
 
-  const artifacts = trackedVsixArtifacts();
+  const artifacts = await trackedVsixArtifacts();
   for (const artifact of artifacts) {
     errors.push(`Generated VSIX artifact should not be committed: ${artifact}`);
   }

@@ -8,6 +8,9 @@ vitte-source/**
 .vitte-cache/**
 **/.DS_Store
 *.vsix
+*.vsix.sha256
+dist/**
+icons/vitte.png
 client/**
 src/**
 scripts/**

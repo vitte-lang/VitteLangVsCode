@@ -33,7 +33,7 @@ For compiler synchronization, place the Vitte compiler checkout beside this repo
 
 The test suite checks generated imports and language vocabulary, the manifest, TypeScript builds, unit and stdio-LSP behavior, compiler alignment when tools are present, and the VS Code extension host. The performance gate runs in the extension-host suite. Native DWARF tests are opt-in and are not part of the default support claim.
 
-Before a release, package a VSIX, check its contents with `npm run vsix:verify-artifact`, and run `npm run vsix:smoke`. The smoke test uses a clean temporary profile and checks installation, update, rollback, activation, shutdown and uninstall while preserving workspace data and another extension. If a checked-in VSIX already exists, use a unique output path and set `VITTE_VSIX_PATH` when testing it.
+Before a release, package a VSIX with `npm run vsix` (output: `dist/vitte-lang-VERSION.vsix`), check its contents with `npm run vsix:verify-artifact`, and run `npm run vsix:smoke`. The smoke test uses a clean temporary profile and checks installation, update, rollback, activation, shutdown and uninstall while preserving workspace data and another extension. Set `VITTE_VSIX_PATH` only when testing an alternate artifact.
 
 GitHub Actions is configured for Linux x64/arm64, macOS x64/arm64, Windows x64/arm64 and a VS Code 1.105.0 minimum-engine job. These platform capabilities remain partial until their jobs pass. Compiler target support is tracked separately.
 

@@ -1,15 +1,15 @@
 {
-  "name": "vitte-studio",
+  "name": "vitte-lang",
   "displayName": "Vitte Language Support",
-  "description": "Editor support and project workflows for Vitte. See the versioned capability matrix for tested scope and platform limits.",
+  "description": "Official language support for Vitte, featuring advanced IntelliSense, semantic highlighting, compiler integration, diagnostics, formatting and documentation.",
   "version": "2.3.10",
-  "publisher": "VitteStudio",
+  "publisher": "vitte-lang",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/vitte-lang/VitteLangVsCode.git"
   },
-  "homepage": "https://github.com/vitte-lang/VitteLangVsCode",
+  "homepage": "https://vitte-lang.org",
   "bugs": {
     "url": "https://github.com/vitte-lang/VitteLangVsCode/issues"
   },
@@ -19,7 +19,7 @@
   "categories": [
     "Programming Languages"
   ],
-  "icon": "icons/vitte.png",
+  "icon": "assets/logo.png",
   "extensionKind": [
     "workspace",
     "ui"
@@ -245,6 +245,11 @@
       {
         "command": "vitte.showCommandMenu",
         "title": "Vitte: Show Command Menu"
+      },
+      {
+        "command": "vitte.openCommandCenter",
+        "title": "Vitte: Command Center",
+        "category": "Vitte"
       },
       {
         "command": "vitte.suggestions.loadNextPage",
@@ -693,6 +698,18 @@
       {
         "command": "vitte.clearRuntimeCache",
         "title": "Vitte: Clear Toolchain Cache"
+      },
+      {
+        "command": "vitte.openInstallationGuide",
+        "title": "Vitte: Installation Guide"
+      },
+      {
+        "command": "vitte.searchOnlineDocs",
+        "title": "Vitte: Search Online Docs"
+      },
+      {
+        "command": "vitte.searchOfflineDocs",
+        "title": "Vitte: Search Offline Docs"
       }
     ],
     "menus": {
@@ -2586,8 +2603,8 @@
     "watch": "tsc -w -p ./",
     "compile": "npm run build",
     "lint": "eslint .",
-    "package": "vsce package",
-    "vsix": "vsce package -o vitte-studio.vsix && node ./scripts/vsix-sha256.mjs",
+    "package": "node ./scripts/package-vsix.mjs",
+    "vsix": "node ./scripts/package-vsix.mjs",
     "vsix:verify": "vsce ls",
     "vsix:verify-artifact": "node ./scripts/verify-vsix.mjs",
     "vsix:verify-checksum": "node ./scripts/vsix-sha256.mjs --verify",
@@ -2620,14 +2637,14 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "^24.9.2",
     "@types/vscode": "^1.105.0",
-    "@vscode/test-electron": "^2.5.2",
-    "@vscode/vsce": "2.24.0",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
     "cross-spawn": "^7.0.6",
     "eslint": "^9.39.0",
-    "glob": "^11.0.3",
+    "glob": "^15.0.10",
     "mkdirp": "^3.0.1",
-    "mocha": "^11.7.4",
-    "prettier": "^3.6.2",
+    "mocha": "^12.0.3",
+    "prettier": "^3.10.3",
     "rimraf": "^6.0.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.3",
@@ -2635,10 +2652,22 @@
     "vscode-textmate": "^9.2.0",
     "yauzl": "2.10.0"
   },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.22"
+    },
+    "mocha": {
+      "glob": "14.0.6",
+      "minimatch": "^11.0.22"
+    }
+  },
   "activationEvents": [
     "onLanguage:vit",
     "onTaskType:vitte",
     "workspaceContains:vitte.toml",
     "workspaceContains:**/vitte.toml"
-  ]
+  ],
+  "allowScripts": {
+    "@vscode/vsce-sign@2.1.1": true
+  }
 }

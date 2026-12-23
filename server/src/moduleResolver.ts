@@ -308,7 +308,7 @@ async function readModule(modulePath: string, importerUri: string, environment: 
     const stats = await fs.stat(resolved);
     if (stats.size > MAX_MODULE_BYTES) return undefined;
     const cached = MODULE_FILE_CACHE.get(resolved);
-    if (cached && cached.mtimeMs === stats.mtimeMs && cached.ctimeMs === stats.ctimeMs && cached.size === stats.size) return cached;
+    if (cached?.mtimeMs === stats.mtimeMs && cached.ctimeMs === stats.ctimeMs && cached.size === stats.size) return cached;
     const text = await fs.readFile(resolved, "utf8");
     const uri = pathToFileUri(resolved);
     const document = requireTextDocument(uri, text);

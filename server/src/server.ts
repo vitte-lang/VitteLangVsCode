@@ -2918,7 +2918,7 @@ async function collectWorkspaceSourceDocuments(
         const cacheKey = `${cacheScope}\0${uri}`;
         const cacheable = stats.size <= DEFAULT_WORKSPACE_SOURCE_SCAN_BUDGET.fileByteLimit;
         const cached = cacheable ? workspaceSourceCache.get(cacheKey) : undefined;
-        if (cached && cached.mtimeMs === stats.mtimeMs && cached.ctimeMs === stats.ctimeMs && cached.size === stats.size) {
+        if (cached?.mtimeMs === stats.mtimeMs && cached.ctimeMs === stats.ctimeMs && cached.size === stats.size) {
           out.set(uri, cached.doc);
           continue;
         }

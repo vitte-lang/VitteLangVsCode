@@ -13,7 +13,8 @@ const { sync: spawnSync } = require("cross-spawn");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packageManifest = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
 delete process.env.ELECTRON_RUN_AS_NODE;
-const sourceVsix = path.resolve(process.env.VITTE_VSIX_PATH ?? path.join(root, "vitte-studio.vsix"));
+const defaultVsix = path.join(root, "dist", `${packageManifest.name}-${packageManifest.version}.vsix`);
+const sourceVsix = path.resolve(process.env.VITTE_VSIX_PATH ?? defaultVsix);
 const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "vitte smoke é-"));
 const tempRootResolved = path.resolve(tempRoot);
 const tempPrefix = `${path.resolve(os.tmpdir())}${path.sep}`;
@@ -26,7 +27,7 @@ const extensionsDir = path.join(tempRoot, "extensions with spaces");
 const workspaceDir = path.join(tempRoot, "workspace é project");
 const hostWorkspaceDir = path.join(tempRoot, "host project é");
 const workspaceFile = path.join(tempRoot, "installed-extension-tests.code-workspace");
-const smokeVsix = path.join(tempRoot, "vitte-studio-update.vsix");
+const smokeVsix = path.join(tempRoot, `${packageManifest.name}-update.vsix`);
 const sourceSentinel = path.join(workspaceDir, "keep-user-data.txt");
 const userSettings = path.join(userDataDir, "User", "settings.json");
 const otherExtensionDir = path.join(extensionsDir, "smoke.keep-me-1.0.0");
@@ -121,6 +122,7 @@ async function main() {
       VSCODE_TESTING: "1",
       VITTE_SMOKE_EXTENSIONS_DIR: extensionsDir,
       VITTE_SMOKE_SOURCE_ROOT: root,
+      VITTE_SMOKE_EXTENSION_ID: `${packageManifest.publisher}.${packageManifest.name}`,
       VITTE_SMOKE_VERSION: packageManifest.version,
       VITTE_HOST_TEST_FOLDER: hostWorkspaceDir,
       VITTE_HOST_TEST_COMPILER: process.execPath,
@@ -139,7 +141,7 @@ async function main() {
     throw new Error(`Packaged VSIX activation smoke failed${testRun.status === null ? "" : ` (${testRun.status})`}:\n${diagnostics}`);
   }
 
-  runCode(executable, ["--uninstall-extension", "VitteStudio.vitte-studio", ...profileArgs], "VSIX uninstall");
+  runCode(executable, ["--uninstall-extension", `${packageManifest.publisher}.${packageManifest.name}`, ...profileArgs], "VSIX uninstall");
   await assertPersistentData();
   console.log(`[vsix-smoke] Installed, updated, rolled back, activated, and uninstalled Vitte ${packageManifest.version} with an isolated ${version} profile.`);
 }

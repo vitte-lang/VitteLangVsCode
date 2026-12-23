@@ -3,10 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "description": "VS Code client for the Vitte/Vit language server",
-  "author": "VitteStudio",
+  "author": "vitte-lang",
   "license": "MIT",
   "main": "./out/extension.js",
-  "publisher": "VitteStudio",
+  "publisher": "vitte-lang",
   "engines": {
     "vscode": "^1.75.0"
   },
