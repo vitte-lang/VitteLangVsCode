@@ -54,6 +54,17 @@ async function findCompilerOnPath(): Promise<string | undefined> {
   return undefined;
 }
 
+function configureTestFilter(args: readonly string[]): void {
+  const grepIndex = args.indexOf("--grep");
+  const grepArgument = args.find((argument) => argument.startsWith("--grep="));
+  const pattern = grepArgument?.slice("--grep=".length)
+    ?? (grepIndex >= 0 ? args[grepIndex + 1] : undefined);
+  if ((grepIndex >= 0 || grepArgument !== undefined) && (!pattern || pattern.startsWith("--"))) {
+    throw new Error("Expected a regular expression after --grep.");
+  }
+  if (pattern) process.env.VITTE_TEST_GREP = pattern;
+}
+
 /**
  * Recent macOS VS Code archives use `Code` as the bundle executable while
  * older @vscode/test-electron releases still derive `Visual Studio Code`.
@@ -82,11 +93,13 @@ async function resolveTestExecutable(version: string, timeout: number): Promise<
 }
 
 async function main(): Promise<void> {
+  configureTestFilter(process.argv.slice(2));
   const extensionDevelopmentPath = path.resolve(__dirname, "../../");
   const extensionTestsPath = path.resolve(__dirname, "./suite/index");
   const testDataRoot = path.join(extensionDevelopmentPath, ".vscode-test");
   await fs.mkdir(testDataRoot, { recursive: true });
   const hostProjectPath = await fs.mkdtemp(path.join(os.tmpdir(), "vitte editor é project "));
+  const peerProjectPath = await fs.mkdtemp(path.join(os.tmpdir(), "vitte editor peer "));
   const hostCompilerPath = process.env.VITTE_COMPILER ?? await findCompilerOnPath() ?? process.execPath;
   const hostSourcePath = path.join(hostProjectPath, "src", "main.vit");
   const hostSettingsPath = path.join(hostProjectPath, ".vscode", "settings.json");
@@ -102,7 +115,7 @@ async function main(): Promise<void> {
   await fs.writeFile(workspaceFile, JSON.stringify({
     folders: [
       { path: hostProjectPath },
-      { path: extensionDevelopmentPath },
+      { path: peerProjectPath },
     ],
   }, null, 2) + "\n", "utf8");
 
@@ -133,6 +146,7 @@ async function main(): Promise<void> {
     });
   } finally {
     await removeTestPath(hostProjectPath);
+    await removeTestPath(peerProjectPath);
     await removeTestPath(workspaceFile);
     await removeTestPath(testUserData);
     await removeTestPath(testExtensions);

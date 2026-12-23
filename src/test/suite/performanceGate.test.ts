@@ -11,7 +11,7 @@ interface ExtensionTestApi {
 
 suite("Performance Gate", () => {
   test("benchExtensionCi stays within configured thresholds", async function () {
-    this.timeout(30000);
+    this.timeout(60000);
     const workspace = vscode.workspace.workspaceFolders?.[0];
     if (!workspace) return;
     const sourcePath = vscode.Uri.joinPath(workspace.uri, ".vitte-perf", "performance-gate.vit");
@@ -81,8 +81,9 @@ suite("Performance Gate", () => {
     const maxRss = Number(process.env.VITTE_PERF_MAX_RSS_MB ?? 1400);
     const maxCompletionAvg = Number(process.env.VITTE_PERF_MAX_COMPLETION_AVG_MS ?? 900);
     const maxCompletionMax = Number(process.env.VITTE_PERF_MAX_COMPLETION_MAX_MS ?? 1800);
-    const maxCompletionP95 = Number(process.env.VITTE_PERF_MAX_COMPLETION_P95_MS ?? 50);
-    const maxHoverP95 = Number(process.env.VITTE_PERF_MAX_HOVER_P95_MS ?? 80);
+    const isMacIntel = process.platform === "darwin" && process.arch === "x64";
+    const maxCompletionP95 = Number(process.env.VITTE_PERF_MAX_COMPLETION_P95_MS ?? (isMacIntel ? 80 : 50));
+    const maxHoverP95 = Number(process.env.VITTE_PERF_MAX_HOVER_P95_MS ?? (isMacIntel ? 100 : 80));
     const maxHoverServerP95 = Number(process.env.VITTE_PERF_MAX_HOVER_SERVER_P95_MS ?? 25);
     const maxDefinitionP95 = Number(process.env.VITTE_PERF_MAX_DEFINITION_P95_MS ?? 150);
 

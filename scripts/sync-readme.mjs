@@ -17,7 +17,7 @@ if (mode !== "--write" && mode !== "--check") {
 const manifest = JSON.parse(fs.readFileSync(packagePath, "utf8"));
 const matrix = JSON.parse(fs.readFileSync(matrixPath, "utf8"));
 const performance = JSON.parse(fs.readFileSync(performancePath, "utf8"));
-let readme = fs.readFileSync(readmePath, "utf8");
+let readme = fs.readFileSync(readmePath, "utf8").replace(/\r\n/g, "\n");
 
 function cell(value) {
   return String(value ?? "—")

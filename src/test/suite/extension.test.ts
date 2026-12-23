@@ -31,7 +31,12 @@ interface ExtensionTestApi {
   resolveServerModuleForTest(ctx: Pick<vscode.ExtensionContext, "asAbsolutePath">): string;
 }
 
-async function waitUntil(condition: () => boolean | Promise<boolean>, timeout = 5000, step = 50): Promise<void> {
+async function waitUntil(
+  condition: () => boolean | Promise<boolean>,
+  timeout = 5000,
+  step = 50,
+  description = "condition",
+): Promise<void> {
   const start = Date.now();
   while (Date.now() - start <= timeout) {
     if (await condition()) {
@@ -39,7 +44,7 @@ async function waitUntil(condition: () => boolean | Promise<boolean>, timeout = 
     }
     await new Promise((resolve) => setTimeout(resolve, step));
   }
-  throw new Error("Timed out waiting for condition");
+  throw new Error(`Timed out waiting for ${description}`);
 }
 
 async function getRegisteredCommands(): Promise<Set<string>> {
@@ -375,16 +380,23 @@ suite("Vitte extension", () => {
       assert.ok(allSymbols.some((symbol) => symbol.name === "main"));
 
       const callPosition = new vscode.Position(7, callLine.indexOf("vitteEditorTarget"));
-      const definitions = await withTimeout(
-        vscode.commands.executeCommand<vscode.Location[]>(
-          "vscode.executeDefinitionProvider",
-          document.uri,
-          callPosition,
-        ),
-        8000,
-        "Vitte go to definition",
+      let definitions: vscode.Location[] | undefined;
+      await waitUntil(async () => {
+        definitions = await withTimeout(
+          vscode.commands.executeCommand<vscode.Location[]>(
+            "vscode.executeDefinitionProvider",
+            document.uri,
+            callPosition,
+          ),
+          8000,
+          "Vitte go to definition",
+        );
+        return definitions?.some((location) => location.range.start.line === 3) ?? false;
+      }, 8000, 100, "the Vitte declaration location");
+      assert.ok(
+        definitions?.some((location) => location.range.start.line === 3),
+        `Expected the declaration on line 3; got ${JSON.stringify(definitions ?? [])}`,
       );
-      assert.ok(definitions?.some((location) => location.range.start.line === 3));
 
       let references: vscode.Location[] | undefined;
       await waitUntil(async () => {

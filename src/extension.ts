@@ -62,6 +62,7 @@ import {
   formatDiagnosticsSummary,
 } from "./utils/diagnostics";
 import type { ServerMetricEntry } from "./types/metrics";
+import { collectSemanticBudgetBreaches } from "./utils/semanticBudget";
 import {
   rankAndTrimCompletionItems,
   recordSuggestionUsage,
@@ -4161,12 +4162,7 @@ function startHealthChecks(context: vscode.ExtensionContext): void {
             rename: cfg.get<number>("semanticBudget.renameP95Ms", 1200),
             references: cfg.get<number>("semanticBudget.referencesP95Ms", 1200),
           };
-          const over: string[] = [];
-          for (const key of Object.keys(budgets) as (keyof typeof budgets)[]) {
-            const m = metrics.find((x) => x.name === key);
-            const p95 = m?.p95Ms ?? m?.averageMs ?? 0;
-            if (p95 > budgets[key]) over.push(`${key} ${p95.toFixed(1)}>${budgets[key]}`);
-          }
+          const over = collectSemanticBudgetBreaches(metrics, budgets);
           if (over.length > 0 && Date.now() - lastBudgetAlert > 120000) {
             lastBudgetAlert = Date.now();
             void vscode.window.showWarningMessage(`Vitte semantic budget exceeded: ${over.join(" | ")}`);
