@@ -1,11 +1,12 @@
 import * as assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { isNativeDebugCandidatePlatform } from '../../debug/runtimeLocator';
 
-const nativeDapTestsEnabled = process.env.VITTE_RUN_NATIVE_DAP_TESTS === '1' && isNativeDebugCandidatePlatform();
+const nativeDapTestsEnabled = process.env.VITTE_RUN_NATIVE_DAP_TESTS === '1'
+  && (isNativeDebugCandidatePlatform() || process.env.VITTE_RUN_NATIVE_DAP_TESTS_ON_UNSUPPORTED === '1');
 
 interface DapMessage {
   type?: string;
@@ -27,6 +28,7 @@ interface DapScenario {
   program: string;
   args?: string[];
   stopOnEntry?: boolean;
+  breakpointSource?: string;
   breakpoints?: (number | BreakpointRequest)[];
   expectedFailures?: string[];
   onMessage: (message: DapMessage, send: (command: string, args?: Record<string, unknown>) => void, finish: (error?: Error) => void) => void;
@@ -83,7 +85,7 @@ function runNativeDapScenario(scenario: DapScenario): Promise<DapMessage[]> {
       } else if (message.type === 'event' && message.event === 'initialized') {
         if (scenario.breakpoints && scenario.breakpoints.length > 0) {
           send('setBreakpoints', {
-            source: { path: scenario.program },
+            source: { path: scenario.breakpointSource ?? scenario.program },
             breakpoints: scenario.breakpoints.map((breakpoint) => (
               typeof breakpoint === 'number' ? { line: breakpoint } : breakpoint
             )),
@@ -563,6 +565,47 @@ suite('Vitte native DWARF debugger', () => {
       assert.ok(messages.some((message) => message.type === 'response' && message.command === 'exceptionInfo'));
     } finally {
       rmSync(helperDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test('maps imported Vitte source breakpoints and emits located runtime error output', async function () {
+    if (!nativeDapTestsEnabled) this.skip();
+    const project = mkdtempSync(path.join(os.tmpdir(), 'vitte-dap-source-map-'));
+    const program = path.join(project, 'main.vit');
+    const helper = path.join(project, 'helper.vitl');
+    writeFileSync(program, '#import <helper>\n\nproc main()\n    helper()\n    return\n', 'utf8');
+    writeFileSync(helper, 'proc helper()\n    mut values: i32[1] = [1]\n    mut index: size = 1\n    const invalid = values[index]\n    return\n', 'utf8');
+    let breakpointSeen = false;
+    let runtimeErrorSeen = false;
+    try {
+      const messages = await runNativeDapScenario({
+        program,
+        breakpointSource: helper,
+        breakpoints: [2],
+        onMessage: (message, send, finish) => {
+          if (message.type === 'event' && message.event === 'stopped' && !breakpointSeen) {
+            assert.equal(message.body?.reason, 'breakpoint');
+            breakpointSeen = true;
+            send('continue', { threadId: 1 });
+          } else if (message.type === 'event' && message.event === 'output') {
+            const body = message.body ?? {};
+            const data = body.data as Record<string, unknown> | undefined;
+            if (data?.schema !== 'vitte.runtime-error') return;
+            assert.equal((body.source as Record<string, unknown> | undefined)?.path, realpathSync(helper));
+            assert.equal(body.line, 4);
+            assert.equal(data.code, 'bounds');
+            assert.match(String(data.message), /out of bounds/);
+            runtimeErrorSeen = true;
+          } else if (message.type === 'event' && message.event === 'terminated') {
+            assert.equal(breakpointSeen, true);
+            assert.equal(runtimeErrorSeen, true);
+            finish();
+          }
+        },
+      });
+      assert.ok(messages.some((message) => message.type === 'event' && message.event === 'terminated'));
+    } finally {
+      rmSync(project, { recursive: true, force: true });
     }
   });
 });

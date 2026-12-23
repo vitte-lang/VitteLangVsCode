@@ -42,8 +42,6 @@ export function registerBuildTasks(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand('vitte.clean', async () => { await runBuild('clean', ctx); }),
     vscode.commands.registerCommand('vitte.run', async (args?: unknown) => { await runBuild('run', ctx, args); }),
     vscode.commands.registerCommand('vitte.test', async (args?: unknown) => { await runBuild('test', ctx, args); }),
-    vscode.commands.registerCommand('vitte.testCurrent', async () => { await runTestCurrentFile(); }),
-    vscode.commands.registerCommand('vitte.runTests', async (args?: unknown) => { await runBuild('test', ctx, args); }),
     vscode.commands.registerCommand('vitte.refreshTests', async () => {
       try {
         await vscode.commands.executeCommand('testing.refreshTests');
@@ -333,14 +331,6 @@ async function runBuild(sub: SubCmd, ctx: vscode.ExtensionContext, selectedArgs?
       if (selection === 'Open Output') chan.show(true);
     }
   });
-}
-
-async function runTestCurrentFile() {
-  const choice = await vscode.window.showWarningMessage(
-    'The current Vitte CLI runs test suites from a compiler source checkout, but does not expose per-file discovery or structured results for the Test Explorer. In a compiler checkout, run the repository test target from Tasks.',
-    'Show Capabilities',
-  );
-  if (choice === 'Show Capabilities') await vscode.commands.executeCommand('vitte.showCapabilities');
 }
 
 async function cycleProfile() {

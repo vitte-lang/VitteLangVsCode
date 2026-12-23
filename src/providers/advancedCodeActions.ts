@@ -30,6 +30,17 @@ function isSupportedCompilerSuggestion(suggestion: ReturnType<typeof compilerSug
   const importOrQualification = /import|qualif/.test(kind)
     || /^\s*(?:#import|use|import|pull)\b/.test(replacement)
     || /[A-Za-z_][A-Za-z0-9_]*\s*::\s*[A-Za-z_][A-Za-z0-9_]*/.test(replacement);
+  if (importOrQualification) {
+    const action = (suggestion.kind ?? "").toLowerCase().replace(/[_ ]/g, "-");
+    const exactImport = /^\s*#import\s*<[^<>\r\n]+>\s*;?\s*(?:\r?\n)?$/.test(replacement);
+    return action === "add-import"
+      && suggestion.applicability === "machine-applicable"
+      && suggestion.candidateCount === 1
+      && suggestion.destinationCount === 1
+      && Boolean(suggestion.candidate?.trim())
+      && Boolean(suggestion.destination?.trim())
+      && exactImport;
+  }
   return !importOrQualification;
 }
 
@@ -65,6 +76,84 @@ function buildCompilerSuggestionQuickFixes(document: vscode.TextDocument, diagno
     );
     return [action];
   });
+}
+
+interface SafeFixAllEdit {
+  range: vscode.Range;
+  replacement: string;
+  diagnostic: vscode.Diagnostic;
+}
+
+function safeFixAllAction(document: vscode.TextDocument, diagnostics: readonly vscode.Diagnostic[]): vscode.CodeAction | undefined {
+  const candidates: SafeFixAllEdit[] = [];
+  for (const diagnostic of diagnostics) {
+    const code = diagnosticCodeText(diagnostic).toLowerCase();
+    if (code === "format.trailingwhitespace" || code === "format.tabs") {
+      const line = document.lineAt(diagnostic.range.start.line);
+      let updated = line.text;
+      if (code === "format.trailingwhitespace") updated = updated.replace(/[ \t]+$/g, "");
+      else updated = updated.replace(/\t/g, "  ");
+      if (updated !== line.text) candidates.push({ range: line.range, replacement: updated, diagnostic });
+      continue;
+    }
+    if (!String(diagnostic.source ?? "").startsWith("vitte") || diagnostic.severity !== vscode.DiagnosticSeverity.Error) continue;
+    const codeValue = canonicalCode(diagnostic);
+    if (!codeValue) continue;
+    const safe = compilerSuggestionsFor(
+      document.uri.toString(),
+      codeValue,
+      document.offsetAt(diagnostic.range.start),
+      document.offsetAt(diagnostic.range.end),
+    ).filter((suggestion) => suggestion.applicability === "machine-applicable"
+      && suggestion.replacement !== undefined
+      && isSupportedCompilerSuggestion(suggestion)
+      && suggestion.source !== undefined
+      && path.resolve(suggestion.source) === path.resolve(document.uri.fsPath)
+      && suggestion.start >= 0
+      && suggestion.end >= suggestion.start
+      && suggestion.end <= document.getText().length);
+    // Alternative fixes are useful as individual quick fixes, but Fix All may
+    // apply a diagnostic only when the compiler supplied exactly one safe edit.
+    if (safe.length !== 1) continue;
+    const suggestion = safe[0]!;
+    candidates.push({
+      range: new vscode.Range(document.positionAt(suggestion.start), document.positionAt(suggestion.end)),
+      replacement: suggestion.replacement!,
+      diagnostic,
+    });
+  }
+  if (candidates.length === 0) return undefined;
+
+  candidates.sort((left, right) => left.range.start.compareTo(right.range.start)
+    || left.range.end.compareTo(right.range.end));
+  const overlaps = (left: vscode.Range, right: vscode.Range): boolean => {
+    const leftStart = document.offsetAt(left.start);
+    const leftEnd = document.offsetAt(left.end);
+    const rightStart = document.offsetAt(right.start);
+    const rightEnd = document.offsetAt(right.end);
+    if (leftStart === leftEnd && rightStart === rightEnd) return leftStart === rightStart;
+    if (leftStart === leftEnd) return leftStart >= rightStart && leftStart <= rightEnd;
+    if (rightStart === rightEnd) return rightStart >= leftStart && rightStart <= leftEnd;
+    return leftStart < rightEnd && rightStart < leftEnd;
+  };
+  const conflicted = new Set<number>();
+  for (let left = 0; left < candidates.length; left += 1) {
+    for (let right = left + 1; right < candidates.length; right += 1) {
+      if (overlaps(candidates[left]!.range, candidates[right]!.range)) {
+        conflicted.add(left);
+        conflicted.add(right);
+      }
+    }
+  }
+  const accepted = candidates.filter((_candidate, index) => !conflicted.has(index));
+  if (accepted.length === 0) return undefined;
+
+  const action = new vscode.CodeAction("Vitte: Fix all unique compiler-proven and safe diagnostics", vscode.CodeActionKind.SourceFixAll.append("vitte"));
+  action.isPreferred = false;
+  action.diagnostics = [...new Set(accepted.map((item) => item.diagnostic))];
+  action.edit = new vscode.WorkspaceEdit();
+  for (const edit of accepted) action.edit.replace(document.uri, edit.range, edit.replacement);
+  return action;
 }
 
 function advisoryAction(
@@ -112,6 +201,8 @@ export function registerAdvancedCodeActions(context: vscode.ExtensionContext): v
 
         actions.push(...buildCompilerSuggestionQuickFixes(document, diagnostic));
       }
+      const fixAll = safeFixAllAction(document, ctx.diagnostics);
+      if (fixAll) actions.push(fixAll);
       return actions;
     },
   };
@@ -119,6 +210,6 @@ export function registerAdvancedCodeActions(context: vscode.ExtensionContext): v
   context.subscriptions.push(vscode.languages.registerCodeActionsProvider(
     [{ language: "vitte" }, { language: "vit" }],
     provider,
-    { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.Empty] },
+    { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix, vscode.CodeActionKind.Empty, vscode.CodeActionKind.SourceFixAll.append("vitte")] },
   ));
 }

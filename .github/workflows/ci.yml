@@ -54,6 +54,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check generated README references
+        run: npm run check:readme-sync
+
       - name: Clean build outputs
         run: rm -rf out server/out
 

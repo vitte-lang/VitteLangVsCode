@@ -31,12 +31,42 @@ exports.run = async function run() {
         assert.ok(fs.existsSync(path.join(installedPath, relative)), `Packaged resource is missing: ${relative}`);
       }
 
-      const workspace = vscode.workspace.workspaceFolders?.[0];
-      assert.ok(workspace, "The smoke workspace did not open.");
+      const accessibilityArtifacts = [
+        ["out/providers/commandCenterView.js", ['aria-live="polite"', ":focus-visible", "forced-colors:active"]],
+        ["out/providers/moduleGraphView.js", ["Browse modules by keyboard", 'aria-label="Modules in this workspace"', "forced-colors:active"]],
+        ["out/providers/playgroundPanel.js", ['aria-describedby="playground-help"', ":focus-visible", "forced-colors:active"]],
+        ["out/providers/suggestionsView.js", ['aria-label="Conversion history"', ":focus-visible", "forced-colors:active"]],
+      ];
+      for (const [relative, markers] of accessibilityArtifacts) {
+        const bundle = fs.readFileSync(path.join(installedPath, relative), "utf8");
+        for (const marker of markers) {
+          assert.ok(bundle.includes(marker), `Installed webview lacks accessibility markup or styling: ${relative} (${marker})`);
+        }
+      }
+
+      const workspaces = vscode.workspace.workspaceFolders ?? [];
+      assert.equal(workspaces.length, 2, "The smoke workspace must preserve both independent roots.");
+      assert.ok(workspaces.every((folder) => folder.uri.fsPath.includes("é")), "Both workspace roots must retain their Unicode paths.");
+      const workspace = workspaces[0];
+      const hostWorkspace = workspaces[1];
+      assert.ok(workspace && hostWorkspace, "The smoke workspace did not open both roots.");
       const sourceFile = path.join(workspace.uri.fsPath, "activation smoke.vit");
+      fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
       fs.writeFileSync(sourceFile, 'proc main()\n    println("VSIX smoke")\n', "utf8");
+      const unicodeSourceFile = path.join(workspace.uri.fsPath, "src with spaces", "日本語-é.vitl");
+      fs.mkdirSync(path.dirname(unicodeSourceFile), { recursive: true });
+      fs.writeFileSync(unicodeSourceFile, "struct UnicodePath\n    label: String\n", "utf8");
       const document = await vscode.workspace.openTextDocument(vscode.Uri.file(sourceFile));
       assert.equal(document.languageId, "vit");
+      assert.equal(vscode.workspace.getWorkspaceFolder(document.uri)?.uri.toString(), workspace.uri.toString());
+      const unicodeDocument = await vscode.workspace.openTextDocument(vscode.Uri.file(unicodeSourceFile));
+      assert.equal(unicodeDocument.languageId, "vit");
+      assert.equal(vscode.workspace.getWorkspaceFolder(unicodeDocument.uri)?.uri.toString(), workspace.uri.toString());
+      const hostSourceUri = vscode.Uri.file(path.join(hostWorkspace.uri.fsPath, "src", "main.vit"));
+      assert.equal(vscode.workspace.getWorkspaceFolder(hostSourceUri)?.uri.toString(), hostWorkspace.uri.toString());
+      const firstRootPath = vscode.workspace.asRelativePath(document.uri, true);
+      const secondRootPath = vscode.workspace.asRelativePath(hostSourceUri, true);
+      assert.notEqual(firstRootPath, secondRootPath, "Same relative source paths in separate roots must remain distinguishable.");
       await vscode.window.showTextDocument(document, { preview: false });
       await extension.activate();
       assert.equal(extension.isActive, true);
@@ -61,6 +91,7 @@ exports.run = async function run() {
     "Extension s’active sans erreur",
     "API publique versionnée",
     "Toutes les commandes contribuées",
+    "Webviews expose keyboard, screen-reader, and high-contrast semantics",
     "La commande restart redémarre le client",
     "LSP E2E",
     "VSIX workflow: folder-scoped compiler discovery, save, and toolchain failures",

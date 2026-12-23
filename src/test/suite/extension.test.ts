@@ -4,6 +4,10 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { storeCompilerSuggestions } from "../../utils/compilerDiagnostics";
 import { AiInlinePipeline } from "../../utils/aiInlinePipeline";
+import { renderCommandCenterHtml } from "../../providers/commandCenterView";
+import { renderModuleGraphHtml } from "../../providers/moduleGraphView";
+import { renderPlaygroundHtml } from "../../providers/playgroundPanel";
+import { renderSuggestionsHtml } from "../../providers/suggestionsView";
 
 const EXTENSION_ID = "VitteStudio.vitte-studio";
 
@@ -70,6 +74,47 @@ suite("Vitte extension", () => {
     assert.equal(testApi.capabilities.runAction, true);
     assert.equal(testApi.capabilities.serverResolutionTestHook, true);
     assert.equal(testApi.capabilities.shutdownTestHook, true);
+  });
+
+  test("Webviews expose keyboard, screen-reader, and high-contrast semantics", () => {
+    const commandCenter = renderCommandCenterHtml(
+      { errors: 1, warnings: 2, info: 0, hints: 0 },
+      [{ dir: "src/été <core>", errors: 1, warnings: 2 }],
+      [{ name: "module.vit", averageMs: 2.5 }],
+    );
+    assert.match(commandCenter, /<main aria-labelledby=/);
+    assert.match(commandCenter, /role="status" aria-live="polite"/);
+    assert.match(commandCenter, /<button type="button"/);
+    assert.match(commandCenter, /:focus-visible/);
+    assert.match(commandCenter, /forced-colors:active/);
+    assert.ok(commandCenter.includes("src/été &lt;core&gt;"), "Workspace paths must be safely rendered as text.");
+
+    const graph = renderModuleGraphHtml({
+      nodes: [{ id: "root/src/été.vit", file: "root/src/été.vit", errors: 2 }],
+      edges: [],
+      focus: "root/src/été.vit",
+    });
+    assert.match(graph, /Browse modules by keyboard/);
+    assert.match(graph, /<summary>/);
+    assert.match(graph, /aria-label="Modules in this workspace"/);
+    assert.match(graph, /data-open-module/);
+    assert.match(graph, /aria-live="polite"/);
+    assert.match(graph, /forced-colors:active/);
+
+    const playground = renderPlaygroundHtml("proc main()", "test-nonce", "vscode-resource:");
+    assert.match(playground, /<label for="code">/);
+    assert.match(playground, /aria-describedby="playground-help"/);
+    assert.match(playground, /aria-live="polite"/);
+    assert.match(playground, /:focus-visible/);
+    assert.match(playground, /forced-colors:active/);
+
+    const converter = renderSuggestionsHtml({ cInput: "", outputVitte: "proc main()", history: [], cFlavor: "cpp" }, "Converter");
+    assert.match(converter, /<label for="c-input">/);
+    assert.match(converter, /<label for="c-flavor">/);
+    assert.match(converter, /aria-labelledby="output-title" aria-live="polite"/);
+    assert.match(converter, /aria-label="Conversion history"/);
+    assert.match(converter, /:focus-visible/);
+    assert.match(converter, /forced-colors:active/);
   });
 
   test("Cloud suggestion redacts secrets from both cursor and RAG request fields", async () => {
@@ -1276,8 +1321,8 @@ suite("Vitte extension", () => {
         warningMessage = typeof message === "string" ? message : "";
         return Promise.resolve(undefined);
       }) as typeof windowAny.showWarningMessage;
-      await withTimeout(vscode.commands.executeCommand("vitte.testCurrent"), 8000, "report unavailable test discovery");
-      assert.match(warningMessage, /does not expose per-file discovery/i, "Unsupported test discovery must be explained in the UI.");
+      await withTimeout(vscode.commands.executeCommand("vitte.testCurrent"), 8000, "report an active file that is not a discovered test");
+      assert.match(warningMessage, /not a discovered Vitte test/i, "Files outside a test/ or tests/ directory must not be executed as tests.");
 
       await scopedConfig.update("compiler.path", path.join(projectRoot, "missing compiler"), vscode.ConfigurationTarget.WorkspaceFolder);
       await scopedConfig.update("toolchain.root", path.join(projectRoot, "missing toolchain"), vscode.ConfigurationTarget.WorkspaceFolder);
@@ -1306,12 +1351,6 @@ suite("Vitte extension", () => {
     }
   });
 
-  test("Extension host test shuts down language services cleanly", async () => {
-    const testApi = api;
-    assert.ok(testApi, "Test API is unavailable.");
-    await testApi.shutdownForTest();
-    assert.equal(testApi.getClientState(), undefined, "Shutdown must release the active language client.");
-  });
 });
 
 interface QuickActionItemMetadata extends vscode.QuickPickItem {

@@ -24,12 +24,14 @@ function runStep(name, args) {
 }
 
 const steps = [
+  { name: "readme synchronization", args: ["run", "check:readme-sync"] },
   { name: "lint", args: ["run", "lint"] },
   { name: "test", args: ["run", "test"] },
   { name: "perf gate", args: ["run", "test:perf-gate"] },
   { name: "package vsix", args: ["run", "vsix"] },
   { name: "verify vsix file list", args: ["run", "vsix:verify"] },
   { name: "verify vsix contents", args: ["run", "vsix:verify-artifact"] },
+  { name: "verify vsix checksum", args: ["run", "vsix:verify-checksum"] },
   { name: "smoke installed vsix", args: ["run", "vsix:smoke"] },
 ];
 

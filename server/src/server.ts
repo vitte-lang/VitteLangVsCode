@@ -77,7 +77,7 @@ import { TextDocument } from "vscode-languageserver-textdocument";
 
 /* Modules internes */
 import { provideCompletions, resolveCompletion, triggerCharacters, configureCompletions } from "./completion.js";
-import { findUniqueModulePathFileMove, formatVitteImportPath, resolveModuleFiles, vitteImportPathReferences, type CompletionEnvironment } from "./moduleResolver.js";
+import { findUniqueModulePathFileMove, formatVitteImportPath, readModuleExports, resolveModuleFiles, vitteImportPathReferences, type CompletionEnvironment } from "./moduleResolver.js";
 import {
   documentSymbols,
   definitionAtPositionWithImports,
@@ -105,12 +105,14 @@ import { provideFoldingRanges, provideSelectionRanges } from "./documentFeatures
 import { provideDocumentLinks } from "./documentLinks.js";
 import { provideSignatureHelpWithImports } from "./signatureHelp.js";
 import { getIntelliSenseCapabilities, isCapabilityAdvertised, LANGUAGE_SERVER_VERSION } from "./intellisenseCapabilities.js";
+import { readCompilerSemanticQuery, readCompilerSemanticSnapshot, type CompilerSemanticImport, type CompilerSemanticQuery } from "./compilerSemantic.js";
 import { lintToPublishable } from "./lint.js";
 import { registerCommands } from "./commands.js";
 import { indexDocument as indexWorkspaceDocument, removeDocument as removeWorkspaceDocument, clearIndex, exportIndexSnapshot, loadIndexSnapshot, getIndex, type IndexSnapshot } from "./indexer.js";
 import * as fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
+import * as os from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveProjectPath, resolveVitteProjectScope } from "./projectScope";
 
@@ -134,6 +136,53 @@ const metricStore = new Map<string, MetricAggregate>();
 /* --------------------------- Connection + documents ----------------------- */
 const connection: Connection = createConnection(ProposedFeatures.all);
 const documents = new TextDocuments<TextDocument>(TextDocument);
+
+async function compilerQueryLocations(
+  query: CompilerSemanticQuery,
+  environment: CompletionEnvironment,
+  includeDeclaration: boolean,
+  declarationOnly = false,
+): Promise<Location[]> {
+  const locations: Location[] = [];
+  const baseDirectory = environment.projectRoot ?? process.cwd();
+  for (const reference of query.references) {
+    if (declarationOnly && !reference.declaration) continue;
+    if (reference.declaration && !includeDeclaration) continue;
+    if (!reference.path || reference.line < 0 || reference.character < 0 || reference.length <= 0) continue;
+    const file = path.isAbsolute(reference.path) ? reference.path : path.resolve(baseDirectory, reference.path);
+    const uri = pathToFileURL(file).toString();
+    let text = documents.get(uri)?.getText();
+    if (text === undefined) {
+      try {
+        text = await fs.readFile(file, "utf8");
+      } catch {
+        continue;
+      }
+    }
+    const lineText = text.split(/\r\n|\n|\r/)[reference.line] ?? "";
+    const character = lspCharacterFromCompilerColumn(lineText, reference.character);
+    locations.push({
+      uri,
+      range: Range.create(
+        { line: reference.line, character },
+        { line: reference.line, character: character + reference.length },
+      ),
+    });
+  }
+  return locations;
+}
+
+function lspCharacterFromCompilerColumn(line: string, targetColumn: number): number {
+  let compilerColumn = 0;
+  let utf16Character = 0;
+  for (const scalar of line) {
+    if (compilerColumn >= targetColumn) break;
+    compilerColumn += scalar === "\t" ? 8 - (compilerColumn % 8) : 1;
+    utf16Character += scalar.length;
+  }
+  return utf16Character;
+}
+
 function emptySemanticTokens(): SemanticTokens {
   return { data: [] };
 }
@@ -326,7 +375,7 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
   if (isCapabilityAdvertised("references")) serverCapabilities.referencesProvider = true;
   if (isCapabilityAdvertised("rename")) serverCapabilities.renameProvider = { prepareProvider: true };
   if (isCapabilityAdvertised("code-actions")) {
-    serverCapabilities.codeActionProvider = { codeActionKinds: ["quickfix"] };
+    serverCapabilities.codeActionProvider = { codeActionKinds: ["quickfix", "source.organizeImports", "source.fixAll.vitte"] };
   }
   if (isCapabilityAdvertised("semantic-tokens")) {
     serverCapabilities.semanticTokensProvider = { legend, full: { delta: true }, range: false };
@@ -977,7 +1026,7 @@ connection.onCompletion(async (params: CompletionParams, token?: CancellationTok
       const result = await withTimeout((async () => {
         const environment = await resolveCompletionEnvironment(doc.uri);
         if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
-        return provideCompletions(doc, params.position, environment);
+        return provideCompletions(doc, params.position, environment, token);
       })(), timeoutFor("completion"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       metric("completion", start, doc.uri, result.length);
@@ -1025,7 +1074,7 @@ connection.onHover(async (params: HoverParams, token?: CancellationToken): Promi
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
-      const hover = await withTimeout(provideHoverWithImports(doc, params.position, environment), timeoutFor("hover"));
+      const hover = await withTimeout(provideHoverWithImports(doc, params.position, environment, token), timeoutFor("hover"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
       metric("hover", start, doc.uri);
       recordSuccess();
@@ -1096,15 +1145,50 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams, token?: Cancell
   }, token);
 });
 
-connection.onCodeAction((params: CodeActionParams): CodeAction[] => {
+connection.onCodeAction(async (params: CodeActionParams, token?: CancellationToken): Promise<CodeAction[]> => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return [];
   const actions: CodeAction[] = [];
+  const requestedKinds = params.context.only;
+  const wantsQuickFix = !requestedKinds || requestedKinds.some((kind) => kind === "quickfix" || "quickfix".startsWith(kind));
+  const wantsFixAll = !requestedKinds || requestedKinds.some((kind) =>
+    kind === "source" || kind === "source.fixAll" || "source.fixAll.vitte".startsWith(kind));
+  const wantsOrganizeImports = !requestedKinds || requestedKinds.some((kind) =>
+    kind === "source" || kind === "source.organizeImports" || "source.organizeImports".startsWith(kind));
 
-  // Diagnostic-driven quick fixes
-  for (const d of params.context.diagnostics ?? []) {
-    const qf = quickFixForDiagnostic(doc, d);
-    if (qf) actions.push(qf);
+  if (wantsQuickFix) {
+    let addImportAttempts = 0;
+    for (const d of params.context.diagnostics ?? []) {
+      const qf = quickFixForDiagnostic(doc, d);
+      if (qf) actions.push(qf);
+      if (token?.isCancellationRequested || actions.length >= 24 || documents.get(doc.uri)?.version !== doc.version) break;
+      if (String(d.code ?? "").toUpperCase() === "E0501" && addImportAttempts < 4) {
+        addImportAttempts += 1;
+        actions.push(...await addImportQuickFixes(doc, d, token));
+      }
+    }
+  }
+  let importAction: CodeAction | null = null;
+  if (wantsOrganizeImports || wantsFixAll) {
+    try {
+      const environment = await resolveCompletionEnvironment(doc.uri);
+      if (token?.isCancellationRequested || documents.get(doc.uri)?.version !== doc.version) return actions;
+      const snapshot = await readCompilerSemanticSnapshot(doc, environment, doc.getText());
+      if (token?.isCancellationRequested || documents.get(doc.uri)?.version !== doc.version) return actions;
+      importAction = snapshot?.imports ? organizeImportsAction(doc, snapshot.imports) : null;
+      if (wantsOrganizeImports && importAction) actions.push(importAction);
+    } catch (error) {
+      logErr("organizeImports", error);
+    }
+  }
+  if (wantsFixAll) {
+    const diagnostics = params.context.diagnostics ?? [];
+    const unknownObjectDiagnostics = diagnostics.filter((diagnostic) => String(diagnostic.code ?? "").toUpperCase() === "E0501");
+    const provenImports = unknownObjectDiagnostics.length === 1
+      ? await addImportQuickFixes(doc, unknownObjectDiagnostics[0], token)
+      : [];
+    const fixAll = fixAllAvailableDiagnostics(doc, diagnostics, importAction, provenImports);
+    if (fixAll) actions.push(fixAll);
   }
 
   return actions;
@@ -1123,6 +1207,16 @@ connection.onDefinition(async (params: DefinitionParams, token?: CancellationTok
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (semanticQuery?.symbol) {
+        const resolved = await compilerQueryLocations(semanticQuery, environment, true, true);
+        if (resolved.length > 0) {
+          metric("definition", start, doc.uri, resolved.length);
+          recordSuccess();
+          return resolved;
+        }
+      }
       const outcome = await withTimeout(definitionAtPositionWithImports(doc, params.position, environment), timeoutFor("definition"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       if (outcome.locations.length === 0 && outcome.unavailableReason) explainUnavailable("definition", outcome.unavailableReason);
@@ -1150,6 +1244,12 @@ connection.onDeclaration(async (params: DeclarationParams, token?: CancellationT
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (semanticQuery?.symbol) {
+        const resolved = await compilerQueryLocations(semanticQuery, environment, true, true);
+        if (resolved.length > 0) return resolved;
+      }
       const outcome = await withTimeout(declarationAtPositionWithImports(doc, params.position, environment), timeoutFor("definition"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       if (!outcome.locations.length && outcome.unavailableReason) explainUnavailable("declaration", outcome.unavailableReason);
@@ -1229,6 +1329,16 @@ connection.onReferences(async (params: ReferenceParams, token?: CancellationToke
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (semanticQuery?.symbol && semanticQuery.references.length > 0) {
+        const resolved = await compilerQueryLocations(semanticQuery, environment, params.context.includeDeclaration);
+        if (resolved.length > 0) {
+          metric("references", start, doc.uri, resolved.length);
+          recordSuccess();
+          return resolved;
+        }
+      }
       const scan = await collectWorkspaceSourceDocuments(
         environment,
         token,
@@ -1326,7 +1436,9 @@ connection.onPrepareRename(async (params: PrepareRenameParams, token?: Cancellat
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
-      const result = await withTimeout(resolveRenameTarget(doc, params.position, environment), timeoutFor("rename"));
+      const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
+      const result = await withTimeout(resolveRenameTarget(doc, params.position, environment, semanticQuery), timeoutFor("rename"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
       if (!result.target && result.unavailableReason) explainUnavailable("rename", result.unavailableReason);
       if (result.target) metric("prepareRename", start, doc.uri);
@@ -1357,7 +1469,9 @@ connection.onRenameRequest(async (params: RenameParams, token?: CancellationToke
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
-      const resolution = await withTimeout(resolveRenameTarget(doc, params.position, environment), timeoutFor("rename"));
+      const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
+      const resolution = await withTimeout(resolveRenameTarget(doc, params.position, environment, semanticQuery), timeoutFor("rename"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
       const target = resolution.target;
       if (!target) {
@@ -1383,7 +1497,16 @@ connection.onRenameRequest(async (params: RenameParams, token?: CancellationToke
         return null;
       }
       const referenceOutcome = await withTimeout(
-        renameReferencesForTarget(doc, params.position, target, environment, scan.documents),
+        renameReferencesForTarget(
+          doc,
+          params.position,
+          target,
+          environment,
+          scan.documents,
+          semanticQuery?.symbol
+            ? await compilerQueryLocations(semanticQuery, environment, true)
+            : [],
+        ),
         Math.max(timeoutFor("rename"), 2500),
       );
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
@@ -1897,6 +2020,174 @@ function percentile(samples: number[], p: number): number {
   return sorted[idx];
 }
 
+interface AddImportCandidate {
+  modulePath: string;
+  symbol: Location;
+}
+
+async function addImportQuickFixes(
+  doc: TextDocument,
+  diagnostic: Diagnostic,
+  token?: CancellationToken,
+): Promise<CodeAction[]> {
+  if (String(diagnostic.code ?? "").toUpperCase() !== "E0501"
+    || !String(diagnostic.source ?? "").startsWith("vitte")
+    || diagnostic.severity !== 1
+    || !/Unknown object '[A-Za-z_]\w*'/.test(diagnostic.message)
+    || token?.isCancellationRequested) return [];
+  const missingName = /Unknown object '([A-Za-z_]\w*)'/.exec(diagnostic.message)?.[1];
+  if (!missingName) return [];
+
+  const environment = await resolveCompletionEnvironment(doc.uri);
+  const source = doc.getText();
+  const imports = vitteImportPathReferences(source);
+  const importedPaths = new Set(imports.map((item) => item.modulePath.replace(/\//g, "::")));
+  const candidates = new Map<string, AddImportCandidate>();
+  const deadline = Date.now() + 1_200;
+  let scannedModules = 0;
+  let scannedDirectories = 0;
+  let complete = true;
+  const searchRoots = new Set<string>();
+  const addSearchRoot = (value: string | undefined): void => {
+    if (!value?.trim()) return;
+    searchRoots.add(path.resolve(environment.projectRoot ?? process.cwd(), value.trim()));
+  };
+  addSearchRoot(environment.projectRoot);
+  for (const root of environment.workspaceRoots ?? []) addSearchRoot(root);
+  for (const root of environment.modulePaths ?? []) addSearchRoot(root);
+  try { addSearchRoot(path.dirname(fileURLToPath(doc.uri))); } catch { /* non-file documents use configured roots */ }
+  for (const key of ["VITTE_PATH", "VITTE_MODULE_PATH"]) {
+    for (const root of (process.env[key] ?? "").split(path.delimiter)) addSearchRoot(root);
+  }
+  addSearchRoot(path.join(os.homedir(), ".vitte", "modules"));
+  if (environment.compilerPath) {
+    addSearchRoot(path.resolve(path.dirname(environment.compilerPath), "..", "share", "vitte", "modules"));
+  }
+  addSearchRoot("/usr/local/share/vitte/modules");
+  addSearchRoot("/usr/share/vitte/modules");
+
+  const modules = new Map<string, string>();
+  const skipDirectories = new Set([".git", "node_modules", ".vitte", "target", "dist", "build"]);
+  const walk = async (directory: string, directoryRoot: string, depth: number): Promise<void> => {
+    if (!complete) return;
+    if (token?.isCancellationRequested || Date.now() >= deadline || scannedDirectories >= 2_048 || depth > 12) {
+      complete = false;
+      return;
+    }
+    scannedDirectories += 1;
+    let handle: Awaited<ReturnType<typeof fs.opendir>>;
+    try { handle = await fs.opendir(directory); }
+    catch { complete = false; return; }
+    try {
+      for await (const entry of handle) {
+        if (token?.isCancellationRequested || Date.now() >= deadline) { complete = false; return; }
+        if (entry.isDirectory()) {
+          if (entry.name.startsWith(".") || skipDirectories.has(entry.name)) continue;
+          await walk(path.join(directory, entry.name), directoryRoot, depth + 1);
+          if (!complete) return;
+          continue;
+        }
+        if (entry.isSymbolicLink()) { complete = false; return; }
+        if (!entry.isFile() || !/\.(?:vit|vitl)$/i.test(entry.name)) continue;
+        const relative = path.relative(directoryRoot, path.join(directory, entry.name));
+        const pieces = relative.split(path.sep);
+        const fileName = pieces.pop() ?? "";
+        const extension = path.extname(fileName);
+        const baseName = path.basename(fileName, extension);
+        if (baseName === "") continue;
+        if (baseName === "mod") {
+          if (pieces.length === 0) continue;
+        } else {
+          pieces.push(baseName);
+        }
+        if (pieces.length === 0 || pieces.some((piece) => !/^[A-Za-z_]\w*$/.test(piece))) continue;
+        const modulePath = pieces.join("::");
+        if (!importedPaths.has(modulePath)) modules.set(modulePath, path.join(directory, entry.name));
+        scannedModules += 1;
+        if (scannedModules > 400) { complete = false; return; }
+      }
+    } catch { complete = false; }
+  };
+  const visitedRoots = new Set<string>();
+  for (const rawRoot of searchRoots) {
+    if (!complete || token?.isCancellationRequested || Date.now() >= deadline) { complete = false; break; }
+    let root: string;
+    try { root = await fs.realpath(rawRoot); }
+    catch { continue; }
+    if (visitedRoots.has(root)) continue;
+    visitedRoots.add(root);
+    await walk(root, root, 0);
+  }
+  if (complete) {
+    for (const modulePath of modules.keys()) {
+      if (Date.now() >= deadline || token?.isCancellationRequested) { complete = false; break; }
+      const files = await resolveModuleFiles(modulePath, doc.uri, environment);
+      // Multiple files with the same import name make the target ambiguous,
+      // even though the compiler's search order would pick one.
+      if (files.length !== 1) continue;
+      const exports = await readModuleExports(modulePath, doc.uri, environment);
+      for (const symbol of exports.symbols) {
+        if (symbol.name !== missingName || !symbol.location) continue;
+        candidates.set(`${modulePath}\0${symbol.location.uri}`, { modulePath, symbol: symbol.location });
+      }
+    }
+  }
+  if (!complete || candidates.size !== 1 || token?.isCancellationRequested) return [];
+  const candidate = candidates.values().next().value;
+  if (!candidate) return [];
+
+  const eol = /\r\n|\n|\r/.exec(source)?.[0] ?? "\n";
+  const lastImport = imports[imports.length - 1];
+  const formattedPath = formatVitteImportPath(candidate.modulePath, lastImport?.rawPath ?? "");
+  let insertionOffset: number;
+  let insertionText: string;
+  if (lastImport) {
+    const line = doc.positionAt(lastImport.end).line;
+    const lineRange = Range.create(Position.create(line, 0), Position.create(line + 1, 0));
+    const lineSource = doc.getText(lineRange).replace(/\r?\n$/, "").replace(/\r$/, "");
+    const lineEnd = doc.offsetAt(Position.create(line, lineSource.length));
+    const followingEol = /^(\r\n|\n|\r)/.exec(source.slice(lineEnd))?.[0];
+    insertionOffset = followingEol ? lineEnd + followingEol.length : source.length;
+    insertionText = followingEol
+      ? `#import <${formattedPath}>${followingEol}`
+      : `${eol}#import <${formattedPath}>`;
+  } else {
+    insertionOffset = source.length;
+    const hasTrailingEol = /(?:\r\n|\n|\r)$/.test(source);
+    insertionText = `${source.length > 0 && !hasTrailingEol ? eol : ""}#import <${formattedPath}>${hasTrailingEol ? eol : ""}`;
+  }
+  const originalOffset = doc.offsetAt(diagnostic.range.start);
+  const checkedSource = source.slice(0, insertionOffset) + insertionText + source.slice(insertionOffset);
+  const checkedDocument = TextDocument.create(doc.uri, "vit", doc.version, checkedSource);
+  const checkedOffset = originalOffset + (insertionOffset <= originalOffset ? insertionText.length : 0);
+  const query = await readCompilerSemanticQuery(
+    checkedDocument,
+    environment,
+    checkedDocument.positionAt(checkedOffset),
+    token,
+    checkedSource,
+  );
+  if (!query?.symbol?.location?.path || query.symbol.name !== missingName || token?.isCancellationRequested
+    || documents.get(doc.uri)?.version !== doc.version) return [];
+
+  const candidatePath = fileURLToPath(candidate.symbol.uri);
+  const resolvedPath = path.isAbsolute(query.symbol.location.path)
+    ? query.symbol.location.path
+    : path.resolve(environment.projectRoot ?? process.cwd(), query.symbol.location.path);
+  let sameSource = path.resolve(candidatePath) === path.resolve(resolvedPath);
+  try { sameSource = (await fs.realpath(candidatePath)) === (await fs.realpath(resolvedPath)); } catch { /* lexical absolute-path comparison remains */ }
+  if (!sameSource) return [];
+
+  const action: CodeAction = {
+    title: `Vitte: Add unique import <${formattedPath}>`,
+    kind: "quickfix",
+    isPreferred: true,
+    diagnostics: [diagnostic],
+    edit: { changes: { [doc.uri]: [TextEdit.insert(doc.positionAt(insertionOffset), insertionText)] } },
+  };
+  return [action];
+}
+
 function quickFixForDiagnostic(doc: TextDocument, d: Diagnostic): CodeAction | null {
   const code = String(d.code ?? "");
   const lineNo = d.range.start.line;
@@ -1930,6 +2221,121 @@ function quickFixForDiagnostic(doc: TextDocument, d: Diagnostic): CodeAction | n
   return null;
 }
 
+function organizeImportsAction(doc: TextDocument, imports: readonly CompilerSemanticImport[]): CodeAction | null {
+  if (imports.length === 0 || imports.some((item) => !item.resolved || !item.location)) return null;
+  const source = doc.getText();
+  const byLine = new Map<number, CompilerSemanticImport>();
+  const lineText = (line: number): string | undefined => {
+    if (line < 0 || line >= doc.lineCount) return undefined;
+    const text = doc.getText(Range.create(Position.create(line, 0), Position.create(line + 1, 0)));
+    return text.replace(/\r?\n$/, "").replace(/\r$/, "");
+  };
+  for (const item of imports) {
+    const line = item.location?.line;
+    if (line === undefined || byLine.has(line)) return null;
+    const text = lineText(line);
+    if (text === undefined || !/^\s*#import\s*<[^<>\r\n]+>\s*$/.test(text)) return null;
+    byLine.set(line, item);
+  }
+
+  const sortedLines = Array.from(byLine.keys()).sort((left, right) => left - right);
+  const groups: number[][] = [];
+  for (const line of sortedLines) {
+    const current = groups[groups.length - 1];
+    if (current?.[current.length - 1] === line - 1) current.push(line);
+    else groups.push([line]);
+  }
+
+  const edits: TextEdit[] = [];
+  for (const group of groups) {
+    const records = group.map((line) => ({ line, item: byLine.get(line)!, text: lineText(line)! }));
+    const removable = new Set(records.filter(({ item }) => !item.used && !item.ambiguous).map(({ line }) => line));
+    const canSort = records.length > 1 && records.every(({ item }) => !item.ambiguous);
+    const retained = records.filter(({ line }) => !removable.has(line));
+    const ordered = canSort
+      ? [...retained].sort((left, right) => left.item.modulePath < right.item.modulePath ? -1 : left.item.modulePath > right.item.modulePath ? 1 : 0)
+      : retained;
+    const changed = records.some(({ text }, index) => text !== ordered[index]?.text)
+      || removable.size > 0;
+    if (!changed) continue;
+
+    const first = group[0];
+    const last = group[group.length - 1];
+    const startOffset = doc.offsetAt(Position.create(first, 0));
+    const endOffset = last + 1 < doc.lineCount
+      ? doc.offsetAt(Position.create(last + 1, 0))
+      : source.length;
+    const original = source.slice(startOffset, endOffset);
+    const eol = /\r\n|\n|\r/.exec(original)?.[0] ?? "\n";
+    const trailingEol = /(?:\r\n|\n|\r)$/.test(original);
+    const replacement = ordered.map(({ text }) => text).join(eol) + (trailingEol && ordered.length > 0 ? eol : "");
+    edits.push(TextEdit.replace(Range.create(doc.positionAt(startOffset), doc.positionAt(endOffset)), replacement));
+  }
+  if (edits.length === 0) return null;
+  return {
+    title: "Vitte: Organize resolved imports and remove unused imports",
+    kind: "source.organizeImports",
+    isPreferred: false,
+    edit: { changes: { [doc.uri]: edits } },
+  };
+}
+
+function rangesOverlap(left: Range, right: Range): boolean {
+  const compare = (a: Position, b: Position): number => a.line - b.line || a.character - b.character;
+  if (compare(left.start, left.end) === 0 && compare(right.start, right.end) === 0
+    && compare(left.start, right.start) === 0) return true;
+  return compare(left.start, right.end) < 0 && compare(right.start, left.end) < 0;
+}
+
+function fixAllAvailableDiagnostics(
+  doc: TextDocument,
+  diagnostics: readonly Diagnostic[],
+  importAction?: CodeAction | null,
+  provenImports: readonly CodeAction[] = [],
+): CodeAction | null {
+  const byLine = new Map<number, Set<string>>();
+  for (const diagnostic of diagnostics) {
+    const code = String(diagnostic.code ?? "");
+    if (code !== "format.trailingWhitespace" && code !== "format.tabs") continue;
+    const codes = byLine.get(diagnostic.range.start.line) ?? new Set<string>();
+    codes.add(code);
+    byLine.set(diagnostic.range.start.line, codes);
+  }
+  const edits: TextEdit[] = [
+    ...(importAction?.edit?.changes?.[doc.uri] ?? []),
+    ...provenImports.flatMap((action) => action.edit?.changes?.[doc.uri] ?? []),
+  ];
+  const includedDiagnostics: Diagnostic[] = provenImports.flatMap((action) => action.diagnostics ?? []);
+  for (const [line, codes] of byLine) {
+    const range = lineRangeAt(doc, line);
+    const original = doc.getText(range);
+    let updated = original;
+    if (codes.has("format.trailingWhitespace")) updated = updated.replace(/[ \t]+$/g, "");
+    if (codes.has("format.tabs")) updated = updated.replace(/\t/g, "  ");
+    let appliedLine = false;
+    if (updated !== original) {
+      const edit = TextEdit.replace(range, updated);
+      if (!edits.some((existing) => rangesOverlap(existing.range, edit.range))) {
+        edits.push(edit);
+        appliedLine = true;
+      }
+    }
+    if (appliedLine) {
+      for (const diagnostic of diagnostics) {
+        if (diagnostic.range.start.line === line && codes.has(String(diagnostic.code ?? ""))) includedDiagnostics.push(diagnostic);
+      }
+    }
+  }
+  if (edits.length === 0) return null;
+  return {
+    title: "Vitte: Fix all available compiler-proven and safe fixes",
+    kind: "source.fixAll.vitte",
+    isPreferred: false,
+    diagnostics: includedDiagnostics,
+    edit: { changes: { [doc.uri]: edits } },
+  };
+}
+
 function lineRangeAt(doc: TextDocument, lineNo: number): Range {
   const line = Math.max(0, Math.min(lineNo, doc.lineCount - 1));
   const text = doc.getText(Range.create(Position.create(line, 0), Position.create(line + 1, 0)));
@@ -1948,12 +2354,20 @@ interface RenameWorkspaceSnapshot {
 }
 
 function requiresWorkspaceRenameScan(target: RenameTarget): boolean {
-  return target.kind === "imported-symbol" || (target.kind === "source" && target.symbol.isPublic === true);
+  return target.kind === "imported-symbol"
+    || target.kind === "compiler-field"
+    || (target.kind === "source" && target.symbol.isPublic === true);
 }
 
 function renameTargetUri(target: RenameTarget): string | undefined {
   if (target.kind === "source") return target.symbol.location.uri;
   if (target.kind === "imported-symbol" || target.kind === "import-alias") return target.symbol.location?.uri;
+  if (target.kind === "compiler-field") {
+    const rawPath = target.symbol.location?.path;
+    if (!rawPath) return undefined;
+    const absolute = path.isAbsolute(rawPath) ? rawPath : path.resolve(process.cwd(), rawPath);
+    return pathToFileURL(absolute).toString();
+  }
   return target.module.uri;
 }
 

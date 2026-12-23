@@ -40,11 +40,25 @@ interface LaunchArguments extends JsonObject {
   compilerArgs?: unknown;
   target?: unknown;
   stopOnEntry?: unknown;
+  sourceMaps?: unknown;
 }
 
 interface SourceDescriptor {
   name: string;
   path: string;
+}
+
+interface SourceMapDescriptor {
+  id: number;
+  path: string;
+}
+
+interface RuntimeErrorEvent {
+  sourcePath?: string;
+  line: number;
+  column: number;
+  code: string;
+  message: string;
 }
 
 interface FrameInfo {
@@ -93,6 +107,7 @@ let inputBuffer = Buffer.alloc(0);
 let lldb: LldbSession | undefined;
 let lldbCwd = process.cwd();
 let source: SourceDescriptor | undefined;
+let sourceMapSources: SourceMapDescriptor[] = [];
 let executablePath: string | undefined;
 let temporaryDirectory: string | undefined;
 let debuggeePid: number | undefined;
@@ -102,6 +117,7 @@ let stopOnEntry = false;
 let frames: FrameInfo[] = [];
 let nextFrameId = FRAME_ID_BASE;
 let currentStopReason = '';
+let currentRuntimeError: RuntimeErrorEvent | undefined;
 let breakpointSpecs: BreakpointSpec[] = [];
 const variableHandles = new Map<number, VariableHandle>();
 let nextVariableHandle = VARIABLES_HANDLE_BASE;
@@ -189,11 +205,111 @@ function spawnEnvironment(argumentsObject: LaunchArguments): NodeJS.ProcessEnv {
 function sourceForPath(candidate: string | undefined): SourceDescriptor | undefined {
   if (!candidate) return undefined;
   const resolved = path.isAbsolute(candidate) ? candidate : path.resolve(lldbCwd, candidate);
+  const mapped = sourceMapSource(candidate);
+  if (mapped) return { name: path.basename(mapped.path), path: mapped.path };
   if (source && (resolved === source.path || path.basename(resolved) === source.name || path.basename(candidate) === source.name)) {
     return source;
   }
   if (!isVitteSource(resolved)) return undefined;
   return { name: path.basename(resolved), path: resolved };
+}
+
+function comparablePath(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
+}
+
+function sourceMapSource(candidate: string): SourceMapDescriptor | undefined {
+  const resolved = path.isAbsolute(candidate) ? path.resolve(candidate) : path.resolve(lldbCwd, candidate);
+  const exact = sourceMapSources.find((item) => comparablePath(item.path) === comparablePath(resolved));
+  if (exact) return exact;
+  const basename = path.basename(candidate);
+  const matches = sourceMapSources.filter((item) => path.basename(item.path) === basename);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+async function loadSourceMap(filePath: string, cwd: string, required: boolean): Promise<void> {
+  sourceMapSources = [];
+  let contents: string;
+  try {
+    contents = await readFile(filePath, 'utf8');
+  } catch (error) {
+    if (!required && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw new Error(`Vitte source map could not be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(contents);
+  } catch {
+    throw new Error('Vitte source map is not valid JSON.');
+  }
+  if (!value || typeof value !== 'object') throw new Error('Vitte source map has an invalid root object.');
+  const record = value as Record<string, unknown>;
+  if (record.schema !== 'vitte.source-map' || record.schemaVersion !== 1 || !Array.isArray(record.sources)) {
+    throw new Error('Vitte source map schema is unsupported. Rebuild with the current Vitte compiler.');
+  }
+  const sources: SourceMapDescriptor[] = [];
+  for (const candidate of record.sources) {
+    if (!candidate || typeof candidate !== 'object') throw new Error('Vitte source map contains an invalid source entry.');
+    const item = candidate as Record<string, unknown>;
+    if (!Number.isSafeInteger(item.id) || typeof item.path !== 'string' || item.path.length === 0) {
+      throw new Error('Vitte source map contains an invalid source ID or path.');
+    }
+    const resolved = path.isAbsolute(item.path) ? path.normalize(item.path) : path.resolve(cwd, item.path);
+    if (!isVitteSource(resolved)) throw new Error('Vitte source map contains a non-Vitte source path.');
+    sources.push({ id: Number(item.id), path: resolved });
+  }
+  if (sources.length === 0) throw new Error('Vitte source map does not contain any Vitte source files.');
+  sourceMapSources = sources;
+}
+
+function decodeRuntimeField(value: string): string {
+  try {
+    return decodeURIComponent(value.replace(/%([0-9A-Fa-f]{2})/g, '%$1'));
+  } catch {
+    return value;
+  }
+}
+
+function parseRuntimeErrorEvents(text: string): RuntimeErrorEvent[] {
+  const events: RuntimeErrorEvent[] = [];
+  const pattern = /\x1eVITTE_RUNTIME_ERROR\t1\t([^\t\r\n]*)\t(\d+)\t(\d+)\t([^\t\r\n]*)\t([^\r\n]*)/g;
+  for (const match of text.matchAll(pattern)) {
+    const line = Number(match[2]);
+    const column = Number(match[3]);
+    if (!Number.isSafeInteger(line) || !Number.isSafeInteger(column)) continue;
+    events.push({
+      ...(match[1] ? { sourcePath: decodeRuntimeField(match[1]) } : {}),
+      line,
+      column,
+      code: decodeRuntimeField(match[4] ?? 'runtime-error'),
+      message: decodeRuntimeField(match[5] ?? ''),
+    });
+  }
+  return events;
+}
+
+function emitRuntimeError(error: RuntimeErrorEvent): void {
+  const mappedSource = error.sourcePath ? sourceForPath(error.sourcePath) : undefined;
+  const location = mappedSource && error.line > 0 && error.column > 0
+    ? { source: { name: mappedSource.name, path: mappedSource.path, sourceReference: SOURCE_REFERENCE }, line: error.line, column: error.column }
+    : undefined;
+  currentRuntimeError = error;
+  currentStopReason = `Vitte runtime error (${error.code}): ${error.message}`;
+  event('output', {
+    category: 'stderr',
+    output: `Vitte runtime error [${error.code}]: ${error.message}\n`,
+    ...(location ?? {}),
+    data: {
+      schema: 'vitte.runtime-error',
+      schemaVersion: 1,
+      code: error.code,
+      message: error.message,
+      ...(error.sourcePath ? { sourcePath: error.sourcePath } : {}),
+      line: error.line,
+      column: error.column,
+    },
+  });
 }
 
 function sourceBody(frame: FrameInfo): JsonObject | undefined {
@@ -366,6 +482,7 @@ async function compileProgram(program: string, cwd: string, env: NodeJS.ProcessE
       else reject(new Error(`Vitte compilation failed${signal ? ` (${signal})` : ` (exit ${code ?? 'unknown'})`}.`));
     });
   });
+  if (launch.sourceMaps !== false) await loadSourceMap(`${target}.vitte-map.json`, cwd, true);
   return target;
 }
 
@@ -557,6 +674,7 @@ function processExitCode(text: string): number | undefined {
 
 async function handleStop(text: string, forcedReason?: string): Promise<void> {
   if (!lldb || debuggeeExited) return;
+  for (const runtimeError of parseRuntimeErrorEvents(text)) emitRuntimeError(runtimeError);
   currentStopReason = forcedReason ?? stopReason(text);
   if (processExited(text)) {
     debuggeeExited = true;
@@ -614,7 +732,9 @@ async function installBreakpoints(requested: unknown[], requestedPath: string | 
   const matchesSource = Boolean(
     requestedPath &&
     isVitteSource(requestedPath) &&
-    (!source || path.resolve(requestedPath) === source.path),
+    (sourceMapSources.length > 0
+      ? Boolean(sourceMapSource(requestedPath))
+      : (!source || path.resolve(requestedPath) === source.path)),
   );
   const response: JsonObject[] = [];
   for (const item of requested) {
@@ -635,7 +755,11 @@ async function installBreakpoints(requested: unknown[], requestedPath: string | 
     }
     // The C backend emits the Vitte basename in #line directives.  LLDB can
     // still map it to the absolute DAP source through the source descriptor.
-    const lldbSourceName = path.basename(requestedPath ?? '');
+    const mappedSource = requestedPath ? sourceMapSource(requestedPath) : undefined;
+    const basenameMatches = mappedSource
+      ? sourceMapSources.filter((item) => path.basename(item.path) === path.basename(mappedSource.path)).length
+      : 0;
+    const lldbSourceName = mappedSource && basenameMatches > 1 ? mappedSource.path : path.basename(requestedPath ?? '');
     const outputText = await lldb.command(`breakpoint set --file ${quoteLldb(lldbSourceName)} --line ${line}`);
     const idMatch = /Breakpoint (\d+)/.exec(outputText);
     const id = idMatch ? Number(idMatch[1]) : undefined;
@@ -757,14 +881,18 @@ async function launch(request: DapRequest): Promise<void> {
   const cwd = stringValue(argumentsObject.cwd) ?? process.cwd();
   const program = pathForProgram(programValue, cwd);
   const env = spawnEnvironment(argumentsObject);
+  env.VITTE_DEBUG_EVENTS = '1';
   lldbCwd = cwd;
   source = isVitteSource(program) ? { name: path.basename(program), path: program } : undefined;
+  sourceMapSources = [];
+  currentRuntimeError = undefined;
   stopOnEntry = argumentsObject.stopOnEntry === true;
   currentLaunchRequest = request;
   debuggeeStarted = false;
   debuggeeExited = false;
   exitEventSent = false;
   try {
+    if (argumentsObject.sourceMaps !== false && !source) await loadSourceMap(`${program}.vitte-map.json`, cwd, false);
     await compileAndCreateTarget(program, cwd, env, argumentsObject);
     respond(request, true);
     event('process', {
@@ -989,9 +1117,18 @@ async function handle(request: DapRequest): Promise<void> {
 
     case 'exceptionInfo':
       respond(request, true, {
-        exceptionId: currentStopReason || 'native-stop',
-        description: currentStopReason || 'Native Vitte process stop',
+        exceptionId: currentRuntimeError ? `vitte.runtime.${currentRuntimeError.code}` : currentStopReason || 'native-stop',
+        description: currentRuntimeError?.message ?? (currentStopReason || 'Native Vitte process stop'),
         breakMode: 'always',
+        ...(currentRuntimeError ? {
+          details: {
+            message: currentRuntimeError.message,
+            typeName: currentRuntimeError.code,
+            stackTrace: currentRuntimeError.sourcePath
+              ? `${currentRuntimeError.sourcePath}:${currentRuntimeError.line}:${currentRuntimeError.column}`
+              : undefined,
+          },
+        } : {}),
       });
       return;
 

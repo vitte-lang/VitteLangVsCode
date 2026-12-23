@@ -14,14 +14,25 @@ npm run test:unit
 npm test
 npm run vsix
 npm run vsix:verify-artifact
+npm run vsix:verify-checksum
 npm run vsix:smoke
 ```
 
 `test:unit` builds the extension and runs the portable Node suites, including language-server protocol, compiler diagnostic, project, process-safety and regression-fixture tests. `npm test` also launches a VS Code extension host for activation, commands, language-server integration, refactorings and diagnostics. The host downloads the configured VS Code version unless `VSCODE_EXECUTABLE_PATH` points to an installed editor executable.
 
-Native DWARF runtime scenarios are experimental and are skipped by default. To run them, use `VITTE_RUN_NATIVE_DAP_TESTS=1 npm test` on Linux x86_64 / Ubuntu 24.04 with the audited Vitte compiler, LLDB and Expect installed. The adapter configuration tests remain part of the normal cross-platform suite.
+Native DWARF runtime scenarios are experimental and are skipped by default. To run the candidate Linux x86_64 / Ubuntu 24.04 scenarios, use `VITTE_RUN_NATIVE_DAP_TESTS=1 npm test` with the audited Vitte compiler, LLDB and Expect installed. `VITTE_RUN_NATIVE_DAP_TESTS_ON_UNSUPPORTED=1` is a diagnostic-only override for exercising the adapter on a non-candidate host; a pass there does not establish platform support. The multi-module source-map and located-runtime-error scenario is part of this opt-in suite. Adapter configuration tests remain part of the normal cross-platform suite.
 
-The VSIX smoke installs the artifact into an isolated profile and temporary workspace, then checks install, update, rollback, activation, editor-host workflows, shutdown and uninstall. The editor-host regression subset loads the installed `VitteStudio.vitte-studio` package while test code comes from `out/test`; it does not load the development extension. The workflow is configured for Linux x64 and arm64, macOS x64 and arm64, Windows x64 and arm64, plus a separate Linux x64 run at the declared VS Code minimum, 1.105.0. Each platform row remains partial until its GitHub Actions job records a green run. Compiler and debugger support are separate claims from extension-host activation. Advertised capability coverage and the VSIX smoke must pass before a release is ready.
+The VSIX smoke installs the artifact into an isolated profile and extension directory outside the checkout, then checks install, update, rollback, activation, editor-host workflows, shutdown and uninstall. It opens two independent workspace roots whose paths contain spaces and non-ASCII characters, including matching relative source paths and a nested `.vitl` file with Japanese and accented characters. It checks that VS Code keeps each file associated with its intended root and that the installed extension is loaded from the isolated extension directory. The editor-host regression subset loads the installed `VitteStudio.vitte-studio` package while test code comes from `out/test`; it does not load the development extension. The 2026-12-21 CI run [50885198269](https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269) passed the configured Linux x64/arm64, macOS x64/arm64, Windows x64/arm64 and VS Code 1.105.0 packaged jobs for baseline revision `4290ecd`. The capability matrix records that exact evidence. Changes currently in this workspace have only been tested on the local macOS arm64 host and need another cross-platform run before release. Compiler and debugger support are separate claims from extension-host activation.
+
+`npm run test:perf-gate` records activation and resident memory, then measures end-to-end completion, hover and definition requests after five warm-ups, with 100 samples per operation. It reports average, median (p50), p95 and maximum latency, request failures, and server-side p95 when the language server exposes metrics. The automated test uses a six-line source fixture and applies the configured 50 ms completion/hover and 150 ms definition p95 ceilings. This is a repeatable small-file regression gate; it is not evidence for the requested 1,000-to-1,000,000-line project scale. Use the `vitte.benchExtensionCi` command with a representative open document for a local project snapshot, and retain the generated JSON with the test environment details when comparing runs.
+
+`npm run vsix` writes `vitte-studio.vsix` and a matching `vitte-studio.vsix.sha256` sidecar in GNU `sha256sum` format. `npm run vsix:verify-checksum` recomputes the digest and fails if the sidecar is missing, malformed or stale. The release gate runs this check after inspecting the VSIX contents and before the isolated install smoke.
+
+## Accessibility checks
+
+`npm test` includes renderer checks for the custom Command Center, module graph, playground and converter webviews. They require named controls and regions, live status text, a keyboard-operable module list, visible focus styling and forced-colors styling. The installed-VSIX smoke also checks the packaged JavaScript bundles for these markers, so it does not rely on the development extension's files.
+
+These automated checks do not operate an assistive technology or switch the host OS into high-contrast mode. Before release, manually open the webviews with keyboard only (Tab, Shift+Tab, Enter, Space and Escape), enable VS Code's screen-reader accessibility mode and verify headings, labels, status updates and module navigation, then switch to a High Contrast or High Contrast Light theme and verify focus and diagnostic state remain visible. Record manual results separately from CI evidence.
 
 ## Add a language-server capability
 
@@ -32,6 +43,12 @@ The VSIX smoke installs the artifact into an isolated profile and temporary work
 5. Run the unit, extension-host and packaged-VSIX checks above. Do not use development-host results as evidence that the packaged VSIX works.
 
 For source-changing behavior, test both the returned edits and the exact text they affect. Rename fixtures cover comments, strings, aliases and shadowed bindings; code-action fixtures distinguish a machine-applicable edit from syntax diagnostics that must not receive an invented fix. Add a refusal test for ambiguity or stale buffers whenever the operation cannot prove the edit safe.
+
+## Test Explorer and CLI contract
+
+The experimental Test Explorer provider first checks whether `vitte help` advertises both `test --discover` and `test --run`; it does not send those commands to a toolchain that omits them. Vitte `1.0_12.2026_3` provides this contract. Discovery returns `vitte.test-discovery` schema version 1 with a completeness flag, stable root-relative IDs, file URIs and zero-based source locations. The provider runs discovered IDs with `vitte test --run ID --format json`; `vitte.test-results` returns state, duration, exit code, bounded output and source location for every result. Each executable `.vit` file directly inside a directory named `test` or `tests` is one case. It does not create per-procedure cases or infer runtime assertion locations.
+
+The extension provider lives in `src/testing/testExplorer.ts`. Add discovery, execution, cancellation, stale-root, invalid-schema and source-location cases to the test suites before advertising a broader Test Explorer scope. Keep the existing compiler-repository `vitte test` task separate from project tests.
 
 ## Add a command or setting
 

@@ -30,7 +30,7 @@ export async function run(): Promise<void> {
   if (process.env.VITTE_TEST_GREP) mocha.grep(new RegExp(process.env.VITTE_TEST_GREP));
 
   const testsRoot = path.resolve(__dirname);
-  const files = await collectTestFiles(testsRoot);
+  const files = (await collectTestFiles(testsRoot)).sort();
 
   if (files.length === 0) {
     console.warn("[tests] Aucun fichier *.test.js trouvé dans", testsRoot);

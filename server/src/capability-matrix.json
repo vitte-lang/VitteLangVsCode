@@ -1,17 +1,17 @@
 {
   "schema": "vitte-capabilities@1",
-  "matrixVersion": "1.0.20",
-  "updated": "2026-12-21",
+  "matrixVersion": "1.0.25",
+  "updated": "2026-12-23",
   "versions": {
     "extension": "2.3.10",
     "languageServer": "2.3.10",
-    "compilerEvidence": "1.0_12.2026"
+    "compilerEvidence": "1.0_12.2026_3"
   },
   "statusDefinitions": {
     "implemented": "Behavior exists and has an automated test for the stated scope.",
     "partial": "Behavior exists for a bounded subset; the limitation and evidence are listed.",
     "planned": "Not advertised. Follow-up work is recorded below.",
-    "unavailable": "The active Vitte 1.0_12.2026 toolchain or packaged providers do not provide this behavior."
+    "unavailable": "The active Vitte 1.0_12.2026_3 toolchain or packaged providers do not provide this behavior."
   },
   "advertisingRule": "A capability is advertised only when advertised is true and evidence is non-empty. Partial capabilities must display their scope and limitation in Vitte: Show Capabilities.",
   "editorFeatures": [
@@ -22,8 +22,11 @@
       "advertised": false,
       "provider": "VS Code extension",
       "description": "The status item reports language-server readiness, active compiler verification and project diagnostics. Native quick picks expose compiler, project and target workflows. Theme colors and static status indicators follow VS Code theme and reduced-motion preferences; no Vitte keybindings override editor shortcuts.",
-      "limitation": "English and French cover the status item, project/compiler/target pickers, module view and diagnostic summaries/views. Other legacy strings, command titles and compiler/server messages may remain untranslated. Automated keyboard, screen-reader and high-contrast regression coverage is not recorded, so the broader UX capability is not advertised as complete.",
-      "evidence": [],
+      "limitation": "English and French cover the status item, project/compiler/target pickers, module view and diagnostic summaries/views. Other legacy strings, command titles and compiler/server messages may remain untranslated. Automated checks cover webview labels, keyboard-operable controls, visible focus and forced-colors styles; manual screen-reader and host high-contrast validation is still required, so the broader UX capability is not advertised as complete.",
+      "evidence": [
+        "src/test/suite/extension.test.ts: custom webview semantics, keyboard controls, focus styling and forced-colors styling",
+        "test/vsix-smoke/index.js: packaged webview bundle markers and installed multi-root Unicode workspace"
+      ],
       "followUp": "CAP-UX-001"
     },
     {
@@ -33,7 +36,7 @@
       "advertised": true,
       "provider": "VS Code extension and Vitte CLI",
       "description": "Detects the nearest CLI-supported vitte.toml, runs Check/Build/Run on the active source through the selected CLI, applies folder-scoped compiler arguments, environment, target and module paths, and generates extension-owned task templates. Compiler-repository Make tasks are separate; repository Test tasks are offered only when Make exposes a test target.",
-      "limitation": "The current driver does not expose per-file test discovery or structured Test Explorer metadata. The LSP does not infer generated-source mappings from manifests. Native DAP remains opt-in and is not advertised as a supported platform feature.",
+      "limitation": "Test Explorer discovery is per-file and uses direct test/ or tests/ entries; it does not discover procedures within a file. The LSP does not infer generated-source mappings from manifests. Native DAP remains opt-in and is not advertised as a supported platform feature.",
       "evidence": [
         "test/project.test.cjs: project detection follows the nearest native CLI config and keeps workspace folders independent",
         "test/project.test.cjs: application commands use canonical CLI options and isolate editor output",
@@ -44,15 +47,16 @@
     {
       "id": "test-explorer",
       "label": "Test discovery and execution in the native Test Explorer",
-      "status": "unavailable",
+      "status": "partial",
       "advertised": false,
-      "provider": "Vitte CLI/test runner metadata",
-      "description": "The current CLI can run repository suites in a source checkout, but it does not expose per-file test discovery or structured test results for the VS Code Test Explorer.",
-      "limitation": "Standalone projects cannot be represented as individual Test Explorer cases; compiler repository Make targets remain available as regular tasks.",
+      "provider": "Vitte CLI structured test contract and VS Code TestController",
+      "description": "When the selected CLI advertises the versioned test contract, discovers executable .vit files directly inside test/ and tests/ directories and runs each file as one Test Explorer case. The provider accepts stable relative IDs, source locations, structured state, duration, exit code and bounded output.",
+      "limitation": "The compiler evidence release 1.0_12.2026_3 provides structured `test --discover` / `test --run`. Discovery treats each executable `.vit` file directly inside a directory named `test` or `tests` as one case; it does not identify individual procedures or assertions. Runtime assertion locations, coverage, fixture isolation and parameterized cases are not provided. Requires a trusted workspace and a CLI that explicitly lists both structured-test options in `vitte help`; the repository shell driver is not a native Windows entry point.",
       "evidence": [
-        "test/project.test.cjs: application commands use canonical CLI options and isolate editor output"
+        "src/testing/testExplorer.ts: provider checks `vitte help` for both structured-test options before discovery",
+        "src/tasks/buildTasks.ts: repository Make test tasks remain separate from project Test Explorer runs"
       ],
-      "followUp": "CAP-CLI-001"
+      "followUp": "CAP-EXT-003"
     },
     {
       "id": "syntax-highlighting",
@@ -111,14 +115,16 @@
       "advertised": true,
       "setting": "completion",
       "provider": "Vitte language server",
-      "description": "Contextual completion uses bounded source indexes for lexical bindings, types, procedures, imports and declarations. For member access, it also consumes the compiler's checked semantic snapshot when the current source can be checked, including compiler-inferred local aggregate types.",
-      "limitation": "The compiler interface is a whole-input snapshot, not an incremental cursor query. Invalid or incomplete documents fall back to source-derived results, which cannot verify overload resolution or generic substitutions. Member completion does not infer through pointer, array or slice receiver types. Missing module roots are shown as non-inserting status items.",
+      "description": "Contextual completion uses bounded source indexes for declarations and imports, checked snapshots for inferred aggregate types, and compiler cursor queries for checked call/member/index receiver types when the selected compiler advertises `--editor-query`. Generic aggregate fields use concrete checked types when available.",
+      "limitation": "The compiler evidence release 1.0_12.2026_3 provides `--editor-query`; the server probes help before using it. Each uncached cursor query performs a full semantic pass and does not reuse compiler state. Invalid or incomplete documents fall back to source-derived results. Vitte has no overloaded procedure declarations or generic procedure instantiation. Missing module roots are shown as non-inserting status items.",
       "followUp": "CAP-LSP-002",
       "evidence": [
         "test/language.test.cjs: completion follows current struct fields, primitive types and indentation scopes",
         "test/language.test.cjs: completion resolves current #import paths and imported module declarations",
         "test/language.test.cjs: member completion uses compiler-inferred aggregate fields when a binding has no source annotation",
-        "test/language.test.cjs: completion is suppressed inside current comment and string forms, including EOF"
+        "test/language.test.cjs: completion is suppressed inside current comment and string forms, including EOF",
+        "server/src/compilerSemantic.ts: member lookup accepts checked expression result types as well as direct symbols",
+        "server/src/compilerSemantic.ts: cursor queries are enabled only when the selected compiler advertises the supported option"
       ]
     },
     {
@@ -129,7 +135,7 @@
       "setting": "signatureHelp",
       "provider": "Vitte language server",
       "description": "Shows positional parameter names and types for procedure declarations and imported procedures while editing incomplete call expressions.",
-      "limitation": "Signatures come from source declarations; overload resolution, named procedure arguments and compiler-resolved generic substitutions are unavailable.",
+      "limitation": "Signatures come from source declarations; Vitte currently has no overloaded procedure declarations, named procedure arguments or generic procedure instantiation.",
       "followUp": "CAP-LSP-002",
       "evidence": [
         "test/language.test.cjs: signature help tracks current procedure declarations and imported calls",
@@ -143,11 +149,13 @@
       "advertised": true,
       "setting": "hover",
       "provider": "Vitte language server",
-      "description": "Shows source procedure and struct declarations, fields, bindings, primitive types, compiler builtins and unresolved-symbol explanations from the bounded source index.",
-      "limitation": "Hover is source-derived, not compiler type resolution; inferred receiver and generic result types are not available.",
+      "description": "When the selected compiler advertises `--editor-query`, a cursor query supplies resolved identifier and field types, callable signatures, and enclosing call/member/index result types in valid current source. Source-derived declarations, documentation, builtins and unresolved-symbol explanations remain as fallback.",
+      "limitation": "The compiler evidence release 1.0_12.2026_3 provides cursor queries. The compiler performs a full semantic pass per uncached query. Invalid or incomplete documents continue to use source-derived information. Vitte does not currently define overloaded procedures.",
       "evidence": [
         "test/language.test.cjs: source hover resolves current procedure, struct, field and binding declarations",
-        "test/language.test.cjs: hover explains builtins, keywords and unresolved user symbols"
+        "test/language.test.cjs: hover explains builtins, keywords and unresolved user symbols",
+        "server/src/semantic.ts: hover maps the cursor symbol to its checked declaration and compiler type",
+        "server/src/compilerSemantic.ts and server/src/semantic.ts: hover queries the resolved symbol at the current cursor and cancels obsolete compiler processes"
       ]
     },
     {
@@ -198,11 +206,12 @@
       "status": "partial",
       "advertised": true,
       "setting": "definition",
-      "provider": "Vitte language server source indexer",
-      "description": "Resolves local declarations, struct fields and explicit imported declarations from the bounded source index.",
-      "limitation": "Resolution is source-index based, not a compiler symbol query. Inferred receiver types and generated declarations without a source location return an explicit unavailable message.",
+      "provider": "Vitte language server compiler cursor query with source-index fallback",
+      "description": "Resolves compiler-bound identifiers to their declaration locations when the current source passes semantic checking, including explicit imported symbols.",
+      "limitation": "Unresolved or incomplete source still uses the bounded source index. Generated declarations without a source location cannot be navigated.",
       "evidence": [
-        "test/language.test.cjs: navigation resolves current procedures, struct fields, imports and workspace references"
+        "test/language.test.cjs: navigation resolves current procedures, struct fields, imports and workspace references",
+        "server/src/server.ts: definition requests use the compiler symbol location before source-index fallback"
       ]
     },
     {
@@ -211,9 +220,9 @@
       "status": "partial",
       "advertised": true,
       "setting": "declaration",
-      "provider": "Vitte language server source indexer",
-      "description": "Navigates to the source declaration for local and explicitly imported symbols.",
-      "limitation": "The compiler has no separate editor declaration-query contract; the extension resolves source declarations from its bounded index.",
+      "provider": "Vitte language server compiler cursor query with source-index fallback",
+      "description": "Navigates to the compiler-resolved declaration location for checked identifiers and fields, including symbols in loaded module units.",
+      "limitation": "Unresolved or incomplete source and generated declarations without source locations use the bounded source index or return no location.",
       "evidence": [
         "test/language.test.cjs: navigation resolves current procedures, struct fields, imports and workspace references"
       ]
@@ -250,11 +259,14 @@
       "status": "partial",
       "advertised": true,
       "setting": "references",
-      "provider": "Vitte language server source indexer",
-      "description": "Finds a local symbol’s references in its lexical scope and public imported symbols in files that explicitly import the same source declaration.",
-      "limitation": "Reference results use the bounded source index and workspace scan, not a compiler reference graph.",
+      "provider": "Vitte compiler cursor query for checked symbols, with Vitte language server workspace source index",
+      "description": "Uses compiler-resolved identity and reference locations for bindings, callables and fields in the root source's loaded module units. The workspace source scan is used when checked references are unavailable; it does not extend an existing compiler result to every reverse importer.",
+      "limitation": "The compiler query does not return a complete workspace-wide reference graph. Type syntax references and occurrences in modules not loaded by the current root continue through the bounded source scan.",
       "evidence": [
-        "test/language.test.cjs: navigation resolves current procedures, struct fields, imports and workspace references"
+        "test/language.test.cjs: navigation resolves current procedures, struct fields, imports and workspace references",
+        "server/src/server.ts: references for compiler-resolved symbols use the query reference locations",
+        "server/src/navigation.ts: source field rename is refused when compiler identity and checked references are unavailable",
+        "server/src/compilerSemantic.ts: cursor query compatibility is detected before invoking compiler semantic requests"
       ]
     },
     {
@@ -263,13 +275,14 @@
       "status": "partial",
       "advertised": true,
       "setting": "rename",
-      "provider": "Vitte language server source indexer with versioned workspace edits",
-      "description": "Prepares and renames tested local declarations, scoped references and explicit import references. VS Code file moves also update matching #import paths when a unique project-root mapping is proven.",
-      "limitation": "The active compiler exposes no symbol graph. Public rename scans are bounded to 1024 files, 64 MiB and two seconds; incomplete or changed scans, collisions, unresolved tokens and ambiguous file mappings are refused. The extension previews affected files and rechecks unsaved buffers before applying.",
+      "provider": "Vitte compiler cursor query plus Vitte language server versioned workspace edits",
+      "description": "Uses compiler field identity and checked references for field rename, refusing the operation when those locations are unavailable. Other tested local declarations, scoped references and explicit import references retain the source index path; public-symbol rename uses the bounded workspace scan. VS Code file moves update matching #import paths only when a unique project-root mapping is proven.",
+      "limitation": "The compiler query exposes resolved references for a checked source and its loaded module units but not a complete reverse-import workspace graph. Public and workspace rename still scan at most 1024 files, 64 MiB and two seconds; incomplete or changed scans, collisions, unresolved tokens and ambiguous file mappings are refused. The extension previews affected files and rechecks unsaved buffers before applying.",
       "followUp": "CAP-LSP-001",
       "evidence": [
         "test/language.test.cjs: rename resolves current source declarations and ignores comments and strings",
         "test/language.test.cjs: module path rename references follow current #import syntax and preserve separators",
+        "server/src/navigation.ts: compiler-resolved field rename accepts only checked compiler locations to avoid same-name field collisions",
         "test/language.test.cjs: bundled server serves editor features, navigation and workspace symbols over stdio LSP"
       ]
     },
@@ -279,25 +292,30 @@
       "status": "partial",
       "advertised": true,
       "provider": "Language server and editor integration",
-      "description": "Offers concise result-oriented titles, diagnostic explanations marked as advisory, deterministic whitespace fixes, and only compiler-marked machine-applicable edits for compiler errors.",
-      "limitation": "Edits remain manual actions and are never marked preferred for automatic application. No generic text-based import, naming, style, contract or fix-all rewrites. Import organization, add-import and qualification fixes are withheld because the compiler does not provide a current Vitte-aware import-fix contract.",
+      "description": "Offers compiler-verified add-import fixes only for one source candidate whose declaration resolves at the diagnostic position. Organizes imports using compiler-reported usage and name collisions, and combines safe import cleanup, whitespace edits and unique machine-applicable fixes in source.fixAll.vitte.",
+      "limitation": "Invalid or incomplete source and older compilers without import-use metadata receive no import refactoring. Sorting skips groups with colliding imported names; Fix All drops overlapping or alternative edits. No general qualification rewrite is offered.",
       "evidence": [
         "src/test/suite/extension.test.ts: Code actions apply only compiler-marked machine-applicable edits",
-        "src/test/suite/extension.test.ts: Code actions explain compiler diagnostics without inventing syntax edits"
+        "src/test/suite/extension.test.ts: Code actions explain compiler diagnostics without inventing syntax edits",
+        "server/src/server.ts: import actions use complete compiler snapshots and reject ambiguous module candidates",
+        "server/src/server.ts: fixAllAvailableDiagnostics composes only non-overlapping safe edits",
+        "src/providers/advancedCodeActions.ts: Fix All includes only unique machine-applicable compiler suggestions"
       ]
     },
     {
       "id": "organize-imports",
       "label": "Organize and remove unused imports",
-      "status": "unavailable",
+      "status": "partial",
       "advertised": false,
-      "provider": "None; active frontend has no symbol-usage query for imports",
-      "description": "No organize-imports or remove-unused-import action is offered until the compiler can prove visibility and usage for every import.",
-      "limitation": "Text-only sorting or deletion can change resolution and is not safe. Add-import and qualification suggestions remain unavailable until the compiler provides a Vitte-aware fix contract.",
-      "followUp": "CAP-LSP-003",
+      "provider": "Vitte compiler editor snapshot and language server",
+      "description": "Removes imports marked unused and non-ambiguous by a completed compiler check, and sorts contiguous import groups only when the compiler reports no imported-name collision.",
+      "limitation": "The compiler evidence release 1.0_12.2026_3 provides import-use metadata. Invalid source, compilers without metadata, ambiguous bindings, and import lines with attached syntax the server cannot preserve are left unchanged. This does not discover imports unused by reverse-importing files outside the checked root.",
       "evidence": [
+        "test/language.test.cjs: import refactorings require compiler-reported usage and reject unsafe or ambiguous edits",
+        "server/src/server.ts: organizeImportsAction removes and sorts only checked import entries",
         "test/language.test.cjs: versioned capability matrix records evidence and gates advertised behavior"
-      ]
+      ],
+      "followUp": "CAP-LSP-003"
     },
     {
       "id": "refactorings",
@@ -333,7 +351,7 @@
       "setting": "semanticTokens",
       "provider": "Vitte language server lexical scanner",
       "description": "Highlights lexical comments and strings, declarations and resolved local references, struct types and fields, modifiers, keywords, literals and symbolic operators; supports semantic token deltas. TextMate remains the lexical fallback.",
-      "limitation": "Roles are source-index resolved for the supported subset, with lexical fallback for unresolved or generated names. The compiler has no editor semantic API, so overloads and generated compiler symbols are not resolved.",
+      "limitation": "Roles remain source-index resolved for the supported subset, with lexical fallback for unresolved or generated names. Cursor queries do not provide whole-file token identities or semantic token deltas from the compiler.",
       "evidence": [
         "test/language.test.cjs: semantic tokens classify types, mutable bindings, fields and canonical numbers",
         "test/language.test.cjs: semantic tokens classify current declarations and mask hash comments and strings"
@@ -440,9 +458,13 @@
       "status": "partial",
       "advertised": false,
       "provider": "Bundled DAP adapter with LLDB and DWARF",
-      "description": "An explicitly enabled experimental LLDB/DAP backend compiles source with --debug-info and #line mappings or launches an existing executable whose DWARF names Vitte sources. Its adapter implements line and conditional breakpoints, stepping, continue, pause, termination, stack frames, DWARF locals and expression watches.",
-      "limitation": "Requires the exact compiler evidence version, LLDB and Expect on a candidate Linux host; it is disabled by default and not advertised as a supported platform feature. Current local and CI DAP evidence is insufficient to claim a supported native debugger.",
-      "evidence": [],
+      "description": "An explicitly enabled experimental LLDB/DAP backend compiles source with -g1 and a versioned .vitte-map.json, or launches an existing executable whose DWARF names Vitte sources. The map resolves imported-module breakpoints; opt-in runtime records become standard source-located DAP output events. The adapter also implements line and conditional breakpoints, stepping, continue, pause, termination, stack frames, DWARF locals and expression watches.",
+      "limitation": "Requires the exact compiler evidence version, LLDB and Expect on a candidate Linux host; it is disabled by default and not advertised as supported on any platform until that platform's DAP scenarios pass in CI. Local macOS execution is diagnostic evidence only.",
+      "evidence": [
+        "scripts/vitte and src/main.c: debug builds stage compiler-emitted .vitte-map.json beside the executable",
+        "src/debug/nativeAdapter.ts: module source map resolution and structured runtime-error DAP output",
+        "src/test/suite/nativeDwarf.test.ts: opt-in imported-module breakpoint and runtime-error scenario"
+      ],
       "followUp": "CAP-DBG-001"
     },
     {
@@ -602,10 +624,10 @@
       "id": "test",
       "label": "vitte test",
       "status": "partial",
-      "description": "Runs compiler repository suites in a source checkout. The CLI does not expose per-file discovery or structured Test Explorer metadata for standalone projects.",
+      "description": "Discovers executable source-file tests with `--discover --format json`, and runs selected discovery IDs with `--run ID --format json`. With neither option, runs compiler repository suites in a source checkout.",
       "evidence": [
-        "CLI_SYSTEM.md: test command is source-checkout only",
-        "src/tasks/testTasks.ts: extension does not fabricate per-file test discovery"
+        "The compiler evidence release 1.0_12.2026_3 exposes structured project-test discovery and execution.",
+        "docs/cli.md: project test discovery, execution, locations and result states when provided by the selected toolchain"
       ]
     },
     {
@@ -633,12 +655,12 @@
       "product": "VS Code extension runtime",
       "platform": "VS Code 1.105 and later",
       "status": "partial",
-      "description": "The manifest declares ^1.105.0. A packaged activation job is configured for VS Code 1.105.0; this remains partial until that job records a passing run.",
+      "description": "The manifest declares ^1.105.0. The packaged activation job passed on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes still need a new cross-platform run before release.",
       "followUp": "CAP-EXT-001",
       "evidence": [
         "test/language.test.cjs: manifest contract",
         "scripts/check-extension-manifest.mjs: engine and packaged-entry checks",
-        ".github/workflows/ci.yml: extension-minimum-engine job for VS Code 1.105.0 (pending first green run)"
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: VS Code minimum-engine packaged activation passed"
       ]
     },
     {
@@ -646,9 +668,9 @@
       "product": "Extension and language server",
       "platform": "Linux x86_64 / Ubuntu 24.04",
       "status": "partial",
-      "description": "The workflow is configured to build, package and install this source snapshot on Ubuntu 24.04 x64, then check clean-profile activation and install/update/rollback/uninstall data safety. This capability remains partial until the job records a passing run; the separate DAP job still uses a pinned upstream revision.",
+      "description": "The packaged VSIX, activation and lifecycle job passed on Ubuntu 24.04 x64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; this does not certify the separate native DAP backend.",
       "evidence": [
-        ".github/workflows/ci.yml: extension-platforms linux-x64 job (pending first green run)",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: linux-x64 packaged install/activation passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -658,9 +680,9 @@
       "product": "Extension and language server",
       "platform": "macOS arm64",
       "status": "partial",
-      "description": "The workflow is configured to package and install this source snapshot on macOS arm64 with a clean profile. This capability remains partial until the job records a passing run; native DAP remains unavailable on this platform.",
+      "description": "The packaged VSIX, activation and lifecycle job passed on macOS arm64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; native DAP remains unavailable on this platform.",
       "evidence": [
-        ".github/workflows/ci.yml: extension-platforms macos-arm64 job (pending first green run)",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: macos-arm64 packaged install/activation passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -670,9 +692,9 @@
       "product": "Extension and language server",
       "platform": "Windows x86_64",
       "status": "partial",
-      "description": "The workflow is configured to package and install this source snapshot on Windows x64 with a clean profile. This capability remains partial until the job records a passing run; the compiler and native DAP are not claimed as supported here.",
+      "description": "The packaged VSIX, activation and lifecycle job passed on Windows x64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; this does not certify the Vitte compiler or native DAP.",
       "evidence": [
-        ".github/workflows/ci.yml: extension-platforms windows-x64 job (pending first green run)",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: windows-x64 packaged install/activation passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -682,9 +704,9 @@
       "product": "Extension and language server",
       "platform": "Linux arm64 / Ubuntu 24.04",
       "status": "partial",
-      "description": "The workflow is configured to package, test and install the extension on an Ubuntu 24.04 arm64 runner. This capability remains partial until that job records a passing run; compiler and native debugger support are not claimed by this extension job.",
+      "description": "The packaged VSIX, activation and lifecycle job passed on Ubuntu 24.04 arm64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; compiler and native debugger support are separate claims.",
       "evidence": [
-        ".github/workflows/ci.yml: extension-platforms linux-arm64 job (pending first green run)",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: linux-arm64 packaged install/activation passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -694,9 +716,9 @@
       "product": "Extension and language server",
       "platform": "macOS x86_64",
       "status": "partial",
-      "description": "The workflow is configured to package, test and install the extension on an Intel macOS runner. This capability remains partial until that job records a passing run; native debugger support is not claimed on this platform.",
+      "description": "The packaged VSIX, activation and lifecycle job passed on macOS x86_64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; native debugger support is not claimed on this platform.",
       "evidence": [
-        ".github/workflows/ci.yml: extension-platforms macos-x64 job (pending first green run)",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: macos-x64 packaged install/activation passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -706,9 +728,9 @@
       "product": "Extension and language server",
       "platform": "Windows arm64",
       "status": "partial",
-      "description": "The workflow is configured to package, test and install the extension on a Windows arm64 runner. This capability remains partial until that job records a passing run; compiler and native debugger support are not claimed by this extension job.",
+      "description": "The packaged VSIX, activation and lifecycle job passed on Windows arm64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; compiler and native debugger support are separate claims.",
       "evidence": [
-        ".github/workflows/ci.yml: extension-platforms windows-arm64 job (pending first green run)",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: windows-arm64 packaged install/activation passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -792,7 +814,7 @@
       "id": "CAP-UX-001",
       "label": "Complete localization and accessibility coverage",
       "status": "planned",
-      "description": "Localize remaining command titles, settings, legacy prompts and compiler/server-adjacent UI consistently; add keyboard-only, screen-reader, high-contrast and reduced-motion regression checks before advertising the full accessibility and localization scope."
+      "description": "Localize remaining command titles, settings, legacy prompts and compiler/server-adjacent UI consistently. Finish manual keyboard-only, screen-reader and host high-contrast checks, add reduced-motion coverage, and keep the broader accessibility and localization scope unadvertised until those checks are recorded."
     },
     {
       "id": "CAP-EXT-002",
@@ -810,19 +832,25 @@
       "id": "CAP-LSP-001",
       "label": "Use compiler symbol/type APIs for semantic editor features",
       "status": "planned",
-      "description": "Replace source-index approximations with compiler symbol/type/reference data for workspace symbols, cross-module navigation, semantic token identities, code lenses and inlay hints; add generated-target and hierarchy queries with parity tests before expanding their advertised scope."
+      "description": "Extend the new compiler cursor-query API with complete workspace symbol/reference identities for semantic tokens, code lenses, inlay hints, generated targets and hierarchy queries; add parity evidence before broadening their advertised scope."
     },
     {
       "id": "CAP-LSP-002",
-      "label": "Add compiler-backed completion and signature queries",
+      "label": "Add persistent incremental semantic state",
       "status": "planned",
-      "description": "Expose scope, type, visibility, overload and signature data from the active compiler frontend before expanding beyond the tested source-derived completion subset; decide whether named procedure-call arguments belong to the language grammar."
+      "description": "The compiler now provides a cancellable one-position query with call/member/index result types and known references, but it still performs a full semantic pass for every uncached request. Reuse parser/type-checker state across document versions. Vitte currently has no overloaded procedure declarations; do not model source-derived overload candidates as compiler resolutions."
     },
     {
       "id": "CAP-CLI-001",
-      "label": "Implement or explicitly retire native test metadata",
+      "label": "Add first-class test cases and runtime assertion locations",
       "status": "planned",
-      "description": "The native driver does not expose reliable test discovery, execution state or source-location metadata. Keep Test Explorer discovery/execution unavailable until it provides a stable result contract."
+      "description": "The CLI and Test Explorer currently treat each executable .vit file as one test. Add function-level cases, assertion source locations, coverage and fixture isolation only after the language/runtime exposes a stable test-case contract; do not infer procedure tests from naming conventions."
+    },
+    {
+      "id": "CAP-EXT-003",
+      "label": "Add Test Explorer regression and VSIX evidence",
+      "status": "planned",
+      "description": "Add automated discovery, run, cancellation, stale-root, invalid-schema and source-location cases, then validate the provider in the packaged VSIX on each claimed extension platform before advertising Test Explorer support."
     },
     {
       "id": "CAP-PROJECT-001",
@@ -852,13 +880,18 @@
       "id": "CAP-DBG-002",
       "label": "Add canonical Vitte source maps and runtime debug events",
       "status": "planned",
-      "description": "Expose compiler source-map metadata and structured runtime failure locations to DAP for generated code and multi-module programs. Until then, source mapping uses C #line/DWARF entries and runtime exception reporting is limited to native signals."
+      "description": "The compiler now writes versioned source IDs, paths, procedure symbols and emitted line/column locations to .vitte-map.json. The native VS Code DAP adapter maps imported source breakpoints and emits structured source-located runtime failures when VITTE_DEBUG_EVENTS=1. Verify artifact identity, generated-code mappings, and runtime event delivery on each platform before advertising native DAP support.",
+      "evidence": [
+        "src/emit.c: compiler source-map JSON schema v1",
+        "rt/vitte.c: opt-in structured runtime error record",
+        "src/debug/nativeAdapter.ts: DAP source-map lookup and runtime output event"
+      ]
     },
     {
       "id": "CAP-LSP-003",
-      "label": "Add symbol-proven import actions and safe refactorings",
+      "label": "Extend import refactorings with workspace-wide dependency proofs",
       "status": "planned",
-      "description": "Expose import usage, visibility and unique destination data from the active compiler before implementing organize/remove-unused imports, add-import or qualification actions beyond exact compiler-marked machine-applicable suggestions."
+      "description": "Current import actions use a complete compiler snapshot for the active file and require unique source candidates for add-import. Extend compiler-backed dependency and symbol identities before removing imports based on reverse consumers or offering cross-module qualification/refactoring edits."
     },
     {
       "id": "CAP-LSP-004",

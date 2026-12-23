@@ -279,6 +279,8 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
     const configSourceMapsRaw = configRecord.sourceMaps;
     if (typeof project.debug?.sourceMaps === 'boolean' && typeof configSourceMapsRaw !== 'boolean') {
       base.sourceMaps = project.debug.sourceMaps;
+    } else if (typeof configSourceMapsRaw !== 'boolean') {
+      base.sourceMaps = true;
     }
 
     // VS Code variable expansion

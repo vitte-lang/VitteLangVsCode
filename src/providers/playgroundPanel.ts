@@ -189,10 +189,14 @@ export class PlaygroundPanel implements vscode.Disposable {
   private render() {
     const webview = this.panel.webview;
     const nonce = String(Date.now());
-    const csp = `default-src 'none'; style-src 'unsafe-inline' ${webview.cspSource}; script-src 'nonce-${nonce}';`;
     const initial = `# Edit your Vitte code here\nproc main()\n    println("Hello, Vitte!")`;
+    this.panel.webview.html = renderPlaygroundHtml(initial, nonce, webview.cspSource);
+  }
+}
 
-    this.panel.webview.html = `<!DOCTYPE html>
+export function renderPlaygroundHtml(initial: string, nonce: string, cspSource: string): string {
+  const csp = `default-src 'none'; style-src 'unsafe-inline' ${cspSource}; script-src 'nonce-${nonce}';`;
+  return `<!DOCTYPE html>
       <html lang="fr">
       <head>
         <meta charset="UTF-8" />
@@ -201,26 +205,33 @@ export class PlaygroundPanel implements vscode.Disposable {
         <title>Vitte • Playground</title>
         <style>
           :root { --pad: 12px; }
-          body { font: 13px/1.5 -apple-system, Segoe UI, system-ui, sans-serif; padding: 0; margin: 0; }
+          body { font: 13px/1.5 -apple-system, Segoe UI, system-ui, sans-serif; padding: 0; margin: 0; color:var(--vscode-foreground); background:var(--vscode-editor-background); }
           header { position: sticky; top: 0; backdrop-filter: blur(8px); background: var(--vscode-editor-background); border-bottom: 1px solid var(--vscode-panel-border); padding: 10px var(--pad); display:flex; gap:10px; align-items:center; }
           .btn { padding:6px 10px; border-radius:6px; border:1px solid var(--vscode-button-border, transparent); background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); cursor:pointer; }
           .btn.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
-          textarea { width: 100%; height: calc(100vh - 120px); box-sizing: border-box; padding: var(--pad); border: none; outline: none; resize: none; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; font-size: 12.5px; background: var(--vscode-editor-background); color: var(--vscode-editor-foreground); }
+          .btn:hover { background:var(--vscode-button-hoverBackground); }
+          :focus-visible { outline:2px solid var(--vscode-focusBorder); outline-offset:2px; }
+          main { padding:0 var(--pad); }
+          textarea { width: 100%; height: calc(100vh - 150px); box-sizing: border-box; padding: var(--pad); border: 1px solid var(--vscode-panel-border); resize: none; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; font-size: 12.5px; background: var(--vscode-editor-background); color: var(--vscode-editor-foreground); }
           footer { padding: 8px var(--pad); color: var(--vscode-descriptionForeground); display: flex; justify-content: space-between; align-items:center; }
+          @media(forced-colors:active) { header,textarea { forced-color-adjust:auto; background:Canvas; color:CanvasText; border-color:CanvasText; } .btn { border:1px solid ButtonText; } :focus-visible { outline-color:Highlight; } }
         </style>
       </head>
       <body>
-        <header>
-          <button id="format" class="btn">Formater</button>
-          <button id="run" class="btn primary">Exécuter ▶</button>
-          <button id="save" class="btn">Enregistrer</button>
-          <button id="open" class="btn">Ouvrir le dossier</button>
-          <span id="status"></span>
+        <header aria-label="Actions du playground">
+          <button type="button" id="format" class="btn">Formater</button>
+          <button type="button" id="run" class="btn primary">Exécuter</button>
+          <button type="button" id="save" class="btn">Enregistrer</button>
+          <button type="button" id="open" class="btn">Ouvrir le dossier</button>
+          <span id="status" role="status" aria-live="polite" aria-atomic="true"></span>
         </header>
-        <textarea id="code" spellcheck="false">${escapeHtml(initial)}</textarea>
+        <main aria-label="Code Vitte du playground">
+          <label for="code">Code Vitte</label>
+          <textarea id="code" spellcheck="false" aria-describedby="playground-help">${escapeHtml(initial)}</textarea>
+        </main>
         <footer>
-          <span>Les sorties d’exécution s’affichent dans le terminal intégré “Vitte Playground”.</span>
-          <span id="info"></span>
+          <span id="playground-help">Les sorties d’exécution s’affichent dans le terminal intégré “Vitte Playground”.</span>
+          <span id="info" role="status" aria-live="polite" aria-atomic="true"></span>
         </footer>
         <script nonce="${nonce}">
           const vscodeApi = acquireVsCodeApi();
@@ -252,7 +263,6 @@ export class PlaygroundPanel implements vscode.Disposable {
         </script>
       </body>
       </html>`;
-  }
 }
 
 export default PlaygroundPanel;

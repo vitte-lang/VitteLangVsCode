@@ -4,6 +4,7 @@
 
 import * as path from "node:path";
 import * as os from "node:os";
+import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import { downloadAndUnzipVSCode, runTests } from "@vscode/test-electron";
 
@@ -32,6 +33,25 @@ async function removeTestPath(target: string): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
     }
   }
+}
+
+async function findCompilerOnPath(): Promise<string | undefined> {
+  const executableNames = process.platform === "win32"
+    ? ["vittec.exe", "vittec.cmd", "vittec.bat", "vittec"]
+    : ["vittec"];
+  for (const directory of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    for (const executableName of executableNames) {
+      const candidate = path.join(directory, executableName);
+      try {
+        const info = await fs.stat(candidate);
+        await fs.access(candidate, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+        if (info.isFile()) return candidate;
+      } catch {
+        // Continue through PATH; the host tests retain their unavailable-toolchain fallback.
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -67,6 +87,7 @@ async function main(): Promise<void> {
   const testDataRoot = path.join(extensionDevelopmentPath, ".vscode-test");
   await fs.mkdir(testDataRoot, { recursive: true });
   const hostProjectPath = await fs.mkdtemp(path.join(os.tmpdir(), "vitte editor é project "));
+  const hostCompilerPath = process.env.VITTE_COMPILER ?? await findCompilerOnPath() ?? process.execPath;
   const hostSourcePath = path.join(hostProjectPath, "src", "main.vit");
   const hostSettingsPath = path.join(hostProjectPath, ".vscode", "settings.json");
   const workspaceFile = path.join(testDataRoot, `host-workspace-${process.pid}.code-workspace`);
@@ -77,7 +98,7 @@ async function main(): Promise<void> {
   await fs.mkdir(path.dirname(hostSettingsPath), { recursive: true });
   await fs.writeFile(path.join(hostProjectPath, "vitte.toml"), 'schema-version = 1\n\n[package]\nname = "editor-host-test"\nversion = "1.0.0"\ntype = "bin"\n\n[build]\nentry = "src/main.vit"\n', "utf8");
   await fs.writeFile(hostSourcePath, "proc main()\n    return 0\n", "utf8");
-  await fs.writeFile(hostSettingsPath, JSON.stringify({ "vitte.compiler.path": process.execPath }, null, 2) + "\n", "utf8");
+  await fs.writeFile(hostSettingsPath, JSON.stringify({ "vitte.compiler.path": hostCompilerPath }, null, 2) + "\n", "utf8");
   await fs.writeFile(workspaceFile, JSON.stringify({
     folders: [
       { path: hostProjectPath },
@@ -101,7 +122,12 @@ async function main(): Promise<void> {
       extensionTestsEnv: {
         VSCODE_TESTING: "1",
         VITTE_HOST_TEST_FOLDER: hostProjectPath,
-        VITTE_HOST_TEST_COMPILER: process.execPath,
+        VITTE_HOST_TEST_COMPILER: hostCompilerPath,
+        ...(process.env.VITTE_COMPILER ? { VITTE_COMPILER: process.env.VITTE_COMPILER } : {}),
+        ...(process.env.VITTE_RUN_NATIVE_DAP_TESTS ? { VITTE_RUN_NATIVE_DAP_TESTS: process.env.VITTE_RUN_NATIVE_DAP_TESTS } : {}),
+        ...(process.env.VITTE_RUN_NATIVE_DAP_TESTS_ON_UNSUPPORTED
+          ? { VITTE_RUN_NATIVE_DAP_TESTS_ON_UNSUPPORTED: process.env.VITTE_RUN_NATIVE_DAP_TESTS_ON_UNSUPPORTED }
+          : {}),
         ...(process.env.VITTE_TEST_GREP ? { VITTE_TEST_GREP: process.env.VITTE_TEST_GREP } : {}),
       },
     });

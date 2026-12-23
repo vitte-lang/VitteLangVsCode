@@ -1,10 +1,10 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { test, before } = require('node:test');
 const { TextDocument } = require('vscode-languageserver-textdocument');
-const { CompletionItemKind, SymbolKind } = require('vscode-languageserver/node');
+const { CompletionItemKind, Location, Range, SymbolKind } = require('vscode-languageserver/node');
 const { Registry } = require('vscode-textmate');
 const oniguruma = require('vscode-oniguruma');
 const { scanLexical, maskNonCode, lexicalContextAt } = require('../server/out/src/lexical');
@@ -26,6 +26,7 @@ const {
   validateRenameLocations,
 } = require('../server/out/src/navigation');
 const { provideCompletions, configureCompletions } = require('../server/out/src/completion');
+const { readCompilerSemanticQuery } = require('../server/out/src/compilerSemantic');
 const { findUniqueModulePathFileMove, vitteImportPathReferences, formatVitteImportPath } = require('../server/out/src/moduleResolver');
 const { indexDocument, getDocumentIndex, clearIndex } = require('../server/out/src/indexer');
 const { provideSignatureHelp, provideSignatureHelpWithImports } = require('../server/out/src/signatureHelp');
@@ -44,6 +45,15 @@ const compilerRoot = (() => {
   return candidates.find(candidate => fs.existsSync(path.join(candidate, 'syntax/grammar.ebnf')));
 })();
 const nativeSemanticCompiler = compilerRoot && path.join(compilerRoot, '.bin', process.platform === 'win32' ? 'vittec.exe' : 'vittec');
+const nativeSemanticQueryAvailable = (() => {
+  if (!nativeSemanticCompiler || !fs.existsSync(nativeSemanticCompiler)) return false;
+  try {
+    const help = spawnSync(nativeSemanticCompiler, ['-h'], { encoding: 'utf8' });
+    return `${help.stdout ?? ''}${help.stderr ?? ''}`.includes('--editor-query LINE CHARACTER');
+  } catch {
+    return false;
+  }
+})();
 const doc = (text) => TextDocument.create('file:///vitte-editor-test.vit', 'vit', 1, text);
 
 test('multi-root LSP project scopes select the containing folder and its own CLI config', (t) => {
@@ -183,11 +193,28 @@ test('completion follows current struct fields, primitive types and indentation 
   const members = await provideCompletions(document, document.positionAt(memberOffset));
   assert.deepEqual(members.map(item => item.label).sort(), ['x', 'y']);
 
-  for (const type of ['*Point', 'Point[2]', 'Point[]']) {
-    const unsupportedSource = `struct Point\n    x: i32\nproc inspect(point: ${type})\n    point.`;
-    const unsupportedDocument = doc(unsupportedSource);
-    const unsupportedItems = await provideCompletions(unsupportedDocument, unsupportedDocument.positionAt(unsupportedSource.lastIndexOf('point.') + 6));
-    assert.deepEqual(unsupportedItems, [], `field completion must not infer through unsupported receiver type ${type}`);
+  const nativeEnvironment = nativeSemanticQueryAvailable
+    ? { compilerPath: nativeSemanticCompiler, projectRoot: compilerRoot }
+    : {};
+  for (const type of ['*Point']) {
+    const wrappedSource = `struct Point\n    x: i32\nproc inspect(point: ${type})\n    point.`;
+    const wrappedDocument = doc(wrappedSource);
+    const wrappedItems = await provideCompletions(wrappedDocument, wrappedDocument.positionAt(wrappedSource.lastIndexOf('point.') + 6), nativeEnvironment);
+    assert.deepEqual(
+      wrappedItems.map(item => item.label),
+      nativeSemanticQueryAvailable ? ['x'] : [],
+      `member completion follows compiler-resolved fields through ${type}`,
+    );
+  }
+  for (const type of ['Point[2]', 'Point[]']) {
+    const indexedSource = `struct Point\n    x: i32\nproc inspect(points: ${type})\n    points[0].`;
+    const indexedDocument = doc(indexedSource);
+    const indexedItems = await provideCompletions(indexedDocument, indexedDocument.positionAt(indexedSource.length), nativeEnvironment);
+    assert.deepEqual(
+      indexedItems.map(item => item.label),
+      nativeSemanticQueryAvailable ? ['x'] : [],
+      `member completion follows compiler-resolved indexed element fields through ${type}`,
+    );
   }
 
   const genericType = doc('struct Box<T>\n    value: T\n');
@@ -478,6 +505,42 @@ test('rename resolves current source declarations and ignores comments and strin
   assert.equal(fs.readFileSync(path.join(root, 'test/fixtures/editor/unsafe-edits.vit'), 'utf8'), unsafeEditSource, 'refusing an unsafe target must leave the source fixture untouched');
 });
 
+test('field rename requires compiler identity and keeps same-named aggregate fields separate', async () => {
+  const source = [
+    'struct Left',
+    '    value: i32',
+    'struct Right',
+    '    value: i32',
+    'proc inspect(left: Left, right: Right)',
+    '    left.value',
+    '    right.value',
+  ].join('\n');
+  const document = doc(source);
+  const position = document.positionAt(source.indexOf('left.value') + 'left.'.length + 1);
+  const unverified = await resolveRenameTarget(document, position, {});
+  assert.equal(unverified.target, undefined, 'source spelling alone must not authorize field rename');
+  assert.match(unverified.unavailableReason, /requiert une identité et des références vérifiées/);
+  if (!nativeSemanticQueryAvailable) return;
+
+  const environment = { compilerPath: nativeSemanticCompiler, projectRoot: compilerRoot };
+  const query = await readCompilerSemanticQuery(document, environment, position);
+  assert.equal(query?.symbol?.kind, 'field');
+  assert.equal(query?.symbol?.name, 'value');
+  const target = await resolveRenameTarget(document, position, environment, query);
+  assert.equal(target.target?.kind, 'compiler-field');
+  const compilerLocations = query.references
+    .filter(reference => reference.path === '/vitte-editor-test.vit' || reference.path === document.uri)
+    .map(reference => Location.create(document.uri, Range.create(
+      { line: reference.line, character: reference.character },
+      { line: reference.line, character: reference.character + reference.length },
+    )));
+  const references = await renameReferencesForTarget(document, position, target.target, environment, [
+    { uri: document.uri, doc: document },
+  ], compilerLocations);
+  assert.equal(references.locations.length, 2, 'compiler references include only the selected declaration and its use');
+  assert.deepEqual(references.locations.map(location => document.getText(location.range)), ['value', 'value']);
+});
+
 test('semantic tokens classify types, mutable bindings, fields and canonical numbers', () => {
   const text = 'struct Point\r\n    x: i32\r\nproc run() -> i32\r\n    mut result: i32 = 0XFF\r\n    return result\r\n';
   const tokens = semanticTokens(text);
@@ -644,7 +707,7 @@ test('versioned capability matrix records evidence and gates advertised behavior
   }
   assert.ok(matrix.followUps.length > 0);
   assert.ok(matrix.followUps.every(item => item.status === 'planned' && /^CAP-[A-Z]+-\d+$/.test(item.id)));
-  assert.equal(matrix.versions.compilerEvidence, '1.0_12.2026');
+  assert.equal(matrix.versions.compilerEvidence, '1.0_12.2026_3');
 });
 
 test('every advertised editor capability has positive and negative regression evidence', () => {

@@ -11,6 +11,8 @@ import { RESERVED_WORDS } from "./languageFacts.js";
 // - API additionnelle: prepareRename, indexDocument
 
 import type { TextDocument } from "vscode-languageserver-textdocument";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   Location,
   Position,
@@ -38,6 +40,7 @@ import {
   type SourceSymbol,
 } from "./sourceSymbols.js";
 import { importedCompletionModel, readModuleExports, type CompletionEnvironment, type ImportedCompletionSymbol, type ImportedModuleAlias } from "./moduleResolver.js";
+import type { CompilerSemanticQuery, CompilerSemanticSymbol } from "./compilerSemantic.js";
 
 /* -------------------------- Shared lexical mask --------------------------- */
 
@@ -429,6 +432,7 @@ export type RenameTarget =
   | { kind: "source"; name: string; range: Range; symbol: SourceSymbol }
   | { kind: "imported-symbol"; name: string; range: Range; symbol: ImportedCompletionSymbol }
   | { kind: "import-alias"; name: string; range: Range; symbol: ImportedCompletionSymbol }
+  | { kind: "compiler-field"; name: string; range: Range; symbol: CompilerSemanticSymbol }
   | { kind: "module-alias"; name: string; range: Range; module: ImportedModuleAlias };
 
 export interface RenameTargetOutcome {
@@ -440,14 +444,57 @@ export async function resolveRenameTarget(
   doc: TextDocument,
   pos: Position,
   environment: CompletionEnvironment,
+  semanticQuery?: CompilerSemanticQuery,
 ): Promise<RenameTargetOutcome> {
   const span = sourceTokenAt(doc, pos);
   if (!span) return { unavailableReason: "Placez le curseur sur un identifiant Vitte dans du code." };
   const range = Range.create(doc.positionAt(span.start), doc.positionAt(span.end));
+  if (semanticQuery?.symbol?.kind === "field"
+    && semanticQuery.symbol.name === span.name
+    && semanticQuery.symbol.location?.path) {
+    return {
+      target: {
+        kind: "compiler-field",
+        name: span.name,
+        range,
+        symbol: semanticQuery.symbol,
+      },
+    };
+  }
+  if (semanticQuery?.symbol?.name === span.name && semanticQuery.symbol.location?.path) {
+    const rawPath = semanticQuery.symbol.location.path;
+    let sameDocument = false;
+    try {
+      const sourcePath = path.isAbsolute(rawPath)
+        ? rawPath
+        : path.resolve(environment.projectRoot ?? process.cwd(), rawPath);
+      sameDocument = pathToFileURL(sourcePath).toString() === doc.uri;
+    } catch {
+      sameDocument = false;
+    }
+    if (sameDocument) {
+      const location = semanticQuery.symbol.location;
+      const declarationRange = compilerPositionToRange(doc, location.line,
+        location.character, span.name.length);
+      const compilerResolved = declarationRange
+        ? sourceIndex(doc).symbols.find((candidate) => candidate.name === span.name
+          && candidate.selectionRange.start.line === declarationRange.start.line
+          && candidate.selectionRange.start.character === declarationRange.start.character)
+        : undefined;
+      if (compilerResolved && ["procedure", "type", "binding", "global", "parameter", "field", "variant"].includes(compilerResolved.role)) {
+        return { target: { kind: "source", name: span.name, range, symbol: compilerResolved } };
+      }
+    }
+  }
   const resolved = resolveSourceSymbol(doc, pos);
   if (resolved?.symbol) {
     const symbol = resolved.symbol;
-    if (["procedure", "type", "binding", "global", "parameter", "field", "variant"].includes(symbol.role)) {
+    if (symbol.role === "field") {
+      return {
+        unavailableReason: "Le renommage d’un champ requiert une identité et des références vérifiées par le compilateur; cette information n’est pas disponible pour la toolchain sélectionnée.",
+      };
+    }
+    if (["procedure", "type", "binding", "global", "parameter", "variant"].includes(symbol.role)) {
       return { target: { kind: "source", name: span.name, range, symbol } };
     }
     if (symbol.role === "module") {
@@ -492,9 +539,20 @@ export async function renameReferencesForTarget(
   target: RenameTarget,
   environment: CompletionEnvironment,
   workspaceDocs: readonly { uri: string; doc: TextDocument }[],
+  compilerLocations: readonly Location[] = [],
 ): Promise<NavigationOutcome> {
   if (target.kind === "import-alias") return importedAliasReferences(doc, target, environment);
   if (target.kind === "module-alias") return moduleAliasReferences(doc, target);
+
+  if (target.kind === "compiler-field") {
+    if (compilerLocations.length === 0) {
+      return {
+        locations: [],
+        unavailableReason: "Le compilateur n’a fourni aucune référence vérifiée pour ce champ; le renommage est refusé pour éviter de modifier des champs homonymes.",
+      };
+    }
+    return { locations: dedupeBy([...compilerLocations], (location) => locationKey(location)) };
+  }
 
   let references: NavigationOutcome;
   if (target.kind === "imported-symbol") {
@@ -512,6 +570,9 @@ export async function renameReferencesForTarget(
     references = await referencesAtPositionWithWorkspace(doc, pos, environment, workspaceDocs, true);
   }
   if (references.unavailableReason) return references;
+  const resolvedLocations = new Map(references.locations.map((location) => [locationKey(location), location]));
+  for (const location of compilerLocations) resolvedLocations.set(locationKey(location), location);
+  references = { locations: Array.from(resolvedLocations.values()) };
   if (target.kind !== "imported-symbol" && !(target.kind === "source" && target.symbol.isPublic)) return references;
 
   const sourceUri = target.symbol.location?.uri;
@@ -539,6 +600,20 @@ export async function renameReferencesForTarget(
     }
   }
   return { locations: Array.from(locations.values()) };
+}
+
+function compilerPositionToRange(doc: TextDocument, line: number, column: number, length: number): Range | undefined {
+  if (line < 0 || column < 0 || line >= doc.lineCount) return undefined;
+  const text = doc.getText().split(/\r\n|\n|\r/)[line] ?? "";
+  let compilerColumn = 0;
+  let character = 0;
+  for (const scalar of text) {
+    if (compilerColumn >= column) break;
+    compilerColumn += scalar === "\t" ? 8 - (compilerColumn % 8) : 1;
+    character += scalar.length;
+  }
+  if (compilerColumn !== column) return undefined;
+  return Range.create(Position.create(line, character), Position.create(line, character + length));
 }
 
 export function validateRenameName(newName: string): string | undefined {

@@ -30,17 +30,17 @@ class CommandCenterProvider implements vscode.WebviewViewProvider {
       try { metrics = await client.sendRequest<ServerMetricEntry[]>("vitte/metrics"); } catch { /* ignore */ }
     }
     const slow = [...metrics].sort((a, b) => (b.p95Ms ?? b.averageMs) - (a.p95Ms ?? a.averageMs)).slice(0, 10);
-    this.view.webview.html = html(summary, byDir, slow);
+    this.view.webview.html = renderCommandCenterHtml(summary, byDir, slow);
   }
 }
 
-function html(
+export function renderCommandCenterHtml(
   summary: { errors: number; warnings: number; info: number; hints: number },
   byDir: { dir: string; errors: number; warnings: number }[],
   slow: { name: string; p95Ms?: number; averageMs: number }[]
 ): string {
-  const noisy = byDir.map((d) => `<li>${d.dir}: ${d.errors}e/${d.warnings}w</li>`).join("") || "<li>No noisy modules</li>";
-  const slowRows = slow.map((s) => `<li>${s.name}: ${(s.p95Ms ?? s.averageMs).toFixed(1)} ms</li>`).join("") || "<li>No metric yet</li>";
+  const noisy = byDir.map((d) => `<li>${escapeHtml(d.dir)}: ${d.errors} errors, ${d.warnings} warnings</li>`).join("") || "<li>No noisy modules</li>";
+  const slowRows = slow.map((s) => `<li>${escapeHtml(s.name)}: ${(s.p95Ms ?? s.averageMs).toFixed(1)} ms</li>`).join("") || "<li>No metric yet</li>";
   const buttons = [
     ["Doctor", "vitte.doctor"],
     ["Perf Session", "vitte.exportPerfSession"],
@@ -48,26 +48,37 @@ function html(
     ["Problems by Package", "vitte.packageProblems.refresh"],
     ["Export Workspace State", "vitte.exportWorkspaceState"],
   ] as const;
-  const btn = buttons.map(([label, cmd]) => `<button data-cmd="${cmd}">${label}</button>`).join("");
-  return `<!doctype html><html><head><meta charset="utf-8"/><style>
-    body{font-family:var(--vscode-font-family);padding:10px}
+  const btn = buttons.map(([label, cmd]) => `<button type="button" data-cmd="${cmd}" aria-label="${label}">${label}</button>`).join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Vitte Command Center</title><style>
+    body{font-family:var(--vscode-font-family);padding:10px;color:var(--vscode-foreground);background:var(--vscode-sideBar-background)}
     .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-    button{margin:4px;padding:6px 10px}
-    h3{margin:8px 0}
+    button{margin:4px;padding:6px 10px;min-height:32px;color:var(--vscode-button-foreground);background:var(--vscode-button-background);border:1px solid var(--vscode-button-border,transparent);cursor:pointer}
+    button:hover{background:var(--vscode-button-hoverBackground)}
+    :focus-visible{outline:2px solid var(--vscode-focusBorder);outline-offset:2px}
+    h1{font-size:1.25em;margin:8px 0}h2{font-size:1.05em;margin:8px 0}
     ul{padding-left:18px}
+    @media(forced-colors:active){button{border:1px solid ButtonText}button:hover{forced-color-adjust:none;background:Highlight;color:HighlightText}:focus-visible{outline-color:Highlight}}
   </style></head><body>
-    <h3>Vitte Command Center</h3>
-    <div>Diagnostics: ${summary.errors}e / ${summary.warnings}w / ${summary.info}i / ${summary.hints}h</div>
-    <div>${btn}</div>
+    <main aria-labelledby="command-center-title">
+    <h1 id="command-center-title">Vitte Command Center</h1>
+    <p id="diagnostics-summary" role="status" aria-live="polite">Diagnostics: ${summary.errors} errors, ${summary.warnings} warnings, ${summary.info} information, ${summary.hints} hints</p>
+    <nav aria-label="Vitte workspace actions">${btn}</nav>
     <div class="grid">
-      <section><h3>Top 10 noisy modules</h3><ul>${noisy}</ul></section>
-      <section><h3>Top 10 slow files/features</h3><ul>${slowRows}</ul></section>
+      <section aria-labelledby="noisy-modules-title"><h2 id="noisy-modules-title">Top 10 noisy modules</h2><ul>${noisy}</ul></section>
+      <section aria-labelledby="slow-files-title"><h2 id="slow-files-title">Top 10 slow files/features</h2><ul>${slowRows}</ul></section>
     </div>
+    </main>
     <script>
       const vscode = acquireVsCodeApi();
       document.querySelectorAll("button[data-cmd]").forEach((b)=>b.addEventListener("click",()=>vscode.postMessage({cmd:b.getAttribute("data-cmd")})));
     </script>
   </body></html>`;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
+  })[character] ?? character);
 }
 
 export function registerCommandCenterView(context: vscode.ExtensionContext, getClient: () => LanguageClient | undefined): void {

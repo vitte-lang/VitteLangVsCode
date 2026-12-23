@@ -1,4 +1,7 @@
 import { lexicalContextAt, maskNonCode, scanLexical } from "./lexical.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 // semantic.ts — simple, robuste, et plus complet
 // Améliorations clés:
 // - Lexer en un seul passage: collecte des plages commentaires et chaînes + masque code
@@ -14,6 +17,7 @@ import {
   SemanticTokensBuilder,
 } from "vscode-languageserver/node";
 import type {
+  CancellationToken,
   Position,
   Hover,
   SemanticTokensLegend,
@@ -26,6 +30,8 @@ import { resolveAliasType, resolveSourceSymbol, sourceIndex, visibleBindingsAt }
 import { COMPILER_BUILTINS } from "./callableFacts.js";
 import { keywordDocumentationMarkdown } from "./keywordDocs.js";
 import { importedCompletionModel, readModuleExports, type CompletionEnvironment, type ImportedCompletionSymbol } from "./moduleResolver.js";
+import { readCompilerSemanticQuery, readCompilerSemanticSnapshot, type CompilerSemanticSymbol } from "./compilerSemantic.js";
+import { sourceTokenAt } from "./sourceSymbols.js";
 
 /* ------------------------------ Legend stable ----------------------------- */
 // Garder l’ordre en phase avec server.ts
@@ -111,12 +117,30 @@ export function provideHover(doc: TextDocument, position: Position, importedSymb
   return hoverMarkdown(`**${w}**\n\nType ou déclaration indisponible : aucune information sémantique fiable n’est fournie par le frontend actif pour cet identifiant.`);
 }
 
-export async function provideHoverWithImports(doc: TextDocument, position: Position, environment: CompletionEnvironment): Promise<Hover | null> {
+export async function provideHoverWithImports(
+  doc: TextDocument,
+  position: Position,
+  environment: CompletionEnvironment,
+  token?: CancellationToken,
+): Promise<Hover | null> {
   if (lexicalContextAt(doc.getText(), doc.offsetAt(position)) !== "code") return null;
   const span = wordAt(doc, position);
   if (!span) return null;
+  const semanticQuery = await readCompilerSemanticQuery(doc, environment, position, token);
+  if (token?.isCancellationRequested) return null;
+  if (semanticQuery?.symbol) {
+    const imported = await importedHoverTarget(doc, environment, semanticQuery.symbol);
+    if (imported) return hoverForImportedSymbol(imported, semanticQuery.call?.type);
+    return hoverForCompilerSymbol(semanticQuery.symbol, semanticQuery.call?.type);
+  }
   const imports = await importedCompletionModel(doc, environment);
   const index = sourceIndex(doc);
+  const resolvedSource = resolveSourceSymbol(doc, position, index)?.symbol;
+  if (resolvedSource || /\.[A-Za-z_\w]*$/.test(maskNonCode(doc.getText().slice(0, doc.offsetAt(position))))) {
+    const snapshot = await readCompilerSemanticSnapshot(doc, environment, doc.getText());
+    const semanticHover = compilerHoverAt(doc, position, span, resolvedSource, snapshot);
+    if (semanticHover) return semanticHover;
+  }
   const offset = doc.offsetAt(position);
   const prefix = maskNonCode(doc.getText().slice(0, offset));
   const memberPrefix = /([A-Za-z_]\w*)\s*\.\s*$/.exec(prefix);
@@ -166,6 +190,75 @@ export async function provideHoverWithImports(doc: TextDocument, position: Posit
   return provideHover(doc, position, imports.symbols);
 }
 
+function compilerHoverAt(
+  doc: TextDocument,
+  position: Position,
+  name: string,
+  sourceSymbol: SourceSymbol | undefined,
+  snapshot: Awaited<ReturnType<typeof readCompilerSemanticSnapshot>>,
+): Hover | null {
+  if (!snapshot) return null;
+  const token = sourceTokenAt(doc, position, maskNonCode(doc.getText()));
+  if (token?.name !== name) return null;
+  const prefix = maskNonCode(doc.getText().slice(0, token.start));
+  const memberContext = /([A-Za-z_]\w*)(\s*\[\s*(?:\d+|[A-Za-z_]\w*)\s*\])?\s*\.\s*$/.exec(prefix);
+  if (memberContext?.[1]) {
+    const receiver = visibleBindingsAt(sourceIndex(doc).symbols, memberContext[1], token.start)[0];
+    const receiverSymbol = receiver ? compilerSymbolAt(snapshot.symbols, receiver.name, receiver.location.range.start.line, receiver.location.range.start.character) : undefined;
+    let type = receiverSymbol?.type;
+    const indexed = Boolean(memberContext[2]);
+    for (let depth = 0; type && depth < 8; depth++) {
+      if (Array.isArray(type.members)) {
+        const member = type.members.find((candidate) => candidate.name === name);
+        if (member) return hoverMarkdown(`**${member.name}: ${member.type}**\n\nChamp résolu par le compilateur dans \`${type.display}\`.`);
+        return null;
+      }
+      if (type.underlying) type = type.underlying;
+      else if (type.kind === "pointer" && type.referent) type = type.referent;
+      else if (indexed && (type.kind === "array" || type.kind === "slice") && type.element) type = type.element;
+      else return null;
+    }
+    return null;
+  }
+  if (!sourceSymbol) return null;
+  const symbol = compilerSymbolAt(
+    snapshot.symbols,
+    sourceSymbol.name,
+    sourceSymbol.location.range.start.line,
+    sourceSymbol.location.range.start.character,
+  );
+  return symbol ? hoverForCompilerSymbol(symbol) : null;
+}
+
+function compilerSymbolAt(
+  symbols: readonly CompilerSemanticSymbol[],
+  name: string,
+  line: number,
+  character: number,
+): CompilerSemanticSymbol | undefined {
+  return symbols.find((symbol) => symbol.name === name
+    && symbol.location?.line === line
+    && symbol.location.character === character);
+}
+
+function hoverForCompilerSymbol(
+  symbol: CompilerSemanticSymbol,
+  callResult?: NonNullable<CompilerSemanticSymbol["type"]> | null,
+): Hover {
+  const type = symbol.type;
+  const callable = type?.function;
+  if (callable) {
+    const parameters = callable.parameters.map((parameter, index) => `${parameter.name ?? `arg${index + 1}`}: ${parameter.type}`).join(", ");
+    const generics = "";
+    const result = callResult?.display
+      ? `\n\nResolved call result: \`${callResult.display}\`.`
+      : "";
+    return hoverMarkdown(`**proc ${symbol.name}${generics}(${parameters}) -> ${callable.returnType}**\n\nSignature and parameter types come from the compiler’s checked semantic analysis.${result}`);
+  }
+  const detail = type?.display ? `: ${type.display}` : "";
+  return hoverMarkdown(`**${symbol.kind} ${symbol.name}${detail}**\n\nType information comes from the compiler’s checked semantic snapshot.`);
+}
+
 function hoverForSourceSymbol(symbol: SourceSymbol): Hover {
   const sections: string[] = [];
   if (symbol.role === "procedure") {
@@ -199,7 +292,10 @@ function hoverForSourceSymbol(symbol: SourceSymbol): Hover {
   return hoverMarkdown(sections.join("\n\n"));
 }
 
-function hoverForImportedSymbol(symbol: ImportedCompletionSymbol): Hover {
+function hoverForImportedSymbol(
+  symbol: ImportedCompletionSymbol,
+  resolvedCallType?: CompilerSemanticSymbol["type"],
+): Hover {
   const sections: string[] = [];
   if (symbol.procedure) {
     const procedure = symbol.procedure;
@@ -218,9 +314,54 @@ function hoverForImportedSymbol(symbol: ImportedCompletionSymbol): Hover {
     sections.push("Visibilité : publique via l’import explicite.");
   }
   if (symbol.originalName !== symbol.name) sections.push(`Alias de \`${symbol.originalName}\`.`);
+  if (resolvedCallType?.display) sections.push(`Resolved call result: \`${resolvedCallType.display}\`.`);
   if (symbol.documentation) sections.push(symbol.documentation);
   sections.push(`Module : \`${symbol.modulePath}\`.`);
   return hoverMarkdown(sections.join("\n\n"));
+}
+
+async function importedHoverTarget(
+  doc: TextDocument,
+  environment: CompletionEnvironment,
+  symbol: CompilerSemanticSymbol,
+): Promise<ImportedCompletionSymbol | undefined> {
+  const compilerPath = canonicalSemanticPath(symbol.location?.path, doc, environment);
+  if (!compilerPath) return undefined;
+  const imported = await importedCompletionModel(doc, environment);
+  const matches = imported.symbols.filter((candidate) => {
+    if (!candidate.procedure || candidate.name !== symbol.name || !candidate.location) return false;
+    try {
+      return canonicalPath(fileURLToPath(candidate.location.uri)) === compilerPath;
+    } catch {
+      return false;
+    }
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function canonicalSemanticPath(
+  sourcePath: string | null | undefined,
+  doc: TextDocument,
+  environment: CompletionEnvironment,
+): string | undefined {
+  if (!sourcePath || sourcePath === "-") return undefined;
+  let base = environment.projectRoot ?? process.cwd();
+  try {
+    if (!environment.projectRoot && doc.uri.startsWith("file:")) base = path.dirname(fileURLToPath(doc.uri));
+  } catch {
+    // Non-file documents use the active process directory.
+  }
+  return canonicalPath(path.isAbsolute(sourcePath) ? sourcePath : path.resolve(base, sourcePath));
+}
+
+function canonicalPath(value: string): string {
+  let result = path.resolve(value);
+  try {
+    result = fs.realpathSync.native(result);
+  } catch {
+    // Keep the resolved spelling when a path disappears during an editor request.
+  }
+  return process.platform === "win32" ? result.toLocaleLowerCase("en-US") : result;
 }
 
 function hoverMarkdown(value: string): Hover {

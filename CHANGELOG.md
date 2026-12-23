@@ -7,15 +7,22 @@ and adheres to [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 ### Added
-- Align the TextMate grammar, language server, project detection, snippets and fixtures with the Vitte 1.0_12.2026 compiler grammar and `vitte.toml` manifest contract.
+- Consume the compiler's one-position query for field identity, checked call/member/index result types, and loaded-module references when the selected toolchain advertises `--editor-query`. Probe support before launching cursor queries; retain snapshot/source fallback for incomplete documents or older toolchains. Refuse field rename unless checked compiler references are available. Procedure overloading remains unsupported by the language.
+- Report compiler-resolved import usage and name collisions in editor snapshots. Add safe unused-import removal, collision-free import sorting, unique-candidate add-import fixes with semantic rechecks, and Fix All composition that drops overlapping edits.
+- Add an experimental VS Code Test Explorer provider that is enabled only when the selected CLI advertises structured project-test discovery and execution. It validates source locations, bounds output, supports cancellation and treats one source file as one test.
+- Generate and verify a SHA-256 sidecar for each packaged VSIX as part of the release gate.
+- Add compiler-emitted `.vitte-map.json` files for debug builds, resolve imported-module DAP breakpoints through the map, and turn opt-in structured runtime failures into source-located DAP output events.
+- Update the compiler evidence version to `1.0_12.2026_3`, including cursor queries, import-use metadata, structured project-test discovery and source maps.
+- Align the TextMate grammar, language server, project detection, snippets and fixtures with the Vitte 1.0_12.2026_3 compiler grammar and `vitte.toml` manifest contract.
 - Generate compiler vocabulary facts and package import names from the adjacent Vitte source checkout, and fail synchronization checks when generated data is stale.
-- Add CI jobs for Linux x64/arm64, macOS x64/arm64, Windows x64/arm64 and the VS Code 1.105.0 minimum engine. Platform rows remain partial until their jobs pass.
+- Record the 2026-12-21 green packaged activation and lifecycle jobs for Linux x64/arm64, macOS x64/arm64, Windows x64/arm64 and the VS Code 1.105.0 minimum engine. The evidence covers baseline revision `4290ecd`; changes currently in this workspace still require a new CI matrix run.
 - Add command, configuration, language-server and troubleshooting references, plus contributor guidance for compiler synchronization and release validation.
 
 ### Changed
 - Remove obsolete syntax diagnostics, unsupported benchmark report assumptions, legacy language-service code and stale test fixtures; document unavailable or source-derived behavior explicitly.
 - Build module graphs from current `#import` declarations and escape file-derived labels before rendering them in the VS Code webview.
 - Validate a separately named temporary VSIX through manifest checks and an isolated install/update/rollback/activation/uninstall smoke test.
+- Add VSIX smoke coverage for Unicode and multi-root workspaces, plus semantic webview, keyboard-focus and forced-colors accessibility checks.
 
 ### Fixed
 - Retry the extension-host rename assertion while the language server is completing startup, without weakening its expected workspace edit.

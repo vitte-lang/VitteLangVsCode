@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 
 type Logger = (message: string) => void;
 
-interface SuggestionState {
+export interface SuggestionState {
   cInput: string;
   outputVitte: string;
   history: { title: string; output: string; ts: number }[];
@@ -113,7 +113,7 @@ function createConverterSession(webview: vscode.Webview, title: string, log?: Lo
   };
   const update = () => {
     try {
-      webview.html = getHtml(state, title);
+      webview.html = renderSuggestionsHtml(state, title);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       log?.(`Webview render error: ${message}`);
@@ -204,7 +204,7 @@ export function openSuggestionsPanel(
   context.subscriptions.push(panel);
 }
 
-function getHtml(state: SuggestionState, title: string): string {
+export function renderSuggestionsHtml(state: SuggestionState, title: string): string {
   const cInput = escapeHtml(state.cInput);
   const outputVitte = escapeHtml(state.outputVitte);
   const history = state.history
@@ -212,7 +212,7 @@ function getHtml(state: SuggestionState, title: string): string {
       const when = new Date(entry.ts).toLocaleTimeString();
       const entryPrompt = escapeHtml(entry.title || "Prompt");
       const entryOutput = escapeHtml(entry.output || "");
-      return `<div class="bubble">\n  <div class="bubble-header">${entryPrompt} <span class="time">${when}</span></div>\n  <pre>${entryOutput}</pre>\n</div>`;
+      return `<li class="bubble"><div class="bubble-header">${entryPrompt} <span class="time">${when}</span></div><pre>${entryOutput}</pre></li>`;
     })
     .join("");
   return `<!doctype html>
@@ -222,41 +222,50 @@ function getHtml(state: SuggestionState, title: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
   :root { color-scheme: light dark; }
-  body { font-family: -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif; padding: 12px; }
-  h3 { margin: 0 0 8px; }
-  textarea { width: 100%; box-sizing: border-box; min-height: 160px; }
+  body { font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif); padding: 12px; color:var(--vscode-foreground); background:var(--vscode-editor-background); }
+  h1 { margin: 0 0 8px; font-size:1.2em; }
+  h2 { margin: 12px 0 6px; font-size:1.05em; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 160px; color:var(--vscode-input-foreground); background:var(--vscode-input-background); border:1px solid var(--vscode-input-border,var(--vscode-panel-border)); }
+  select,button { color:var(--vscode-button-secondaryForeground); background:var(--vscode-button-secondaryBackground); border:1px solid var(--vscode-button-border,var(--vscode-panel-border)); }
   .row { display: flex; gap: 8px; margin-top: 8px; }
-  button { flex: 1; padding: 6px 10px; }
-  pre { white-space: pre-wrap; background: rgba(127,127,127,0.15); padding: 8px; border-radius: 6px; margin: 0; }
-  .bubble { border: 1px solid rgba(127,127,127,0.35); border-radius: 8px; padding: 8px; margin-top: 8px; }
+  button { flex: 1; padding: 6px 10px; min-height:32px; cursor:pointer; }
+  button:hover { background:var(--vscode-button-secondaryHoverBackground,var(--vscode-button-hoverBackground)); }
+  :focus-visible { outline:2px solid var(--vscode-focusBorder); outline-offset:2px; }
+  pre { white-space: pre-wrap; color:var(--vscode-editor-foreground); background:var(--vscode-textCodeBlock-background,var(--vscode-editor-background)); border:1px solid var(--vscode-panel-border); padding: 8px; border-radius: 6px; margin: 0; }
+  .history { list-style:none; margin:0; padding:0; }
+  .bubble { border: 1px solid var(--vscode-panel-border); border-radius: 8px; padding: 8px; margin-top: 8px; }
   .bubble-header { font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
   .time { font-weight: 400; opacity: 0.7; font-size: 11px; }
   .muted { opacity: 0.7; font-size: 12px; }
+  @media(forced-colors:active) { body,textarea,pre { forced-color-adjust:auto; background:Canvas; color:CanvasText; border-color:CanvasText; } button,select { border:1px solid ButtonText; } :focus-visible { outline-color:Highlight; } }
 </style>
 </head>
 <body>
-  <h3>${escapeHtml(title)}</h3>
+  <main aria-labelledby="converter-title">
+  <h1 id="converter-title">${escapeHtml(title)}</h1>
   <div class="muted">Paste C/C++ code for a conservative preview. Unsupported statements become Vitte comments marked TODO.</div>
-  <label>C / C++ input</label>
+  <label for="c-input">C / C++ input</label>
   <textarea id="c-input" placeholder="Paste C or C++ code here">${cInput}</textarea>
   <div class="row">
-    <select id="c-flavor">
+    <label for="c-flavor">Input language</label>
+    <select id="c-flavor" aria-label="Input language">
       <option value="cpp">C++</option>
       <option value="c">C</option>
     </select>
-    <button id="convert">Convert to Vitte</button>
+    <button type="button" id="convert">Convert to Vitte</button>
   </div>
   <div class="row">
-    <button id="insert">Insert Vitte</button>
-    <button id="copy">Copy Vitte</button>
-    <button id="clear">Clear</button>
+    <button type="button" id="insert">Insert Vitte</button>
+    <button type="button" id="copy">Copy Vitte</button>
+    <button type="button" id="clear">Clear</button>
   </div>
-  <label style="margin-top:8px; display:block;">Vitte output</label>
-  <pre id="out-vitte">${outputVitte || "(no Vitte output yet)"}</pre>
-  <div style="margin-top:10px;">
-    <label>History</label>
-    ${history || `<div class="muted">(no history yet)</div>`}
-  </div>
+  <h2 id="output-title">Vitte output</h2>
+  <pre id="out-vitte" role="region" aria-labelledby="output-title" aria-live="polite" tabindex="0">${outputVitte || "(no Vitte output yet)"}</pre>
+  <section aria-labelledby="history-title" style="margin-top:10px;">
+    <h2 id="history-title">History</h2>
+    <ol class="history" aria-label="Conversion history">${history || `<li class="muted">(no history yet)</li>`}</ol>
+  </section>
+  </main>
 
 <script>
   const vscode = acquireVsCodeApi();

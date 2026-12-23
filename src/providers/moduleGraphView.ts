@@ -105,11 +105,11 @@ class ModuleGraphProvider implements vscode.WebviewViewProvider {
   async refresh(): Promise<void> {
     if (!this.view) return;
     const data = await buildGraph();
-    this.view.webview.html = html(data);
+    this.view.webview.html = renderModuleGraphHtml(data);
   }
 }
 
-function html(data: GraphData): string {
+export function renderModuleGraphHtml(data: GraphData): string {
   const payload = JSON.stringify(data).replace(/[<>&\u2028\u2029]/g, (character) => ({
     "<": "\\u003c", ">": "\\u003e", "&": "\\u0026", "\u2028": "\\u2028", "\u2029": "\\u2029",
   })[character] ?? character);
@@ -118,14 +118,34 @@ function html(data: GraphData): string {
 <head>
   <meta charset="utf-8"/>
   <style>
-    body { font-family: var(--vscode-font-family); margin:0; padding:8px; }
+    body { font-family: var(--vscode-font-family); margin:0; padding:8px; color:var(--vscode-foreground); background:var(--vscode-sideBar-background); }
     .toolbar { display:flex; gap:8px; align-items:center; margin-bottom:6px; flex-wrap: wrap; }
     .toolbar input[type="text"] { min-width: 180px; }
     .hint { opacity:.8; font-size:12px; }
+    :focus-visible { outline:2px solid var(--vscode-focusBorder); outline-offset:2px; }
+    button,input { color:var(--vscode-input-foreground); background:var(--vscode-input-background); border:1px solid var(--vscode-input-border,var(--vscode-panel-border)); min-height:28px; }
+    button { padding:4px 8px; cursor:pointer; }
     svg { width:100%; height:460px; border:1px solid var(--vscode-panel-border); border-radius:6px; background: var(--vscode-editor-background); }
-    .edge { stroke: var(--vscode-editorLineNumber-foreground); stroke-opacity:.45; stroke-width:1.4; }
+    .edge { stroke: var(--vscode-editorLineNumber-foreground); stroke-opacity:.7; stroke-width:1.5; }
     .node { cursor:pointer; }
     .label { font-size:10px; fill: var(--vscode-editor-foreground); pointer-events:none; }
+    .node circle { fill:var(--vscode-charts-blue,#7aa2f7); stroke:var(--vscode-contrastBorder,var(--vscode-editor-foreground)); stroke-width:1.5; }
+    .node.has-errors circle { fill:var(--vscode-errorForeground,#d9534f); }
+    .node.is-focus circle { stroke:var(--vscode-focusBorder); stroke-width:3; }
+    details { margin:8px 0; }
+    details summary { cursor:pointer; padding:3px; }
+    #moduleList { padding-left:20px; }
+    #moduleList button { width:100%; text-align:left; margin:2px 0; }
+    #graphStatus { font-size:12px; color:var(--vscode-descriptionForeground); }
+    @media(forced-colors:active) {
+      body,svg { forced-color-adjust:auto; }
+      .edge { stroke:CanvasText; stroke-opacity:1; }
+      .node circle,.node.has-errors circle { fill:Canvas; stroke:CanvasText; }
+      .node.is-focus circle { stroke:Highlight; stroke-width:3; }
+      .label { fill:CanvasText; }
+      button,input { border:1px solid ButtonText; }
+      :focus-visible { outline-color:Highlight; }
+    }
   </style>
 </head>
 <body>
@@ -133,10 +153,15 @@ function html(data: GraphData): string {
     <label>Module path <input id="packageFilter" type="text" placeholder="io/descriptor or app/core"/></label>
     <label><input id="errorsOnly" type="checkbox"/> errors only</label>
     <label><input id="orphansOnly" type="checkbox"/> orphans only</label>
-    <button id="focusActive">focus active module</button>
+    <button type="button" id="focusActive">Focus active module</button>
   </div>
-  <div class="hint">Click node to open module. Red = module with diagnostics.</div>
-  <svg id="g" viewBox="0 0 1000 460"></svg>
+  <div class="hint">Select a graph node to open a module. Modules with diagnostics are also marked in the accessible module list.</div>
+  <div id="graphStatus" role="status" aria-live="polite"></div>
+  <details>
+    <summary>Browse modules by keyboard</summary>
+    <ul id="moduleList" aria-label="Modules in this workspace"></ul>
+  </details>
+  <svg id="g" viewBox="0 0 1000 460" aria-hidden="true" focusable="false"></svg>
   <script>
     const vscode = acquireVsCodeApi();
     const raw = ${payload};
@@ -145,6 +170,8 @@ function html(data: GraphData): string {
     const errorsOnly = document.getElementById("errorsOnly");
     const orphansOnly = document.getElementById("orphansOnly");
     const focusBtn = document.getElementById("focusActive");
+    const moduleList = document.getElementById("moduleList");
+    const graphStatus = document.getElementById("graphStatus");
 
     const W = 1000, H = 460;
     const state = {
@@ -220,14 +247,26 @@ function html(data: GraphData): string {
       const nodesSvg = f.nodes.map(n => {
         const focus = state.focus && n.id === state.focus;
         const r = focus ? 8 : 6;
-        const fill = n.errors > 0 ? "#d9534f" : (focus ? "#5bc0de" : "#7aa2f7");
         const safeId = String(n.id).replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[character]));
-        return '<g class="node" data-id="'+safeId+'">'+
-          '<circle cx="'+n.x+'" cy="'+n.y+'" r="'+r+'" fill="'+fill+'"/>'+
+        return '<g class="node'+(n.errors > 0 ? ' has-errors' : '')+(focus ? ' is-focus' : '')+'" data-id="'+safeId+'">'+
+          '<circle cx="'+n.x+'" cy="'+n.y+'" r="'+r+'"/>'+
           '<text class="label" x="'+(n.x+8)+'" y="'+(n.y+3)+'">'+safeId+'</text>'+
           '</g>';
       }).join("");
       svg.innerHTML = edgesSvg + nodesSvg;
+      if (moduleList) {
+        moduleList.innerHTML = f.nodes.map(n => {
+          const label = String(n.file || n.id)+'; '+n.errors+' diagnostics';
+          const escaped = label.replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[character]));
+          const id = String(n.id).replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[character]));
+          return '<li><button type="button" data-open-module="'+id+'" aria-label="'+escaped+'">'+escaped+'</button></li>';
+        }).join("") || '<li>No modules match the current filters.</li>';
+        moduleList.querySelectorAll("button[data-open-module]").forEach(button => button.addEventListener("click", () => {
+          const id = button.getAttribute("data-open-module");
+          if (id) vscode.postMessage({ type: "open", module: id });
+        }));
+      }
+      if (graphStatus) graphStatus.textContent = f.nodes.length+' modules shown; '+f.edges.length+' imports shown.';
       svg.querySelectorAll(".node").forEach(el => {
         el.addEventListener("click", () => {
           const id = el.getAttribute("data-id");

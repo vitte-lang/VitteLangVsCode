@@ -18,6 +18,7 @@ import * as cp from "node:child_process";
 import * as vscode from "vscode";
 import { PlaygroundPanel } from "./providers/playgroundPanel";
 import { registerBuildTasks } from "./tasks/buildTasks";
+import { registerTestExplorer } from "./testing/testExplorer";
 import { registerBenchTasks } from "./tasks/benchTasks";
 import {
   clearRuntimeLocatorCache,
@@ -2279,6 +2280,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   registerDebugFactory(context);
   registerRuntimeLocatorCommand(context, output);
   registerBuildTasks(context);
+  registerTestExplorer(context);
   registerBenchTasks(context);
   registerQuickActions(context);
   registerProjectAssistant(context, output, () => client, () => Date.now() - activationStartedAt);
@@ -2866,10 +2868,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
           action: "format",
         },
         {
-          label: "Organize imports (unavailable)",
-          description: "Import usage and candidate uniqueness are not compiler-resolved.",
-          detail: "No imports will be changed. See Vitte: Show Capabilities.",
+          label: "Organize imports (compiler-verified)",
+          description: "Sort only unambiguous resolved import groups and remove imports the compiler proves unused.",
+          detail: "Invalid source or ambiguous imports are left unchanged.",
           action: "organizeImports",
+        },
+        {
+          label: "Fix all available safe diagnostics",
+          description: "Apply unique compiler-proven fixes, safe import cleanup and non-overlapping whitespace fixes.",
+          action: "fixAll",
         },
         {
           label: "Show Vitte capabilities",
@@ -4280,21 +4287,96 @@ async function runBuiltinAction(action: string): Promise<void> {
       await vscode.commands.executeCommand("editor.action.formatDocument");
       return;
     case "organizeImports":
-      void vscode.window.showInformationMessage(
-        "Organize imports and remove-unused-import actions are unavailable until Vitte can prove symbol usage and a unique import destination. No edits were applied.",
-        "Show Capabilities",
-      ).then(pick => pick === "Show Capabilities" ? vscode.commands.executeCommand("vitte.showCapabilities") : undefined);
+      try {
+        const document = editor.document;
+        const end = document.lineAt(Math.max(0, document.lineCount - 1)).range.end;
+        const actions = await vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+          "vscode.executeCodeActionProvider",
+          document.uri,
+          new vscode.Range(new vscode.Position(0, 0), end),
+          { diagnostics: vscode.languages.getDiagnostics(document.uri), only: vscode.CodeActionKind.SourceOrganizeImports },
+        );
+        const organize = actions?.find((candidate): candidate is vscode.CodeAction =>
+          candidate instanceof vscode.CodeAction && candidate.kind?.value === vscode.CodeActionKind.SourceOrganizeImports.value);
+        if (!organize?.edit) {
+          void vscode.window.showInformationMessage("The compiler could not prove a safe import organization for this file.");
+          return;
+        }
+        const applied = await vscode.workspace.applyEdit(organize.edit);
+        if (!applied) void vscode.window.showWarningMessage("VS Code could not apply the Vitte import organization edit.");
+      } catch (error) {
+        void vscode.window.showWarningMessage(`Vitte import organization could not be completed: ${String(error)}`);
+      }
       return;
     case "fixAll":
-      void vscode.window.showInformationMessage(
-        "Vitte has no safe fix-all action. Apply only the individual compiler-marked machine-applicable fixes shown for each diagnostic.",
-        "Show Capabilities",
-      ).then(pick => pick === "Show Capabilities" ? vscode.commands.executeCommand("vitte.showCapabilities") : undefined);
+      try {
+        const document = editor.document;
+        const end = document.lineAt(Math.max(0, document.lineCount - 1)).range.end;
+        const diagnostics = vscode.languages.getDiagnostics(document.uri);
+        const actions = await vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+          "vscode.executeCodeActionProvider",
+          document.uri,
+          new vscode.Range(new vscode.Position(0, 0), end),
+          { diagnostics, only: vscode.CodeActionKind.SourceFixAll.append("vitte") },
+        );
+        const fixes = actions?.filter((candidate): candidate is vscode.CodeAction =>
+          candidate instanceof vscode.CodeAction && candidate.kind?.value === "source.fixAll.vitte" && Boolean(candidate.edit)) ?? [];
+        const edits = mergeSafeFixAllEdits(document, fixes);
+        if (edits.length === 0) {
+          void vscode.window.showInformationMessage("No safe Vitte diagnostic fixes are available in this file.");
+          return;
+        }
+        const combined = new vscode.WorkspaceEdit();
+        for (const edit of edits) combined.replace(document.uri, edit.range, edit.newText);
+        const applied = await vscode.workspace.applyEdit(combined);
+        if (!applied) void vscode.window.showWarningMessage("VS Code could not apply the Vitte fix-all edit.");
+      } catch (error) {
+        void vscode.window.showWarningMessage(`Vitte fix-all could not be completed: ${String(error)}`);
+      }
       return;
     default:
       void vscode.window.showWarningMessage(`Action inconnue: ${action}`);
       return;
   }
+}
+
+function mergeSafeFixAllEdits(
+  document: vscode.TextDocument,
+  actions: readonly vscode.CodeAction[],
+): { range: vscode.Range; newText: string }[] {
+  const unique = new Map<string, { range: vscode.Range; newText: string }>();
+  for (const action of actions) {
+    for (const edit of action.edit?.get(document.uri) ?? []) {
+      const start = document.offsetAt(edit.range.start);
+      const end = document.offsetAt(edit.range.end);
+      const key = `${start}:${end}:${edit.newText}`;
+      unique.set(key, { range: edit.range, newText: edit.newText });
+    }
+  }
+  const candidates = Array.from(unique.values()).sort((left, right) =>
+    document.offsetAt(left.range.start) - document.offsetAt(right.range.start)
+    || document.offsetAt(left.range.end) - document.offsetAt(right.range.end));
+  const overlaps = (left: vscode.Range, right: vscode.Range): boolean => {
+    const leftStart = document.offsetAt(left.start);
+    const leftEnd = document.offsetAt(left.end);
+    const rightStart = document.offsetAt(right.start);
+    const rightEnd = document.offsetAt(right.end);
+    if (leftStart === leftEnd && rightStart === rightEnd) return leftStart === rightStart;
+    if (leftStart === leftEnd) return leftStart >= rightStart && leftStart <= rightEnd;
+    if (rightStart === rightEnd) return rightStart >= leftStart && rightStart <= leftEnd;
+    return leftStart < rightEnd && rightStart < leftEnd;
+  };
+  const conflicted = new Set<number>();
+  for (let left = 0; left < candidates.length; left += 1) {
+    for (let right = left + 1; right < candidates.length; right += 1) {
+      if (overlaps(candidates[left]!.range, candidates[right]!.range)) {
+        conflicted.add(left);
+        conflicted.add(right);
+      }
+    }
+  }
+  const accepted = candidates.filter((_candidate, index) => !conflicted.has(index));
+  return accepted;
 }
 
 function showOfflineNoop(action: string): void {

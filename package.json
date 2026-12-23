@@ -7,12 +7,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/vitte-lang/vitte.git",
-    "directory": "vscode/VitteLangVsCode-main"
+    "url": "https://github.com/vitte-lang/VitteLangVsCode.git"
   },
-  "homepage": "https://github.com/vitte-lang/vitte/tree/main/vscode/VitteLangVsCode-main",
+  "homepage": "https://github.com/vitte-lang/VitteLangVsCode",
   "bugs": {
-    "url": "https://github.com/vitte-lang/vitte/issues"
+    "url": "https://github.com/vitte-lang/VitteLangVsCode/issues"
   },
   "engines": {
     "vscode": "^1.105.0"
@@ -179,7 +178,7 @@
               },
               "sourceMaps": {
                 "type": "boolean",
-                "default": false
+                "default": true
               }
             }
           },
@@ -338,11 +337,11 @@
       },
       {
         "command": "vitte.organizeImports",
-        "title": "Vitte: Organize Imports (Unavailable)"
+        "title": "Vitte: Organize Imports"
       },
       {
         "command": "vitte.fixAll",
-        "title": "Vitte: Fix All (Unavailable)"
+        "title": "Vitte: Fix All Safe Diagnostics"
       },
       {
         "command": "vitte.renameSymbol",
@@ -474,7 +473,7 @@
       },
       {
         "command": "vitte.testCurrent",
-        "title": "Vitte: Test Current File (unavailable)",
+        "title": "Vitte: Test Current File",
         "category": "Vitte"
       },
       {
@@ -494,7 +493,7 @@
       },
       {
         "command": "vitte.runTests",
-        "title": "Vitte: Run Compiler Repository Tests",
+        "title": "Vitte: Run All Tests in Test Explorer",
         "category": "Vitte"
       },
       {
@@ -2588,9 +2587,10 @@
     "compile": "npm run build",
     "lint": "eslint .",
     "package": "vsce package",
-    "vsix": "vsce package -o vitte-studio.vsix",
+    "vsix": "vsce package -o vitte-studio.vsix && node ./scripts/vsix-sha256.mjs",
     "vsix:verify": "vsce ls",
     "vsix:verify-artifact": "node ./scripts/verify-vsix.mjs",
+    "vsix:verify-checksum": "node ./scripts/vsix-sha256.mjs --verify",
     "vsix:smoke": "node ./scripts/vsix-smoke.mjs",
     "publish": "vsce publish",
     "prepack": "npm run build",
@@ -2600,12 +2600,14 @@
     "ci:release-gate": "node ./scripts/release-gate.mjs",
     "clean": "rimraf out server/out server/tsconfig.tsbuildinfo dist",
     "audit:fix": "npm audit fix",
-    "test": "npm run check:imports-sync && npm run check:language-sync && npm run build && npm run check:manifest && node ./scripts/run-unit-tests.mjs && node ./out/test/runTest.js",
+    "test": "npm run check:readme-sync && npm run check:imports-sync && npm run check:language-sync && npm run build && npm run check:manifest && node ./scripts/run-unit-tests.mjs && node ./out/test/runTest.js",
     "generate:imports": "node ./scripts/generate-vitte-imports.mjs",
     "generate:language-facts": "node ./scripts/generate-vitte-language-facts.mjs",
     "check:imports-sync": "node ./scripts/check-vitte-imports-sync.mjs",
     "check:language-sync": "node ./scripts/check-vitte-language-sync.mjs",
     "check:manifest": "node ./scripts/check-extension-manifest.mjs",
+    "generate:readme": "node ./scripts/sync-readme.mjs --write",
+    "check:readme-sync": "node ./scripts/sync-readme.mjs --check",
     "test:unit": "npm run build && node ./scripts/run-unit-tests.mjs"
   },
   "dependencies": {

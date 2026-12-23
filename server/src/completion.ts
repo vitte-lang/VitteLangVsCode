@@ -7,6 +7,7 @@ import {
 } from "vscode-languageserver/node";
 import type {
   CompletionItem,
+  CancellationToken,
   MarkupContent,
   Position,
   TextEdit,
@@ -19,7 +20,7 @@ import {
   PRIMITIVE_TYPES,
 } from "./languageFacts.js";
 import { parseCompletionModel, type ProcedureSymbol, type TypeSymbol } from "./completionModel.js";
-import { compilerMembersForBinding, readCompilerSemanticSnapshot, sanitizeMemberCompletionSource } from "./compilerSemantic.js";
+import { compilerMembersForBinding, compilerMembersForType, readCompilerSemanticQuery, readCompilerSemanticSnapshot, sanitizeMemberCompletionSource } from "./compilerSemantic.js";
 import { COMPILER_BUILTINS } from "./callableFacts.js";
 import { getKeywordDocumentation, keywordDocumentationMarkdown } from "./keywordDocs.js";
 import {
@@ -87,6 +88,7 @@ export async function provideCompletions(
   doc: TextDocument,
   position: Position,
   environment: CompletionEnvironment = {},
+  token?: CancellationToken,
 ): Promise<CompletionItem[]> {
   const text = doc.getText();
   const offset = doc.offsetAt(position);
@@ -123,13 +125,29 @@ export async function provideCompletions(
   const items: CompletionItem[] = [];
 
   if (site.context === "member") {
-    const binding = model.bindings.find((candidate) => candidate.name === site.receiver);
+    const simpleReceiver = site.receiver?.match(/^([A-Za-z_]\w*)(?:\s*\[[^\]]+\])?$/);
+    const receiverBase = simpleReceiver?.[1];
+    const indexedReceiver = Boolean(site.receiver?.includes("["));
+    const binding = receiverBase ? model.bindings.find((candidate) => candidate.name === receiverBase) : undefined;
     let compilerResolved: { owner: string; members: { name: string; type: string }[] } | undefined;
-    if (binding && site.receiver) {
+    if (site.receiver) {
       const sanitizedSource = sanitizeMemberCompletionSource(doc, position, site.receiver, current.range.end);
       if (sanitizedSource !== undefined) {
-        const snapshot = await readCompilerSemanticSnapshot(doc, environment, sanitizedSource);
-        compilerResolved = compilerMembersForBinding(snapshot, binding.name, doc.positionAt(binding.start).line);
+        const receiverStart = linePrefix.lastIndexOf(`${site.receiver}.`);
+        const lineStart = doc.offsetAt({ line: position.line, character: 0 });
+        const queryPosition = receiverStart >= 0
+          ? doc.positionAt(lineStart + receiverStart)
+          : position;
+        const query = await readCompilerSemanticQuery(doc, environment, queryPosition, token, sanitizedSource);
+        compilerResolved = compilerMembersForType(
+          query?.expression?.type ?? query?.symbol?.type,
+          !query?.expression && indexedReceiver,
+        );
+        if (!compilerResolved && binding && !token?.isCancellationRequested) {
+          const declarationPosition = doc.positionAt(binding.start);
+          const snapshot = await readCompilerSemanticSnapshot(doc, environment, sanitizedSource);
+          compilerResolved = compilerMembersForBinding(snapshot, binding.name, declarationPosition.line, indexedReceiver);
+        }
       }
     }
     const receiverType = normalizeTypeName(binding?.type);
@@ -317,7 +335,7 @@ export function triggerCharacters(): string[] {
 }
 
 function completionSite(linePrefix: string): CompletionSite {
-  const member = /([A-Za-z_]\w*)\.\s*[A-Za-z_\w]*$/.exec(linePrefix);
+  const member = /([A-Za-z_]\w*(?:\s*(?:\([^()]*\)|\[[^\[\]]*\]|\.[A-Za-z_]\w*))*)\.\s*[A-Za-z_\w]*$/.exec(linePrefix);
   if (member?.[1]) return { context: "member", receiver: member[1] };
   if (isTypePosition(linePrefix)) return { context: "type" };
   return { context: "code" };

@@ -409,12 +409,23 @@ async function runExtensionBench(
   clientGetter: () => LanguageClient | undefined,
   output: vscode.OutputChannel,
   activationMs?: number,
+  targetUri?: vscode.Uri,
+  targetPosition?: vscode.Position,
 ): Promise<void> {
   if (!(await requireTrustedWorkspace('running the extension benchmark'))) return;
-  const editor = vscode.window.activeTextEditor;
+  const editor = targetUri
+    ? vscode.window.visibleTextEditors.find((candidate) => candidate.document.uri.toString() === targetUri.toString())
+    : vscode.window.activeTextEditor;
+  const document = editor?.document ?? (targetUri ? await vscode.workspace.openTextDocument(targetUri) : undefined);
   const mem = process.memoryUsage();
   const sample: Record<string, unknown> = {
+    schemaVersion: 2,
     ts: new Date().toISOString(),
+    vscodeVersion: vscode.version,
+    platform: process.platform,
+    architecture: process.arch,
+    nodeVersion: process.version,
+    workspaceFolderCount: vscode.workspace.workspaceFolders?.length ?? 0,
     activationMs: activationMs ?? null,
     rssMB: Number((mem.rss / (1024 * 1024)).toFixed(2)),
     heapUsedMB: Number((mem.heapUsed / (1024 * 1024)).toFixed(2)),
@@ -424,6 +435,7 @@ async function runExtensionBench(
   if (client) {
     const p0 = Date.now();
     try {
+      await client.sendRequest("vitte/metrics.reset");
       await client.sendRequest("vitte/ping");
       sample.pingMs = Date.now() - p0;
     } catch (err) {
@@ -431,21 +443,61 @@ async function runExtensionBench(
     }
   }
 
-  if (editor) {
-    const pos = editor.selection.active;
-    const latencies: number[] = [];
-    for (let i = 0; i < 5; i++) {
-      const t = Date.now();
-      try {
-        await vscode.commands.executeCommand("vscode.executeCompletionItemProvider", editor.document.uri, pos, ".");
-        latencies.push(Date.now() - t);
-      } catch {
-        // ignore
+  if (document) {
+    const pos = targetPosition ?? editor?.selection.active ?? new vscode.Position(0, 0);
+    sample.documentLineCount = document.lineCount;
+    sample.documentCharacterCount = document.getText().length;
+    try {
+      const runtime = await locateVitteRuntime(undefined, document.uri);
+      sample.compilerVersion = runtime.versions?.cli ?? null;
+      sample.compilerAvailable = runtime.found;
+    } catch (error) {
+      sample.compilerVersion = null;
+      sample.compilerAvailable = false;
+      sample.compilerProbeError = error instanceof Error ? error.message : String(error);
+    }
+    const requests: Record<string, () => Thenable<unknown>> = {
+      completion: () => vscode.commands.executeCommand("vscode.executeCompletionItemProvider", document.uri, pos, "."),
+      hover: () => vscode.commands.executeCommand("vscode.executeHoverProvider", document.uri, pos),
+      definition: () => vscode.commands.executeCommand("vscode.executeDefinitionProvider", document.uri, pos),
+    };
+    for (const [name, request] of Object.entries(requests)) {
+      for (let warmup = 0; warmup < 5; warmup++) {
+        try { await request(); }
+        catch { /* a failed warm-up is excluded from latency measurements */ }
+      }
+      const latencies: number[] = [];
+      let errors = 0;
+      for (let iteration = 0; iteration < 100; iteration++) {
+        const startedAt = process.hrtime.bigint();
+        try {
+          await request();
+          latencies.push(Number(process.hrtime.bigint() - startedAt) / 1_000_000);
+        } catch {
+          errors++;
+        }
+      }
+      sample[`${name}Samples`] = latencies.length;
+      sample[`${name}Errors`] = errors;
+      if (latencies.length > 0) {
+        const ordered = [...latencies].sort((left, right) => left - right);
+        sample[`${name}AvgMs`] = Number((latencies.reduce((sum, value) => sum + value, 0) / latencies.length).toFixed(2));
+        sample[`${name}P50Ms`] = Number(percentileLatency(ordered, 50).toFixed(2));
+        sample[`${name}P95Ms`] = Number(percentileLatency(ordered, 95).toFixed(2));
+        sample[`${name}MaxMs`] = Number(ordered[ordered.length - 1]?.toFixed(2) ?? 0);
       }
     }
-    if (latencies.length > 0) {
-      sample.completionAvgMs = Number((latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(2));
-      sample.completionMaxMs = Math.max(...latencies);
+    if (client) {
+      try {
+        const metrics = await client.sendRequest<{ name: string; p95Ms?: number; averageMs?: number }[]>("vitte/metrics");
+        const byName = new Map(metrics.map((metric) => [metric.name, metric]));
+        for (const name of ["completion", "hover", "definition"]) {
+          const metric = byName.get(name);
+          if (metric) sample[`${name}ServerP95Ms`] = metric.p95Ms ?? metric.averageMs ?? null;
+        }
+      } catch (error) {
+        sample.serverMetricError = error instanceof Error ? error.message : String(error);
+      }
     }
   }
 
@@ -456,6 +508,12 @@ async function runExtensionBench(
   await ensureDir(path.dirname(outFile));
   await fs.writeFile(outFile, `${JSON.stringify(sample, null, 2)}\n`, "utf8");
   void vscode.window.showInformationMessage(`Vitte bench saved: ${outFile}`);
+}
+
+function percentileLatency(sortedSamples: readonly number[], percentile: number): number {
+  if (sortedSamples.length === 0) return 0;
+  const index = Math.max(0, Math.ceil(sortedSamples.length * percentile / 100) - 1);
+  return sortedSamples[Math.min(index, sortedSamples.length - 1)] ?? 0;
 }
 
 export function registerProjectAssistant(
@@ -495,8 +553,8 @@ export function registerProjectAssistant(
       const t = String(tool ?? "").toLowerCase();
       if (t === "check") await runDoctor(output, t);
     }),
-    vscode.commands.registerCommand("vitte.benchExtensionCi", async () => {
-      await runExtensionBench(getClient, output, getActivationMs());
+    vscode.commands.registerCommand("vitte.benchExtensionCi", async (targetUri?: vscode.Uri, targetPosition?: vscode.Position) => {
+      await runExtensionBench(getClient, output, getActivationMs(), targetUri, targetPosition);
     }),
   );
 }
