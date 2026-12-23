@@ -2,9 +2,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vscode = require("vscode");
+const mochaModule = require("mocha");
+const Mocha = mochaModule.Mocha ?? mochaModule.default ?? mochaModule;
 
 exports.run = async function run() {
-  const mocha = new (require("mocha"))({ ui: "tdd", timeout: 90000 });
+  const mocha = new Mocha({ ui: "tdd", timeout: 90000 });
   mocha.suite.emit("pre-require", global, "vsix-smoke.test.js", mocha);
 
   suite("Installed Vitte VSIX", () => {
