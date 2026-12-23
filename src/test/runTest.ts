@@ -99,6 +99,7 @@ async function main(): Promise<void> {
   const testDataRoot = path.join(extensionDevelopmentPath, ".vscode-test");
   await fs.mkdir(testDataRoot, { recursive: true });
   const hostProjectPath = await fs.mkdtemp(path.join(os.tmpdir(), "vitte editor é project "));
+  const peerProjectPath = await fs.mkdtemp(path.join(os.tmpdir(), "vitte editor peer "));
   const hostCompilerPath = process.env.VITTE_COMPILER ?? await findCompilerOnPath() ?? process.execPath;
   const hostSourcePath = path.join(hostProjectPath, "src", "main.vit");
   const hostSettingsPath = path.join(hostProjectPath, ".vscode", "settings.json");
@@ -114,7 +115,7 @@ async function main(): Promise<void> {
   await fs.writeFile(workspaceFile, JSON.stringify({
     folders: [
       { path: hostProjectPath },
-      { path: extensionDevelopmentPath },
+      { path: peerProjectPath },
     ],
   }, null, 2) + "\n", "utf8");
 
@@ -145,6 +146,7 @@ async function main(): Promise<void> {
     });
   } finally {
     await removeTestPath(hostProjectPath);
+    await removeTestPath(peerProjectPath);
     await removeTestPath(workspaceFile);
     await removeTestPath(testUserData);
     await removeTestPath(testExtensions);
