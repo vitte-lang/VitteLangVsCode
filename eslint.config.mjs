@@ -6,6 +6,7 @@ export default tseslint.config(
       'out/**',
       'server/out/**',
       'dist/**',
+      'vitte-source/**',
       '.vscode-test/**',
       'node_modules/**',
       '**/*.d.ts'
