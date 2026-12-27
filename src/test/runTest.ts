@@ -126,6 +126,7 @@ async function main(): Promise<void> {
       launchArgs: [workspaceFile, `--user-data-dir=${testUserData}`, `--extensions-dir=${testExtensions}`, "--new-window"],
       extensionTestsEnv: {
         VSCODE_TESTING: "1",
+        VITTE_TEST_NO_SYSTEM_DISCOVERY: "1",
         VITTE_HOST_TEST_FOLDER: hostProjectPath,
         VITTE_HOST_TEST_COMPILER: hostCompilerPath,
         ...(process.env.VITTE_COMPILER ? { VITTE_COMPILER: process.env.VITTE_COMPILER } : {}),
