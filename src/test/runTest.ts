@@ -4,7 +4,6 @@
 
 import * as path from "node:path";
 import * as os from "node:os";
-import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import { downloadAndUnzipVSCode, runTests } from "@vscode/test-electron";
 
@@ -33,25 +32,6 @@ async function removeTestPath(target: string): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
     }
   }
-}
-
-async function findCompilerOnPath(): Promise<string | undefined> {
-  const executableNames = process.platform === "win32"
-    ? ["vittec.exe", "vittec.cmd", "vittec.bat", "vittec"]
-    : ["vittec"];
-  for (const directory of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
-    for (const executableName of executableNames) {
-      const candidate = path.join(directory, executableName);
-      try {
-        const info = await fs.stat(candidate);
-        await fs.access(candidate, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
-        if (info.isFile()) return candidate;
-      } catch {
-        // Continue through PATH; the host tests retain their unavailable-toolchain fallback.
-      }
-    }
-  }
-  return undefined;
 }
 
 function configureTestFilter(args: readonly string[]): void {
@@ -100,7 +80,9 @@ async function main(): Promise<void> {
   await fs.mkdir(testDataRoot, { recursive: true });
   const hostProjectPath = await fs.mkdtemp(path.join(os.tmpdir(), "vitte editor é project "));
   const peerProjectPath = await fs.mkdtemp(path.join(os.tmpdir(), "vitte editor peer "));
-  const hostCompilerPath = process.env.VITTE_COMPILER ?? await findCompilerOnPath() ?? process.execPath;
+  // Use the test runner executable as the deterministic "unsupported compiler"
+  // fixture. PATH may contain a compiler for another target architecture.
+  const hostCompilerPath = process.env.VITTE_COMPILER ?? process.execPath;
   const hostSourcePath = path.join(hostProjectPath, "src", "main.vit");
   const hostSettingsPath = path.join(hostProjectPath, ".vscode", "settings.json");
   const workspaceFile = path.join(testDataRoot, `host-workspace-${process.pid}.code-workspace`);
