@@ -322,7 +322,7 @@ suite("Vitte extension", () => {
     }
   });
 
-  test("Sidebar diagnostic actions stay available while the language server is offline", async () => {
+  test("Sidebar diagnostic actions stay available while the language server is offline", () => {
     const ext = extension;
     assert.ok(ext, "Extension non initialisée");
     const manifest = JSON.parse(fs.readFileSync(path.join(ext.extensionPath, "package.json"), "utf8")) as {
@@ -330,7 +330,8 @@ suite("Vitte extension", () => {
     };
     const titleActions = manifest.contributes?.menus?.["view/title"] ?? [];
     const relevant = titleActions.filter((entry) =>
-      entry.command?.startsWith("vitte.diagnostics.") || entry.command?.startsWith("vitte.topSyntaxErrors."),
+      entry.command?.startsWith("vitte.diagnostics.") === true ||
+      entry.command?.startsWith("vitte.topSyntaxErrors.") === true,
     );
     assert.ok(relevant.length > 0, "Sidebar diagnostic actions must be contributed.");
     assert.ok(
