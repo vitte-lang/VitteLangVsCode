@@ -204,48 +204,61 @@ export interface DirectoryDiagnosticsSummary extends DiagnosticsSummary {
   files: number;          // number of files contributing
 }
 
+export function isVitteSourceUri(uri: vscode.Uri): boolean {
+  if (uri.scheme !== "file") return false;
+  return VITTE_FILE_EXTS.has(path.extname(uri.fsPath).toLowerCase());
+}
+
+export function isDiagnosticSeverityEnabled(severity: vscode.DiagnosticSeverity | undefined): boolean {
+  const allowed = new Set(getConfig().severities);
+  if (allowed.size === 0) return true;
+  switch (severity) {
+    case vscode.DiagnosticSeverity.Error: return allowed.has("error");
+    case vscode.DiagnosticSeverity.Warning: return allowed.has("warning");
+    case vscode.DiagnosticSeverity.Information: return allowed.has("information");
+    case vscode.DiagnosticSeverity.Hint: return allowed.has("hint");
+    default: return false;
+  }
+}
+
+export function diagnosticsDirectoryForUri(uri: vscode.Uri): string | undefined {
+  if (!isVitteSourceUri(uri)) return undefined;
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  if (!folder) return undefined;
+  const relative = path.relative(folder.uri.fsPath, uri.fsPath);
+  if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`)) return undefined;
+  const parent = path.dirname(relative);
+  const top = parent === "." ? "" : (parent.split(path.sep)[0] ?? "");
+  return `${folder.name}${top ? `/${top}` : ""}`;
+}
+
 export function summarizeDiagnosticsByDirectory(): DirectoryDiagnosticsSummary[] {
   const cfg = getConfig();
   const allowed = new Set(cfg.severities);
-  const folders = vscode.workspace.workspaceFolders ?? [];
   const map = new Map<string, DirectoryDiagnosticsSummary & { _set: Set<string> }>();
 
-  const rel = (uri: vscode.Uri): string => {
-    for (const f of folders) {
-      const root = f.uri.fsPath;
-      if (uri.fsPath.startsWith(root)) {
-        const p = path.relative(root, uri.fsPath);
-        const d = path.dirname(p);
-        const top = d === "." ? "" : (d.split(path.sep)[0] ?? "");
-        return `${f.name}${top ? `/${top}` : ""}`;
-      }
-    }
-    return '';
-  };
-
   for (const [uri, diagnostics] of vscode.languages.getDiagnostics()) {
-    if (!isVitteFile(uri)) continue;
-    const top = rel(uri);
+    const top = diagnosticsDirectoryForUri(uri);
+    if (top === undefined) continue;
+    const visible = diagnostics.filter((diagnostic) => allowed.size === 0 || (
+      (diagnostic.severity === vscode.DiagnosticSeverity.Error && allowed.has("error")) ||
+      (diagnostic.severity === vscode.DiagnosticSeverity.Warning && allowed.has("warning")) ||
+      (diagnostic.severity === vscode.DiagnosticSeverity.Information && allowed.has("information")) ||
+      (diagnostic.severity === vscode.DiagnosticSeverity.Hint && allowed.has("hint"))
+    ));
+    if (visible.length === 0) continue;
     let rec = map.get(top);
-	  if (!rec) {
-	    rec = { dir: top, errors: 0, warnings: 0, info: 0, hints: 0, files: 0, _set: new Set<string>() };
-	    map.set(top, rec);
-	  }
-	  for (const d of diagnostics) {
-	    if (allowed.size > 0) {
-	      const ok = (
-	        (d.severity === vscode.DiagnosticSeverity.Error && allowed.has('error')) ||
-	        (d.severity === vscode.DiagnosticSeverity.Warning && allowed.has('warning')) ||
-	        (d.severity === vscode.DiagnosticSeverity.Information && allowed.has('information')) ||
-	        (d.severity === vscode.DiagnosticSeverity.Hint && allowed.has('hint'))
-        );
-        if (!ok) continue;
-      }
+    if (!rec) {
+      rec = { dir: top, errors: 0, warnings: 0, info: 0, hints: 0, files: 0, _set: new Set<string>() };
+      map.set(top, rec);
+    }
+    for (const d of visible) {
       switch (d.severity) {
         case vscode.DiagnosticSeverity.Error: rec.errors++; break;
         case vscode.DiagnosticSeverity.Warning: rec.warnings++; break;
         case vscode.DiagnosticSeverity.Information: rec.info++; break;
         case vscode.DiagnosticSeverity.Hint: rec.hints++; break;
+        default: rec.info++; break;
       }
       rec._set.add(uri.toString());
     }
@@ -361,9 +374,7 @@ function summarizeDiagnosticsInternal(predicate: (uri: vscode.Uri) => boolean): 
 }
 
 function isVitteFile(uri: vscode.Uri): boolean {
-  if (uri.scheme !== "file") return false;
-  const ext = path.extname(uri.fsPath).toLowerCase();
-  return VITTE_FILE_EXTS.has(ext);
+  return isVitteSourceUri(uri);
 }
 
 function formatCount(count: number, label: string): string {

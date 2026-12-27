@@ -1,5 +1,10 @@
 import * as vscode from "vscode";
-import { summarizeDiagnosticsByDirectory } from "../utils/diagnostics";
+import {
+  diagnosticsDirectoryForUri,
+  isDiagnosticSeverityEnabled,
+  summarizeDiagnosticsByDirectory,
+} from "../utils/diagnostics";
+import { uiText } from "../utils/uiText";
 
 interface PackageSummaryNodeData {
   dir: string;
@@ -64,15 +69,14 @@ class PackageProblemsProvider implements vscode.TreeDataProvider<PackageSummaryN
     return this.nodes;
   }
 
+  hasItems(): boolean {
+    return this.nodes.length > 0;
+  }
+
   dispose(): void {
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.emitter.dispose();
   }
-}
-
-function inDir(relPath: string, dir: string): boolean {
-  if (!dir) return true;
-  return relPath === dir || relPath.startsWith(`${dir}/`);
 }
 
 export function registerPackageProblemsView(context: vscode.ExtensionContext): void {
@@ -87,8 +91,17 @@ export function registerPackageProblemsView(context: vscode.ExtensionContext): v
     // Keep palette commands active if VS Code cannot create the contributed view.
   }
 
+  const updateMessage = () => {
+    if (!tree) return;
+    tree.message = provider.hasItems()
+      ? ""
+      : uiText("No diagnostics found for Vitte files.", "Aucun diagnostic trouvé dans les fichiers Vitte.");
+  };
+
+  context.subscriptions.push(provider.onDidChangeTreeData(updateMessage));
   const refresh = () => provider.refreshSoon();
   provider.refresh();
+  updateMessage();
 
   context.subscriptions.push(
     provider,
@@ -96,14 +109,21 @@ export function registerPackageProblemsView(context: vscode.ExtensionContext): v
     vscode.workspace.onDidSaveTextDocument(refresh),
     vscode.workspace.onDidOpenTextDocument(refresh),
     vscode.workspace.onDidCloseTextDocument(refresh),
-    vscode.commands.registerCommand("vitte.packageProblems.refresh", () => provider.refresh()),
-    vscode.commands.registerCommand("vitte.packageProblems.open", async (dir: string) => {
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("vitte.diagnostics")) refresh();
+    }),
+    vscode.commands.registerCommand("vitte.packageProblems.refresh", async () => {
+      await vscode.commands.executeCommand("workbench.action.focusView", "vittePackageProblems");
+      provider.refresh();
+    }),
+    vscode.commands.registerCommand("vitte.packageProblems.open", async (rawDir?: unknown) => {
+      const dir = typeof rawDir === "string" ? rawDir : "";
       const all = vscode.languages.getDiagnostics();
       let candidate: { uri: vscode.Uri; range: vscode.Range; sev: vscode.DiagnosticSeverity } | undefined;
       for (const [uri, list] of all) {
-        const rel = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, "/");
-        if (!inDir(rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "", dir ?? "")) continue;
+        if (diagnosticsDirectoryForUri(uri) !== (dir ?? "")) continue;
         for (const d of list) {
+          if (!isDiagnosticSeverityEnabled(d.severity)) continue;
           const sev = d.severity ?? vscode.DiagnosticSeverity.Hint;
           if (!candidate || sev < candidate.sev) {
             candidate = { uri, range: d.range, sev };

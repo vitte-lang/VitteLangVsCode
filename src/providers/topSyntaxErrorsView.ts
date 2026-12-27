@@ -110,6 +110,15 @@ class TopSyntaxErrorsProvider implements vscode.TreeDataProvider<TreeNode>, vsco
   private nodes: SyntaxCodeNode[] = [];
   private codeFilter = new Set<string>();
   private displayMode: DisplayMode = "compact";
+  private refreshTimer: NodeJS.Timeout | undefined;
+
+  refreshSoon(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      this.refresh();
+    }, 140);
+  }
 
   setCodeFilter(raw: string | undefined): void {
     this.codeFilter = parseCodeFilter(raw);
@@ -174,6 +183,7 @@ class TopSyntaxErrorsProvider implements vscode.TreeDataProvider<TreeNode>, vsco
   }
 
   dispose(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.emitter.dispose();
   }
 }
@@ -205,9 +215,9 @@ export function registerTopSyntaxErrorsView(context: vscode.ExtensionContext): v
   refresh();
   context.subscriptions.push(
     provider,
-    vscode.languages.onDidChangeDiagnostics(refresh),
-    vscode.workspace.onDidOpenTextDocument(refresh),
-    vscode.workspace.onDidCloseTextDocument(refresh),
+    vscode.languages.onDidChangeDiagnostics(() => provider.refreshSoon()),
+    vscode.workspace.onDidOpenTextDocument(() => provider.refreshSoon()),
+    vscode.workspace.onDidCloseTextDocument(() => provider.refreshSoon()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration("vitte.topSyntaxErrors.displayMode")) return;
       refresh();

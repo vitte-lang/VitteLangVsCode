@@ -140,15 +140,6 @@ function countBySeverity(list: AggregatedDiagnostic[]) {
   return { e, w, i, h };
 }
 
-function debounce<T extends (...args: unknown[]) => void>(fn: T, ms: number): T {
-  let tid: NodeJS.Timeout | undefined;
-  const debounced = function(this: ThisParameterType<T>, ...args: Parameters<T>) {
-    if (tid) clearTimeout(tid);
-    tid = setTimeout(() => fn.apply(this, args), ms);
-  };
-  return debounced as T;
-}
-
 const SUPPORTED_EXTS = new Set([".vit", ".vitl"]);
 
 export interface DiagnosticsView {
@@ -190,7 +181,7 @@ function vitteExplainHint(code: string): string {
 
 function diagnosticDocUrl(code: string): string | undefined {
   if (/^E\d{4}$/.test(code) || /^VITTE-[A-Z]\d{4}$/.test(code)) {
-    return `https://docs.vitte.dev/diagnostics/${code}`;
+    return "https://vitte-lang.org/cli/#diagnostics-and-environment";
   }
   return undefined;
 }
@@ -315,7 +306,7 @@ class DiagnosticsTreeDataProvider implements vscode.TreeDataProvider<TreeNode>, 
 
   private nodes: FileNode[] = [];
   private cfg: Required<VitteDiagnosticsConfig> = DEFAULT_CFG;
-  private schedule = debounce(() => this.refresh(), this.cfg.refreshDebounceMs);
+  private refreshTimer: NodeJS.Timeout | undefined;
 
   refresh(): void {
     this.cfg = readConfig();
@@ -331,9 +322,12 @@ class DiagnosticsTreeDataProvider implements vscode.TreeDataProvider<TreeNode>, 
   }
 
   refreshDebounced(): void {
-    // re-create debouncer if delay changed
-    this.schedule = debounce(() => this.refresh(), this.cfg.refreshDebounceMs);
-    this.schedule();
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    const delay = readConfig().refreshDebounceMs;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      this.refresh();
+    }, delay);
   }
 
   hasItems(): boolean {
@@ -351,6 +345,8 @@ class DiagnosticsTreeDataProvider implements vscode.TreeDataProvider<TreeNode>, 
   }
 
   dispose(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
     this.onDidChangeEmitter.dispose();
   }
 }
@@ -364,24 +360,22 @@ export function registerDiagnosticsView(context: vscode.ExtensionContext): Diagn
     // Keep diagnostics commands available if VS Code cannot create the contributed view.
   }
 
-  const refresh = () => {
+  const updateMessage = () => {
     const u = uiStrings();
-    provider.refresh();
     if (!tree) return;
-    if (provider.hasItems()) {
-      tree.message = '';
-    } else {
-      tree.message = u.noDiagnostics;
-    }
+    tree.message = provider.hasItems() ? "" : u.noDiagnostics;
+  };
+
+  const refresh = () => {
+    provider.refresh();
+    updateMessage();
   };
 
   const refreshDebounced = () => {
-    const u = uiStrings();
     provider.refreshDebounced();
-    if (!tree) return;
-    if (!provider.hasItems()) tree.message = u.noDiagnostics;
   };
 
+  context.subscriptions.push(provider.onDidChangeTreeData(updateMessage));
   refresh();
 
   context.subscriptions.push(
@@ -456,7 +450,7 @@ export function registerDiagnosticsView(context: vscode.ExtensionContext): Diagn
       await vscode.env.openExternal(vscode.Uri.parse(docUrl));
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (!e.affectsConfiguration("vitte.diagnostics.displayMode") && !e.affectsConfiguration("vitte.lang")) return;
+      if (!e.affectsConfiguration("vitte.diagnostics") && !e.affectsConfiguration("vitte.lang")) return;
       refresh();
     }),
   );

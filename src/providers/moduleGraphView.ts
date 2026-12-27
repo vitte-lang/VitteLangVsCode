@@ -16,6 +16,7 @@ interface GraphData {
   nodes: NodeInfo[];
   edges: EdgeInfo[];
   focus?: string;
+  statusMessage?: string;
 }
 
 function activeModule(): string | undefined {
@@ -30,8 +31,9 @@ function moduleId(uri: vscode.Uri): string {
   return relative.replace(/(?:^|\/)mod$/i, "").replace(/^\/+/, "");
 }
 
-async function buildGraph(): Promise<GraphData> {
-  const files = await vscode.workspace.findFiles("**/*.{vit,vitl}", "**/{node_modules,.git,out,dist,build}/**", 4000);
+async function buildGraph(token: vscode.CancellationToken): Promise<GraphData | undefined> {
+  const files = await vscode.workspace.findFiles("**/*.{vit,vitl}", "**/{node_modules,.git,out,dist,build}/**", 4000, token);
+  if (token.isCancellationRequested) return undefined;
   const nodeMap = new Map<string, NodeInfo>();
   const edges: EdgeInfo[] = [];
   const diagMap = new Map<string, number>();
@@ -42,12 +44,14 @@ async function buildGraph(): Promise<GraphData> {
   }
 
   for (const uri of files) {
+    if (token.isCancellationRequested) return undefined;
     let text = "";
     try {
-      text = (await vscode.workspace.openTextDocument(uri)).getText();
+      text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8");
     } catch {
       continue;
     }
+    if (token.isCancellationRequested) return undefined;
     const id = moduleId(uri);
     sources.push({ uri, id, text });
     const parts = id.split("/").filter(Boolean);
@@ -63,6 +67,7 @@ async function buildGraph(): Promise<GraphData> {
   }
 
   for (const source of sources) {
+    if (token.isCancellationRequested) return undefined;
     const depRx = /^\s*#import\s*<([^<>\r\n]+)>/gm;
     let m: RegExpExecArray | null;
     while ((m = depRx.exec(source.text))) {
@@ -89,23 +94,81 @@ async function buildGraph(): Promise<GraphData> {
 
 class ModuleGraphProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = "vitteModuleGraph";
-  private view?: vscode.WebviewView;
+  private view: vscode.WebviewView | undefined;
+  private readonly viewSubscriptions: vscode.Disposable[] = [];
+  private refreshTimer: NodeJS.Timeout | undefined;
+  private activeBuild: vscode.CancellationTokenSource | undefined;
+  private disposed = false;
 
   resolveWebviewView(view: vscode.WebviewView): void {
+    this.clearViewSubscriptions();
     this.view = view;
     view.webview.options = { enableScripts: true };
-    view.webview.onDidReceiveMessage(async (msg: { type?: string; module?: string }) => {
+    this.viewSubscriptions.push(view.webview.onDidReceiveMessage(async (msg: { type?: string; module?: string }) => {
       if (msg?.type === "open" && msg.module) {
         await vscode.commands.executeCommand("vitte.moduleGraph.openModule", msg.module);
       }
-    });
+    }));
+    this.viewSubscriptions.push(view.onDidChangeVisibility(() => {
+      if (view.visible) void this.refresh();
+      else this.cancelBuild();
+    }));
+    this.viewSubscriptions.push(view.onDidDispose(() => {
+      if (this.view !== view) return;
+      this.view = undefined;
+      this.cancelBuild();
+      this.clearViewSubscriptions();
+    }));
     void this.refresh();
   }
 
   async refresh(): Promise<void> {
-    if (!this.view) return;
-    const data = await buildGraph();
-    this.view.webview.html = renderModuleGraphHtml(data);
+    const view = this.view;
+    if (!view || !view.visible || this.disposed) return;
+    this.cancelBuild();
+    const build = new vscode.CancellationTokenSource();
+    this.activeBuild = build;
+    try {
+      const data = await buildGraph(build.token);
+      if (!data || build.token.isCancellationRequested || this.view !== view || this.disposed) return;
+      view.webview.html = renderModuleGraphHtml(data);
+    } catch (error) {
+      if (build.token.isCancellationRequested || this.view !== view || this.disposed) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      view.webview.html = renderModuleGraphHtml({
+        nodes: [],
+        edges: [],
+        statusMessage: `Unable to build the module graph: ${detail}`,
+      });
+    } finally {
+      if (this.activeBuild === build) this.activeBuild = undefined;
+      build.dispose();
+    }
+  }
+
+  scheduleRefresh(delayMs = 250): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      void this.refresh();
+    }, delayMs);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+    this.cancelBuild();
+    this.clearViewSubscriptions();
+    this.view = undefined;
+  }
+
+  private cancelBuild(): void {
+    this.activeBuild?.cancel();
+  }
+
+  private clearViewSubscriptions(): void {
+    for (const subscription of this.viewSubscriptions.splice(0)) subscription.dispose();
   }
 }
 
@@ -174,6 +237,8 @@ export function renderModuleGraphHtml(data: GraphData): string {
     const graphStatus = document.getElementById("graphStatus");
 
     const W = 1000, H = 460;
+    const MAX_GRAPH_NODES = 180;
+    const MAX_GRAPH_EDGES = 1800;
     const state = {
       nodes: raw.nodes.map(n => ({...n, x: Math.random()*W, y: Math.random()*H, vx:0, vy:0})),
       edges: raw.edges.slice(),
@@ -197,9 +262,26 @@ export function renderModuleGraphHtml(data: GraphData): string {
       if (orphansOnly.checked) {
         nodes = nodes.filter(n => (indeg.get(n.id) || 0) === 0 && (outdeg.get(n.id) || 0) === 0);
       }
+      const totalNodes = nodes.length;
+      const degree = new Map();
+      for (const n of nodes) degree.set(n.id, (indeg.get(n.id) || 0) + (outdeg.get(n.id) || 0));
+      nodes.sort((a, b) => {
+        const focusDiff = Number(b.id === state.focus) - Number(a.id === state.focus);
+        if (focusDiff !== 0) return focusDiff;
+        const errorDiff = Number(b.errors > 0) - Number(a.errors > 0);
+        if (errorDiff !== 0) return errorDiff;
+        const degreeDiff = (degree.get(b.id) || 0) - (degree.get(a.id) || 0);
+        return degreeDiff || a.id.localeCompare(b.id);
+      });
+      nodes = nodes.slice(0, MAX_GRAPH_NODES);
       const nodeIds = new Set(nodes.map(n => n.id));
-      edges = edges.filter(e => nodeIds.has(e.source) && nodeIds.has(e.target));
-      return { nodes, edges };
+      const matchingEdges = edges.filter(e => nodeIds.has(e.source) && nodeIds.has(e.target));
+      return {
+        nodes,
+        edges: matchingEdges.slice(0, MAX_GRAPH_EDGES),
+        totalNodes,
+        totalEdges: matchingEdges.length,
+      };
     }
 
     function step(nodes, edges) {
@@ -266,7 +348,19 @@ export function renderModuleGraphHtml(data: GraphData): string {
           if (id) vscode.postMessage({ type: "open", module: id });
         }));
       }
-      if (graphStatus) graphStatus.textContent = f.nodes.length+' modules shown; '+f.edges.length+' imports shown.';
+      if (graphStatus) {
+        if (raw.statusMessage) {
+          graphStatus.textContent = raw.statusMessage;
+        } else {
+          const omittedNodes = Math.max(0, f.totalNodes - f.nodes.length);
+          const omittedEdges = Math.max(0, f.totalEdges - f.edges.length);
+          const limits = [
+            omittedNodes ? "first " + f.nodes.length + " of " + f.totalNodes + " matching modules shown; narrow the path filter to see more" : "",
+            omittedEdges ? "first " + f.edges.length + " of " + f.totalEdges + " imports shown" : "",
+          ].filter(Boolean).join("; ");
+          graphStatus.textContent = f.nodes.length + " modules shown; " + f.edges.length + " imports shown." + (limits ? " " + limits + "." : "");
+        }
+      }
       svg.querySelectorAll(".node").forEach(el => {
         el.addEventListener("click", () => {
           const id = el.getAttribute("data-id");
@@ -275,7 +369,13 @@ export function renderModuleGraphHtml(data: GraphData): string {
       });
     }
 
-    [pkgInput, errorsOnly, orphansOnly].forEach(el => el.addEventListener("input", render));
+    let filterTimer;
+    const scheduleFilterRender = () => {
+      if (filterTimer) clearTimeout(filterTimer);
+      filterTimer = setTimeout(() => { filterTimer = undefined; render(); }, 90);
+    };
+    pkgInput.addEventListener("input", scheduleFilterRender);
+    [errorsOnly, orphansOnly].forEach(el => el.addEventListener("change", render));
     focusBtn.addEventListener("click", () => { if (raw.focus) state.focus = raw.focus; render(); });
     render();
   </script>
@@ -286,18 +386,22 @@ export function renderModuleGraphHtml(data: GraphData): string {
 export function registerModuleGraphView(context: vscode.ExtensionContext): void {
   const provider = new ModuleGraphProvider();
   context.subscriptions.push(
+    provider,
     vscode.window.registerWebviewViewProvider(ModuleGraphProvider.viewType, provider, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
-      if (doc.languageId === "vitte" || doc.languageId === "vit") void provider.refresh();
+      if (doc.languageId === "vitte" || doc.languageId === "vit") provider.scheduleRefresh();
     }),
     vscode.workspace.onDidOpenTextDocument((doc) => {
-      if (doc.languageId === "vitte" || doc.languageId === "vit") void provider.refresh();
+      if (doc.languageId === "vitte" || doc.languageId === "vit") provider.scheduleRefresh();
     }),
-    vscode.languages.onDidChangeDiagnostics(() => void provider.refresh()),
-    vscode.window.onDidChangeActiveTextEditor(() => void provider.refresh()),
-    vscode.commands.registerCommand("vitte.moduleGraph.refresh", async () => provider.refresh()),
+    vscode.languages.onDidChangeDiagnostics(() => provider.scheduleRefresh()),
+    vscode.window.onDidChangeActiveTextEditor(() => provider.scheduleRefresh(100)),
+    vscode.commands.registerCommand("vitte.moduleGraph.refresh", async () => {
+      await vscode.commands.executeCommand("workbench.action.focusView", ModuleGraphProvider.viewType);
+      await provider.refresh();
+    }),
     vscode.commands.registerCommand("vitte.moduleGraph.openModule", async (moduleName: string) => {
       if (!moduleName) return;
       const files = await vscode.workspace.findFiles("**/*.{vit,vitl}", "**/{node_modules,.git,out,dist,build}/**", 4000);

@@ -4,6 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type { CompilerDiagnostic } from "../../utils/compilerDiagnostics";
 import { AiInlinePipeline } from "../../utils/aiInlinePipeline";
+import { diagnosticsDirectoryForUri, summarizeDiagnosticsByDirectory } from "../../utils/diagnostics";
 import { isCommandCenterCommand, renderCommandCenterHtml } from "../../providers/commandCenterView";
 import { renderModuleGraphHtml } from "../../providers/moduleGraphView";
 import { renderPlaygroundHtml } from "../../providers/playgroundPanel";
@@ -139,6 +140,9 @@ suite("Vitte extension", () => {
     assert.match(graph, /data-open-module/);
     assert.match(graph, /aria-live="polite"/);
     assert.match(graph, /forced-colors:active/);
+    assert.match(graph, /const MAX_GRAPH_NODES = 180;/, "Large workspaces must keep the graph layout bounded.");
+    assert.match(graph, /const MAX_GRAPH_EDGES = 1800;/, "Large workspaces must keep graph edge rendering bounded.");
+    assert.match(graph, /narrow the path filter to see more/, "The graph must explain when its visible node set is capped.");
 
     const playground = renderPlaygroundHtml("proc main()", "test-nonce", "vscode-resource:");
     assert.match(playground, /<label for="code">/);
@@ -270,6 +274,69 @@ suite("Vitte extension", () => {
         `La commande ${cmd} ne doit pas faire planter l'extension`,
       );
     }
+  });
+
+  test("Package Problems opens a diagnostic from its workspace-qualified group", async () => {
+    const workspace = vscode.workspace.workspaceFolders?.[0];
+    assert.ok(workspace, "Le test exige un workspace VS Code");
+    const dir = `.vitte-sidebar-test-${Date.now().toString(36)}`;
+    const testDir = path.join(workspace.uri.fsPath, dir);
+    const filePath = path.join(testDir, "problem.vit");
+    fs.mkdirSync(testDir, { recursive: true });
+    fs.writeFileSync(filePath, "proc main()\n    return\n", "utf8");
+    const uri = vscode.Uri.file(filePath);
+    const collection = vscode.languages.createDiagnosticCollection("vitte-sidebar-test");
+    const diagnostic = new vscode.Diagnostic(
+      new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 4)),
+      "Sidebar package navigation test",
+      vscode.DiagnosticSeverity.Error,
+    );
+    diagnostic.source = "vitte";
+    diagnostic.code = "E0001";
+    collection.set(uri, [diagnostic]);
+
+    try {
+      assert.equal(diagnosticsDirectoryForUri(uri), `${workspace.name}/${dir}`);
+      assert.ok(
+        summarizeDiagnosticsByDirectory().some((summary) => summary.dir === `${workspace.name}/${dir}`),
+        "The Problems by Package summary should contain the test file group.",
+      );
+      await vscode.commands.executeCommand("vitte.packageProblems.refresh");
+      await withTimeout(
+        vscode.commands.executeCommand("vitte.packageProblems.open", `${workspace.name}/${dir}`),
+        4000,
+        "Open package diagnostic",
+      );
+      assert.equal(
+        vscode.window.activeTextEditor?.document.uri.fsPath,
+        filePath,
+        "Selecting a package group should open one of its diagnostics.",
+      );
+    } finally {
+      collection.dispose();
+      if (vscode.window.activeTextEditor?.document.uri.toString() === uri.toString()) {
+        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+      }
+      fs.rmSync(testDir, { recursive: true, force: true });
+      await vscode.commands.executeCommand("vitte.packageProblems.refresh");
+    }
+  });
+
+  test("Sidebar diagnostic actions stay available while the language server is offline", async () => {
+    const ext = extension;
+    assert.ok(ext, "Extension non initialisée");
+    const manifest = JSON.parse(fs.readFileSync(path.join(ext.extensionPath, "package.json"), "utf8")) as {
+      contributes?: { menus?: { "view/title"?: { command?: string; when?: string }[] } };
+    };
+    const titleActions = manifest.contributes?.menus?.["view/title"] ?? [];
+    const relevant = titleActions.filter((entry) =>
+      entry.command?.startsWith("vitte.diagnostics.") || entry.command?.startsWith("vitte.topSyntaxErrors."),
+    );
+    assert.ok(relevant.length > 0, "Sidebar diagnostic actions must be contributed.");
+    assert.ok(
+      relevant.every((entry) => !entry.when?.includes("vitte.serverOnline")),
+      "Local diagnostic navigation and refresh actions must not disappear when the language server is offline.",
+    );
   });
 
   test("La commande restart redémarre le client", async () => {

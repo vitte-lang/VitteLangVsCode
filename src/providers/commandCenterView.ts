@@ -24,7 +24,11 @@ export function isCommandCenterCommand(command: string): boolean {
 
 class CommandCenterProvider implements vscode.WebviewViewProvider {
   static readonly viewId = "vitteCommandCenter";
-  private view?: vscode.WebviewView;
+  private view: vscode.WebviewView | undefined;
+  private refreshTimer: NodeJS.Timeout | undefined;
+  private refreshGeneration = 0;
+  private disposed = false;
+  private readonly viewSubscriptions: vscode.Disposable[] = [];
 
   constructor(
     private readonly getClient: () => LanguageClient | undefined,
@@ -32,9 +36,10 @@ class CommandCenterProvider implements vscode.WebviewViewProvider {
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
+    this.clearViewSubscriptions();
     this.view = view;
     view.webview.options = { enableScripts: true };
-    view.webview.onDidReceiveMessage(async (message: unknown) => {
+    this.viewSubscriptions.push(view.webview.onDidReceiveMessage(async (message: unknown) => {
       if (typeof message !== "object" || message === null || !("cmd" in message) || typeof message.cmd !== "string") return;
       const command = message.cmd;
       if (!isCommandCenterCommand(command)) return;
@@ -46,12 +51,23 @@ class CommandCenterProvider implements vscode.WebviewViewProvider {
         return;
       }
       void this.refresh();
-    });
+    }));
+    this.viewSubscriptions.push(view.onDidChangeVisibility(() => {
+      if (view.visible) void this.refresh();
+    }));
+    this.viewSubscriptions.push(view.onDidDispose(() => {
+      if (this.view !== view) return;
+      this.view = undefined;
+      this.refreshGeneration += 1;
+      this.clearViewSubscriptions();
+    }));
     void this.refresh();
   }
 
   async refresh(): Promise<void> {
-    if (!this.view) return;
+    const view = this.view;
+    if (!view || !view.visible || this.disposed) return;
+    const generation = ++this.refreshGeneration;
     const summary = summarizeWorkspaceDiagnostics();
     const byDir = summarizeDiagnosticsByDirectory().slice(0, 10);
     let metrics: CommandCenterMetric[] = [];
@@ -69,7 +85,29 @@ class CommandCenterProvider implements vscode.WebviewViewProvider {
       }
     }
     const slow = [...metrics].sort((a, b) => (b.p95Ms ?? b.averageMs) - (a.p95Ms ?? a.averageMs)).slice(0, 10);
-    this.view.webview.html = renderCommandCenterHtml(summary, byDir, slow, !this.hasCompiler());
+    if (generation !== this.refreshGeneration || this.view !== view || this.disposed) return;
+    view.webview.html = renderCommandCenterHtml(summary, byDir, slow, !this.hasCompiler());
+  }
+
+  scheduleRefresh(delayMs = 220): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      void this.refresh();
+    }, delayMs);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.refreshGeneration += 1;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+    this.view = undefined;
+    this.clearViewSubscriptions();
+  }
+
+  private clearViewSubscriptions(): void {
+    for (const subscription of this.viewSubscriptions.splice(0)) subscription.dispose();
   }
 }
 
@@ -135,10 +173,24 @@ export function registerCommandCenterView(
 ): void {
   const p = new CommandCenterProvider(getClient, hasCompiler);
   context.subscriptions.push(
+    p,
     vscode.window.registerWebviewViewProvider(CommandCenterProvider.viewId, p, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
-    vscode.languages.onDidChangeDiagnostics(() => void p.refresh()),
-    vscode.commands.registerCommand("vitte.commandCenter.refresh", async () => p.refresh()),
+    vscode.languages.onDidChangeDiagnostics(() => p.scheduleRefresh()),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => p.scheduleRefresh()),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (
+        event.affectsConfiguration("vitte.compiler.path") ||
+        event.affectsConfiguration("vitte.toolchain.root") ||
+        event.affectsConfiguration("vitte.toolchainPath") ||
+        event.affectsConfiguration("vitte.project.root") ||
+        event.affectsConfiguration("vitte.lang")
+      ) p.scheduleRefresh();
+    }),
+    vscode.commands.registerCommand("vitte.commandCenter.refresh", async () => {
+      await vscode.commands.executeCommand("workbench.action.focusView", CommandCenterProvider.viewId);
+      await p.refresh();
+    }),
   );
 }

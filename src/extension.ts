@@ -2163,7 +2163,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   context.subscriptions.push(
     vscode.commands.registerCommand('vitte.openPlayground', () => PlaygroundPanel.createOrShow(context)),
     vscode.commands.registerCommand("vitte.openCommandCenter", () =>
-      vscode.commands.executeCommand("workbench.view.extension.vitte-sidebar")),
+      vscode.commands.executeCommand("workbench.action.focusView", "vitteCommandCenter")),
     vscode.commands.registerCommand("vitte.debugActivationStatus", async () => {
       const ext =
         vscode.extensions.getExtension("vitte-lang.vitte-lang")
@@ -4641,7 +4641,7 @@ function explainableDiagCode(code: string): string | undefined {
 function diagnosticDocUri(code: string): vscode.Uri | undefined {
   const normalized = explainableDiagCode(code);
   if (normalized) {
-    return vscode.Uri.parse(`https://docs.vitte.dev/diagnostics/${normalized}`);
+    return vscode.Uri.parse("https://vitte-lang.org/cli/#diagnostics-and-environment");
   }
   return undefined;
 }
