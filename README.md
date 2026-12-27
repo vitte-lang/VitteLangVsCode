@@ -67,7 +67,7 @@ The extension contributes the <code>vit</code> language ID for <code>.vit</code>
 - **Compiler feedback:** structured diagnostics from the selected Vitte CLI, including diagnostics for an unsaved source snapshot when the CLI supports the required contract.
 - **Formatting:** document formatting through the compiler-owned formatter. Range formatting and formatting after Enter apply only changes contained within the requested lines; other formatter changes are suppressed.
 - **Project workflows:** compiler and project detection, Check, Build, Run, Clean, project scaffolding, task generation, target selection, and package-source discovery through configured module roots.
-- **Test integration:** an experimental Test Explorer provider that activates only when the selected CLI advertises the structured discovery and execution contract. Each discovered source file is one test item; the provider does not discover individual procedures.
+- **Test integration:** an experimental Test Explorer provider that activates only when the selected CLI advertises the structured discovery and execution contract. Top-level zero-argument `test_*()` procedures appear as separate cases under their source file; files without eligible procedures use a file-level `main` case.
 - **Debug integration:** launch configuration for an external DAP adapter and an explicitly opt-in native backend. The bundled native debugger is experimental and is not advertised as a supported cross-platform feature.
 - **Workspace safety:** Workspace Trust gates workspace processes. Process arguments are passed without shell concatenation.
 
