@@ -73,6 +73,15 @@ const WHICH_CACHE = new Map<string, string | undefined>();
 function which(bin: string): string | undefined {
   if (WHICH_CACHE.has(bin)) return WHICH_CACHE.get(bin)!;
 
+  // The extension-host regression suite uses this opt-in switch to assert the
+  // missing-toolchain path even on maintainer machines with a global install.
+  // It must bypass PATH as well as common install roots, since PATH is itself
+  // machine state and may contain a binary built for another architecture.
+  if (process.env.VSCODE_TESTING === '1' && process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY === '1') {
+    WHICH_CACHE.set(bin, undefined);
+    return undefined;
+  }
+
   const envPath = process.env.PATH ?? '';
   const exts = isWindows() ? (process.env.PATHEXT?.split(';').filter(Boolean) ?? ['.exe', '.cmd', '.bat']) : [''];
   const parts = envPath.split(path.delimiter).filter(Boolean);
@@ -82,14 +91,6 @@ function which(bin: string): string | undefined {
       const full = path.join(p, bin + ext);
       if (isExecutableSync(full)) { const r = real(full) ?? full; WHICH_CACHE.set(bin, r); return r; }
     }
-  }
-
-  // The extension-host regression suite uses this opt-in switch to assert the
-  // missing-toolchain path even on maintainer machines with a global install.
-  // It is ignored unless the VS Code test harness is active.
-  if (process.env.VSCODE_TESTING === '1' && process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY === '1') {
-    WHICH_CACHE.set(bin, undefined);
-    return undefined;
   }
 
   // Common extra roots: Homebrew, MacPorts, /usr/local, Nix, ~/.local/bin
