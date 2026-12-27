@@ -59,17 +59,27 @@ async function resolveTestExecutable(version: string, timeout: number): Promise<
     return executable;
   }
 
-  const downloaded = await downloadAndUnzipVSCode({ version, timeout });
-  const direct = await existingExecutable(downloaded);
-  if (direct) return direct;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const downloaded = await downloadAndUnzipVSCode({ version, timeout });
+      const direct = await existingExecutable(downloaded);
+      if (direct) return direct;
 
-  if (process.platform === "darwin") {
-    const macCode = path.join(path.dirname(downloaded), "Code");
-    const fallback = await existingExecutable(macCode);
-    if (fallback) return fallback;
+      if (process.platform === "darwin") {
+        const macCode = path.join(path.dirname(downloaded), "Code");
+        const fallback = await existingExecutable(macCode);
+        if (fallback) return fallback;
+      }
+
+      lastError = new Error(`Downloaded VS Code executable not found: ${downloaded}`);
+    } catch (error) {
+      lastError = error;
+    }
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
   }
-
-  throw new Error(`Downloaded VS Code executable not found: ${downloaded}`);
+  const reason = lastError instanceof Error ? lastError.message : String(lastError);
+  throw new Error(`Could not resolve the VS Code ${version} test executable after 3 attempts: ${reason}`);
 }
 
 async function main(): Promise<void> {
