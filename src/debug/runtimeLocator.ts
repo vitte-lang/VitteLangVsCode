@@ -254,10 +254,19 @@ function getVersion(bin: string | undefined): Promise<string | undefined> {
     let stdout = '';
     let stderr = '';
     let finished = false;
-    const child = spawnManaged(bin, ['--version'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+    let child: ReturnType<typeof spawnManaged>;
+    try {
+      child = spawnManaged(bin, ['--version'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch {
+      // Some executable files fail synchronously with ENOEXEC when the host
+      // architecture cannot run them. Discovery should report an unknown
+      // version and let the normal compatibility message explain the result.
+      resolve(undefined);
+      return;
+    }
     const finish = (version: string | undefined): void => {
       if (finished) return;
       finished = true;

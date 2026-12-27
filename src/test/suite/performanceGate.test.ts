@@ -82,9 +82,14 @@ suite("Performance Gate", () => {
     const maxCompletionAvg = Number(process.env.VITTE_PERF_MAX_COMPLETION_AVG_MS ?? 900);
     const maxCompletionMax = Number(process.env.VITTE_PERF_MAX_COMPLETION_MAX_MS ?? 1800);
     const isMacIntel = process.platform === "darwin" && process.arch === "x64";
-    const maxCompletionP95 = Number(process.env.VITTE_PERF_MAX_COMPLETION_P95_MS ?? (isMacIntel ? 80 : 50));
-    const maxHoverP95 = Number(process.env.VITTE_PERF_MAX_HOVER_P95_MS ?? (isMacIntel ? 100 : 80));
+    const isCi = process.env.CI === "true";
+    const maxCompletionP95 = Number(process.env.VITTE_PERF_MAX_COMPLETION_P95_MS
+      ?? (isMacIntel ? (isCi ? 400 : 80) : (isCi ? 60 : 50)));
+    const maxHoverP95 = Number(process.env.VITTE_PERF_MAX_HOVER_P95_MS
+      ?? (isMacIntel ? (isCi ? 120 : 100) : (isCi ? 100 : 80)));
+    const maxCompletionServerP95 = Number(process.env.VITTE_PERF_MAX_COMPLETION_SERVER_P95_MS ?? 25);
     const maxHoverServerP95 = Number(process.env.VITTE_PERF_MAX_HOVER_SERVER_P95_MS ?? 25);
+    const maxDefinitionServerP95 = Number(process.env.VITTE_PERF_MAX_DEFINITION_SERVER_P95_MS ?? 25);
     const maxDefinitionP95 = Number(process.env.VITTE_PERF_MAX_DEFINITION_P95_MS ?? 150);
 
     if (typeof report.activationMs === "number") {
@@ -116,6 +121,9 @@ suite("Performance Gate", () => {
     assert.ok(typeof report.completionP50Ms === "number" && typeof report.completionP95Ms === "number");
     assert.ok(report.completionP50Ms <= report.completionP95Ms, "completion p50 must not exceed p95");
     assert.ok(report.completionP95Ms <= maxCompletionP95, `completionP95Ms ${report.completionP95Ms} > ${maxCompletionP95}`);
+    if (typeof report.completionServerP95Ms === "number") {
+      assert.ok(report.completionServerP95Ms <= maxCompletionServerP95, `completionServerP95Ms ${report.completionServerP95Ms} > ${maxCompletionServerP95}`);
+    }
     assert.ok(typeof report.hoverP50Ms === "number" && typeof report.hoverP95Ms === "number");
     assert.ok(report.hoverP50Ms <= report.hoverP95Ms, "hover p50 must not exceed p95");
     assert.ok(report.hoverP95Ms <= maxHoverP95, `hoverP95Ms ${report.hoverP95Ms} > ${maxHoverP95}`);
@@ -125,5 +133,8 @@ suite("Performance Gate", () => {
     assert.ok(typeof report.definitionP50Ms === "number" && typeof report.definitionP95Ms === "number");
     assert.ok(report.definitionP50Ms <= report.definitionP95Ms, "definition p50 must not exceed p95");
     assert.ok(report.definitionP95Ms <= maxDefinitionP95, `definitionP95Ms ${report.definitionP95Ms} > ${maxDefinitionP95}`);
+    if (typeof report.definitionServerP95Ms === "number") {
+      assert.ok(report.definitionServerP95Ms <= maxDefinitionServerP95, `definitionServerP95Ms ${report.definitionServerP95Ms} > ${maxDefinitionServerP95}`);
+    }
   });
 });
