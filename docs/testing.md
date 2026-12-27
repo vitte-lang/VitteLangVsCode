@@ -46,9 +46,9 @@ For source-changing behavior, test both the returned edits and the exact text th
 
 ## Test Explorer and CLI contract
 
-The experimental Test Explorer provider first checks whether `vitte help` advertises both `test --discover` and `test --run`; it does not send those commands to a toolchain that omits them. Vitte `1.0_12.2026_3` provides this contract. Discovery returns `vitte.test-discovery` schema version 1 with a completeness flag, stable root-relative IDs, file URIs and zero-based source locations. The provider runs discovered IDs with `vitte test --run ID --format json`; `vitte.test-results` returns state, duration, exit code, bounded output and source location for every result. Each executable `.vit` file directly inside a directory named `test` or `tests` is one case. It does not create per-procedure cases or infer runtime assertion locations.
+The Test Explorer provider first checks whether `vitte help` advertises both `test --discover` and `test --run`; it does not send those commands to a toolchain that omits them. Vitte `1.0_12.2026_4` provides this contract. Discovery returns `vitte.test-discovery` schema version 1 with a completeness flag, stable IDs, source URIs and zero-based locations. Top-level zero-argument `test_*` procedures in `.vit` files directly inside `test/` or `tests/` are individual cases; files without such procedures remain file-level `main` cases. The provider runs discovered IDs with `vitte test --run ID --format json`; `vitte.test-results` returns state, duration, exit code, bounded output and source location for every result. It does not infer runtime assertion locations or collect coverage.
 
-The extension provider lives in `src/testing/testExplorer.ts`. Add discovery, execution, cancellation, stale-root, invalid-schema and source-location cases to the test suites before advertising a broader Test Explorer scope. Keep the existing compiler-repository `vitte test` task separate from project tests.
+The extension provider lives in `src/testing/testExplorer.ts`; descriptor and source-path validation live in `src/testing/testDiscovery.ts` and have positive and negative regression coverage. Keep the existing compiler-repository `vitte test` task separate from project tests.
 
 ## Add a command or setting
 

@@ -25,6 +25,16 @@
         "title": "application commands use canonical CLI options and isolate editor output"
       }
     },
+    "test-explorer": {
+      "positive": {
+        "file": "test/test-discovery.test.cjs",
+        "title": "procedure and file cases parse with stable locations and resolve to their source file"
+      },
+      "negative": {
+        "file": "test/test-discovery.test.cjs",
+        "title": "discovery rejects malformed schemas and paths escaping the project root"
+      }
+    },
     "syntax-highlighting": {
       "positive": {
         "file": "test/language.test.cjs",

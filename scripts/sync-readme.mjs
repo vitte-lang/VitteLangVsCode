@@ -177,7 +177,7 @@ function availability(command) {
   }
   if (id === "vitte.test") notes.push("Compiler checkout only; requires an available repository Make test target.");
   if (["vitte.testCurrent", "vitte.refreshTests", "vitte.runTests"].includes(id)) {
-    notes.push(`Requires a trusted workspace and a CLI that advertises both \`test --discover\` and \`test --run\`; discovery reports executable .vit files in test/ and tests/ directories as file-level cases.`);
+    notes.push(`Requires a trusted workspace and a CLI that advertises both \`test --discover\` and \`test --run\`; zero-argument test_* procedures appear as separate cases, with file-level main cases as fallback.`);
   }
   if (id === "vitte.organizeImports") notes.push("Requires a successful compiler snapshot; only compiler-reported unused imports and unambiguous groups are eligible, with no reverse-import workspace scan.");
   if (id === "vitte.fixAll") notes.push("Combines safe non-overlapping edits from registered providers; it is not a general compiler Fix All.");

@@ -55,7 +55,7 @@ From the Command Palette, use:
 
 Compiler output is written to the **Vitte Language** output channel and compiler diagnostics are shown in the Problems panel. Process arguments are passed as an argument array without a shell. The extension does not run workspace programs automatically.
 
-The CLI's `test` command runs source-checkout test suites and does not provide per-file Test Explorer discovery. The extension therefore does not claim standalone Test Explorer support. Repository Make test targets are exposed as ordinary tasks when they exist.
+Test Explorer activates when the selected CLI advertises `test --discover` and `test --run`. It shows zero-argument `test_*` procedures as separate cases, with a file-level `main` case as fallback. Repository Make test targets remain separate ordinary tasks.
 
 The CLI's benchmark command is `vitte bench compiler`; it benchmarks the compiler and can emit JSON when the CLI's `--json FILE` option is used. It does not create an HTML or SVG report.
 

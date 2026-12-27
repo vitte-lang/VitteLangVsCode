@@ -9,6 +9,19 @@ and adheres to [SemVer](https://semver.org/spec/v2.0.0.html).
 ### Changed
 - Set the extension package identity to `vitte-lang.vitte-lang`, align the Marketplace description and official website metadata, and generate `dist/vitte-lang-VERSION.vsix`. The existing `VitteStudio.vitte-studio` listing is a separate published item; users will not receive updates across these identities automatically, so the legacy listing must remain available until a deliberate migration release. The `vitte.*` settings, `vit` language ID, and `.vit`/`.vitl` associations are unchanged.
 
+## [2.3.11] — 2026-12-27
+### Added
+- Show zero-argument `test_*` procedures as separate Test Explorer cases, with file and directory grouping, stable source locations, and one-file `vitte.testCurrent` runs.
+- Add configurable workspace scan bounds for file count, per-file and total size, elapsed time, and directory traversal.
+
+### Changed
+- Merge compiler-resolved references with the complete configured workspace source scan so loaded-module results do not hide reverse importers; refuse incomplete reference and rename scans.
+- Raise the default workspace scan budget to 4,096 files, 8 MiB per file, 256 MiB total, and 10 seconds.
+- Update the compiler compatibility evidence to `1.0_12.2026_4`.
+
+### Validation
+- The macOS arm64 release gate passes. Native debugger scenarios remain disabled in the default gate and are not advertised as supported on any platform.
+
 ### Added
 - Consume the compiler's one-position query for field identity, checked call/member/index result types, and loaded-module references when the selected toolchain advertises `--editor-query`. Probe support before launching cursor queries; retain snapshot/source fallback for incomplete documents or older toolchains. Refuse field rename unless checked compiler references are available. Procedure overloading remains unsupported by the language.
 - Report compiler-resolved import usage and name collisions in editor snapshots. Add safe unused-import removal, collision-free import sorting, unique-candidate add-import fixes with semantic rechecks, and Fix All composition that drops overlapping edits.

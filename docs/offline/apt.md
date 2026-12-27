@@ -1,6 +1,6 @@
 # Vitte via APT
 
-Offline documentation cache version: `1.0_12.2026_3`.
+Offline documentation cache version: `1.0_12.2026_4`.
 
 > **APT installation is not available yet.** The `.deb` packages and a
 > temporary signed repository pass CI, but the public archive is not
@@ -28,6 +28,6 @@ curl --fail --show-error --head https://apt.vitte-lang.org/
 apt-cache policy vitte
 ```
 
-The current source version targeted by CI is `1.0_12.2026_3`; no public APT
+The current source version targeted by CI is `1.0_12.2026_4`; no public APT
 version is available. See the online [APT guide](https://vitte-lang.org/installation/apt/)
 for publication status.

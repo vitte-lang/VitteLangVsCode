@@ -1,17 +1,17 @@
 {
   "schema": "vitte-capabilities@1",
-  "matrixVersion": "1.0.26",
+  "matrixVersion": "1.0.27",
   "updated": "2026-12-27",
   "versions": {
-    "extension": "2.3.10",
-    "languageServer": "2.3.10",
-    "compilerEvidence": "1.0_12.2026_3"
+    "extension": "2.3.11",
+    "languageServer": "2.3.11",
+    "compilerEvidence": "1.0_12.2026_4"
   },
   "statusDefinitions": {
     "implemented": "Behavior exists and has an automated test for the stated scope.",
     "partial": "Behavior exists for a bounded subset; the limitation and evidence are listed.",
     "planned": "Not advertised. Follow-up work is recorded below.",
-    "unavailable": "The active Vitte 1.0_12.2026_3 toolchain or packaged providers do not provide this behavior."
+    "unavailable": "The active Vitte 1.0_12.2026_4 toolchain or packaged providers do not provide this behavior."
   },
   "advertisingRule": "A capability is advertised only when advertised is true and evidence is non-empty. Partial capabilities must display their scope and limitation in Vitte: Show Capabilities.",
   "editorFeatures": [
@@ -36,7 +36,7 @@
       "advertised": true,
       "provider": "VS Code extension and Vitte CLI",
       "description": "Detects the nearest CLI-supported vitte.toml, runs Check/Build/Run on the active source through the selected CLI, applies folder-scoped compiler arguments, environment, target and module paths, and generates extension-owned task templates. Compiler-repository Make tasks are separate; repository Test tasks are offered only when Make exposes a test target.",
-      "limitation": "Test Explorer discovery is per-file and uses direct test/ or tests/ entries; it does not discover procedures within a file. The LSP does not infer generated-source mappings from manifests. Native DAP remains opt-in and is not advertised as a supported platform feature.",
+      "limitation": "The CLI and Test Explorer expose zero-argument `test_*` procedures as separate cases when the selected CLI provides the structured test contract; files without them remain file-level cases. The LSP does not infer generated-source mappings from manifests. Native DAP remains opt-in and is not advertised as a supported platform feature.",
       "evidence": [
         "test/project.test.cjs: project detection follows the nearest native CLI config and keeps workspace folders independent",
         "test/project.test.cjs: application commands use canonical CLI options and isolate editor output",
@@ -48,13 +48,15 @@
       "id": "test-explorer",
       "label": "Test discovery and execution in the native Test Explorer",
       "status": "partial",
-      "advertised": false,
+      "advertised": true,
       "provider": "Vitte CLI structured test contract and VS Code TestController",
-      "description": "When the selected CLI advertises the versioned test contract, discovers executable .vit files directly inside test/ and tests/ directories and runs each file as one Test Explorer case. The provider accepts stable relative IDs, source locations, structured state, duration, exit code and bounded output.",
-      "limitation": "The compiler evidence release 1.0_12.2026_3 provides structured `test --discover` / `test --run`. Discovery treats each executable `.vit` file directly inside a directory named `test` or `tests` as one case; it does not identify individual procedures or assertions. Runtime assertion locations, coverage, fixture isolation and parameterized cases are not provided. Requires a trusted workspace and a CLI that explicitly lists both structured-test options in `vitte help`; the repository shell driver is not a native Windows entry point.",
+      "description": "When the selected CLI advertises the versioned test contract, discovers top-level zero-argument `test_*` procedures in executable .vit files directly inside test/ and tests/ directories. Each procedure appears as a separate case under its source file; files without eligible procedures remain one file-level `main` case. The provider accepts stable IDs, source locations, structured state, duration, exit code and bounded output.",
+      "limitation": "The compiler evidence release 1.0_12.2026_4 provides structured procedure and file-level discovery with `test --discover` / `test --run`. Runtime assertion locations, coverage, fixture isolation and parameterized cases are not provided. Requires a trusted workspace and a CLI that explicitly lists both structured-test options in `vitte help`; the repository shell driver is not a native Windows entry point.",
       "evidence": [
         "src/testing/testExplorer.ts: provider checks `vitte help` for both structured-test options before discovery",
-        "src/tasks/buildTasks.ts: repository Make test tasks remain separate from project Test Explorer runs"
+        "src/tasks/buildTasks.ts: repository Make test tasks remain separate from project Test Explorer runs",
+        "test/test-discovery.test.cjs: procedure/file descriptor parsing, source grouping and path safety",
+        "compiler 1.0_12.2026_4 tests/test_vitte_cli.py: procedure discovery, selected entry launch, source location and structured result states"
       ],
       "followUp": "CAP-EXT-003"
     },
@@ -116,7 +118,7 @@
       "setting": "completion",
       "provider": "Vitte language server",
       "description": "Contextual completion uses bounded source indexes for declarations and imports, checked snapshots for inferred aggregate types, and compiler cursor queries for checked call/member/index receiver types when the selected compiler advertises `--editor-query`. Generic aggregate fields use concrete checked types when available.",
-      "limitation": "The compiler evidence release 1.0_12.2026_3 provides `--editor-query`; the server probes help before using it. Each uncached cursor query performs a full semantic pass and does not reuse compiler state. Invalid or incomplete documents fall back to source-derived results. Vitte has no overloaded procedure declarations or generic procedure instantiation. Missing module roots are shown as non-inserting status items.",
+      "limitation": "The compiler evidence release 1.0_12.2026_4 provides `--editor-query`; the server probes help before using it. Each uncached cursor query performs a full semantic pass and does not reuse compiler state. Invalid or incomplete documents fall back to source-derived results. Vitte has no overloaded procedure declarations or generic procedure instantiation. Missing module roots are shown as non-inserting status items.",
       "followUp": "CAP-LSP-002",
       "evidence": [
         "test/language.test.cjs: completion follows current struct fields, primitive types and indentation scopes",
@@ -150,7 +152,7 @@
       "setting": "hover",
       "provider": "Vitte language server",
       "description": "When the selected compiler advertises `--editor-query`, a cursor query supplies resolved identifier and field types, callable signatures, and enclosing call/member/index result types in valid current source. Source-derived declarations, documentation, builtins and unresolved-symbol explanations remain as fallback.",
-      "limitation": "The compiler evidence release 1.0_12.2026_3 provides cursor queries. The compiler performs a full semantic pass per uncached query. Invalid or incomplete documents continue to use source-derived information. Vitte does not currently define overloaded procedures.",
+      "limitation": "The compiler evidence release 1.0_12.2026_4 provides cursor queries. The compiler performs a full semantic pass per uncached query. Invalid or incomplete documents continue to use source-derived information. Vitte does not currently define overloaded procedures.",
       "evidence": [
         "test/language.test.cjs: source hover resolves current procedure, struct, field and binding declarations",
         "test/language.test.cjs: hover explains builtins, keywords and unresolved user symbols",
@@ -195,7 +197,7 @@
       "setting": "workspaceSymbols",
       "provider": "Vitte language server indexer",
       "description": "Searches declarations in open documents and a bounded scan of Vitte source files under workspace, configured project and module roots; groups nested results by their container.",
-      "limitation": "This is a source index, not a compiler symbol table. It scans at most 1,024 files, 64 MiB total and 4 MiB per file within two seconds; larger workspaces may omit results.",
+      "limitation": "This is a source index, not a compiler symbol table. The default scan budget is 4,096 files, 256 MiB total, 8 MiB per file and ten seconds; each bound is configurable within a documented safety range. Larger scans can still be refused.",
       "evidence": [
         "test/language.test.cjs: bundled server serves editor features, navigation and workspace symbols over stdio LSP"
       ]
@@ -276,8 +278,8 @@
       "advertised": true,
       "setting": "rename",
       "provider": "Vitte compiler cursor query plus Vitte language server versioned workspace edits",
-      "description": "Uses compiler field identity and checked references for field rename, refusing the operation when those locations are unavailable. Other tested local declarations, scoped references and explicit import references retain the source index path; public-symbol rename uses the bounded workspace scan. VS Code file moves update matching #import paths only when a unique project-root mapping is proven.",
-      "limitation": "The compiler query exposes resolved references for a checked source and its loaded module units but not a complete reverse-import workspace graph. Public and workspace rename still scan at most 1024 files, 64 MiB and two seconds; incomplete or changed scans, collisions, unresolved tokens and ambiguous file mappings are refused. The extension previews affected files and rechecks unsaved buffers before applying.",
+      "description": "Uses compiler field identity and checked references for field rename, refusing the operation when those locations are unavailable. Other tested local declarations, scoped references and explicit import references use the source index. References combine compiler locations with a complete configured workspace source scan; public-symbol rename uses the same scan. VS Code file moves update matching #import paths only when a unique project-root mapping is proven.",
+      "limitation": "The compiler query does not expose a complete reverse-import workspace graph, so global results depend on the configured source scan. Its default budget is 4,096 files, 256 MiB total, 8 MiB per file and ten seconds; each bound is configurable within a documented safety range. Incomplete or changed scans, collisions, unresolved tokens and ambiguous file mappings are refused. The extension previews affected files and rechecks unsaved buffers before applying.",
       "followUp": "CAP-LSP-001",
       "evidence": [
         "test/language.test.cjs: rename resolves current source declarations and ignores comments and strings",
@@ -309,7 +311,7 @@
       "advertised": false,
       "provider": "Vitte compiler editor snapshot and language server",
       "description": "Removes imports marked unused and non-ambiguous by a completed compiler check, and sorts contiguous import groups only when the compiler reports no imported-name collision.",
-      "limitation": "The compiler evidence release 1.0_12.2026_3 provides import-use metadata. Invalid source, compilers without metadata, ambiguous bindings, and import lines with attached syntax the server cannot preserve are left unchanged. This does not discover imports unused by reverse-importing files outside the checked root.",
+      "limitation": "The compiler evidence release 1.0_12.2026_4 provides import-use metadata. Invalid source, compilers without metadata, ambiguous bindings, and import lines with attached syntax the server cannot preserve are left unchanged. This does not discover imports unused by reverse-importing files outside the checked root.",
       "evidence": [
         "test/language.test.cjs: import refactorings require compiler-reported usage and reject unsafe or ambiguous edits",
         "server/src/server.ts: organizeImportsAction removes and sorts only checked import entries",
@@ -379,7 +381,7 @@
       "advertised": true,
       "provider": "Vitte language server source index and VS Code references command",
       "description": "Adds Find references lenses to source-indexed procedures and types.",
-      "limitation": "Reference results use the bounded source index, not a compiler reference graph. Run-test lenses are unavailable because the CLI exposes no per-file test discovery metadata.",
+      "limitation": "Reference results use the bounded source index, not a compiler reference graph. Run-test lenses are not present; discovered procedure cases are available in Test Explorer.",
       "followUp": "CAP-LSP-001",
       "evidence": [
         "test/language.test.cjs: bundled server serves editor features, navigation and workspace symbols over stdio LSP"
@@ -631,7 +633,7 @@
       "status": "partial",
       "description": "Discovers executable source-file tests with `--discover --format json`, and runs selected discovery IDs with `--run ID --format json`. With neither option, runs compiler repository suites in a source checkout.",
       "evidence": [
-        "The compiler evidence release 1.0_12.2026_3 exposes structured project-test discovery and execution.",
+        "The compiler evidence release 1.0_12.2026_4 exposes structured project-test discovery and execution.",
         "docs/cli.md: project test discovery, execution, locations and result states when provided by the selected toolchain"
       ]
     },
@@ -788,18 +790,18 @@
     "limits": {
       "queuedLspRequests": 64,
       "indexedDocuments": 4096,
-      "workspaceScanFiles": 1024,
-      "workspaceScanBytes": 67108864,
-      "workspaceScanMilliseconds": 2000,
-      "workspaceScanFileBytes": 4194304,
-      "referenceScanFiles": 1024,
-      "referenceScanBytes": 67108864,
-      "referenceScanMilliseconds": 2000,
-      "referenceScanFileBytes": 4194304,
-      "renameWorkspaceFiles": 1024,
-      "renameWorkspaceDirectories": 4096,
-      "renameWorkspaceBytes": 67108864,
-      "renameWorkspaceMilliseconds": 2000,
+      "workspaceScanFiles": 4096,
+      "workspaceScanBytes": 268435456,
+      "workspaceScanMilliseconds": 10000,
+      "workspaceScanFileBytes": 8388608,
+      "referenceScanFiles": 4096,
+      "referenceScanBytes": 268435456,
+      "referenceScanMilliseconds": 10000,
+      "referenceScanFileBytes": 8388608,
+      "renameWorkspaceFiles": 4096,
+      "renameWorkspaceDirectories": 16384,
+      "renameWorkspaceBytes": 268435456,
+      "renameWorkspaceMilliseconds": 10000,
       "indexCacheBytes": 33554432,
       "lintQueue": 512,
       "semanticTokenHistoryDocuments": 32,
@@ -849,13 +851,13 @@
       "id": "CAP-CLI-001",
       "label": "Add first-class test cases and runtime assertion locations",
       "status": "planned",
-      "description": "The CLI and Test Explorer currently treat each executable .vit file as one test. Add function-level cases, assertion source locations, coverage and fixture isolation only after the language/runtime exposes a stable test-case contract; do not infer procedure tests from naming conventions."
+      "description": "Add runtime assertion source locations, coverage, fixture isolation and parameterized cases after the language/runtime exposes stable metadata for those features. Individual zero-argument test_* procedure cases are now supported by the CLI contract."
     },
     {
       "id": "CAP-EXT-003",
       "label": "Add Test Explorer regression and VSIX evidence",
       "status": "planned",
-      "description": "Add automated discovery, run, cancellation, stale-root, invalid-schema and source-location cases, then validate the provider in the packaged VSIX on each claimed extension platform before advertising Test Explorer support."
+      "description": "Add dedicated extension-provider regression coverage for procedure grouping, cancellation, stale roots and invalid schemas, then verify the packaged VSIX provider on each claimed extension platform."
     },
     {
       "id": "CAP-PROJECT-001",

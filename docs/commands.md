@@ -16,7 +16,7 @@ Open the Command Palette with `Ctrl/Cmd+Shift+P` and search for `Vitte`. The com
 | **Vitte: Run** | Build and run the selected source or project entry point after Workspace Trust checks. |
 | **Vitte: Clean** | Ask the CLI to clean its recorded build outputs. |
 | **Vitte: Test (compiler repository only)** | Run the compiler repository test workflow when the selected checkout exposes the relevant Make target. |
-| **Vitte: Test Current File (unavailable)** | Reserved UI entry. The CLI has no per-file test discovery contract, so this does not provide Test Explorer execution. |
+| **Vitte: Test Current File** | Run all discovered `test_*()` procedures in the active `.vit` file, or its file-level `main` case when no test procedures are present. Requires the structured test CLI and Workspace Trust. |
 | **Vitte: Run Compiler Repository Tests** | Run repository-level tests when the compiler checkout exposes that workflow. |
 | **Vitte: Run Benchmarks** | Run the current `vitte bench compiler` command. This does not create HTML or SVG benchmark reports. |
 | **Vitte: New Project** | Create a project using the current `vitte.toml` shape and source syntax. |

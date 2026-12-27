@@ -730,7 +730,15 @@ test('versioned capability matrix records evidence and gates advertised behavior
     bytes: matrix.runtimeControls.limits.workspaceScanBytes,
     fileBytes: matrix.runtimeControls.limits.workspaceScanFileBytes,
     milliseconds: matrix.runtimeControls.limits.workspaceScanMilliseconds,
-  }, { files: 1024, bytes: 64 * 1024 * 1024, fileBytes: 4 * 1024 * 1024, milliseconds: 2000 });
+  }, { files: 4096, bytes: 256 * 1024 * 1024, fileBytes: 8 * 1024 * 1024, milliseconds: 10000 });
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const configProperties = manifest.contributes.configuration.properties;
+  assert.equal(configProperties['vitte.workspaceScan.maxFiles'].default, 4096);
+  assert.equal(configProperties['vitte.workspaceScan.maxFiles'].maximum, 100000);
+  assert.equal(configProperties['vitte.workspaceScan.maxFileSizeMB'].default, 8);
+  assert.equal(configProperties['vitte.workspaceScan.maxTotalSizeMB'].default, 256);
+  assert.equal(configProperties['vitte.workspaceScan.maxDurationMs'].default, 10000);
+  assert.equal(configProperties['vitte.workspaceScan.maxDirectories'].default, 16384);
   for (const feature of matrix.editorFeatures) {
     assert.ok(feature.id && feature.label && feature.status && feature.description, JSON.stringify(feature));
     if (feature.advertised) {
@@ -751,7 +759,7 @@ test('versioned capability matrix records evidence and gates advertised behavior
   }
   assert.ok(matrix.followUps.length > 0);
   assert.ok(matrix.followUps.every(item => item.status === 'planned' && /^CAP-[A-Z]+-\d+$/.test(item.id)));
-  assert.equal(matrix.versions.compilerEvidence, '1.0_12.2026_3');
+  assert.equal(matrix.versions.compilerEvidence, '1.0_12.2026_4');
 });
 
 test('every advertised editor capability has positive and negative regression evidence', () => {

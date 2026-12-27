@@ -5410,6 +5410,7 @@ interface RenameDocumentSnapshot {
 interface RenameWorkspaceSnapshot {
   roots: string[];
   files: Map<string, { hash: string; version?: number }>;
+  scanBudget: string;
 }
 
 async function captureWorkspaceEditSnapshots(edit: vscode.WorkspaceEdit): Promise<Map<string, RenameDocumentSnapshot>> {
@@ -5427,6 +5428,17 @@ async function captureWorkspaceEditSnapshots(edit: vscode.WorkspaceEdit): Promis
 
 async function captureRenameWorkspaceSnapshot(documentUri: vscode.Uri): Promise<RenameWorkspaceSnapshot> {
   const settings = vscode.workspace.getConfiguration("vitte", documentUri);
+  const boundedSetting = (key: string, fallback: number, minimum: number, maximum: number): number => {
+    const value = settings.get<number>(key, fallback);
+    return Number.isFinite(value) ? Math.min(maximum, Math.max(minimum, Math.round(value))) : fallback;
+  };
+  const scanBudget = {
+    maxFiles: boundedSetting("workspaceScan.maxFiles", 4096, 64, 100000),
+    maxFileSizeMB: boundedSetting("workspaceScan.maxFileSizeMB", 8, 1, 256),
+    maxTotalSizeMB: boundedSetting("workspaceScan.maxTotalSizeMB", 256, 16, 8192),
+    maxDurationMs: boundedSetting("workspaceScan.maxDurationMs", 10000, 500, 60000),
+  };
+  const scanBudgetKey = JSON.stringify(scanBudget);
   const folder = vscode.workspace.getWorkspaceFolder(documentUri);
   const firstRoot = folder?.uri.fsPath ?? process.cwd();
   const configuredProject = settings.get<string>("project.root", "").trim();
@@ -5438,35 +5450,64 @@ async function captureRenameWorkspaceSnapshot(documentUri: vscode.Uri): Promise<
     ...configuredModulePaths.map((root) => path.resolve(projectRoot ?? firstRoot, root.trim())).filter(Boolean),
   ]));
   const files = new Map<string, { hash: string; version?: number }>();
-  if (roots.length === 0) return { roots, files };
+  if (roots.length === 0) return { roots, files, scanBudget: scanBudgetKey };
 
   const exclude = "**/{.git,node_modules,.vscode,out,dist,build,target,.next}/**";
-  for (const root of roots) {
-    const found = await vscode.workspace.findFiles(
-      new vscode.RelativePattern(vscode.Uri.file(root), "**/*.{vit,vitl,vitte}"),
-      exclude,
-      1025,
-    );
-    for (const uri of found) files.set(uri.toString(), { hash: "" });
-    if (files.size > 1024) throw new Error("The Vitte workspace exceeds the safe rename preview limit of 1024 files.");
-  }
-
+  const deadline = Date.now() + scanBudget.maxDurationMs;
+  const scanCancellation = new vscode.CancellationTokenSource();
+  const timeout = setTimeout(() => scanCancellation.cancel(), scanBudget.maxDurationMs);
   let totalBytes = 0;
-  for (const [uriText] of files) {
-    const uri = vscode.Uri.parse(uriText);
-    const open = vscode.workspace.textDocuments.find((candidate) => candidate.uri.toString() === uriText);
-    const source = open ? open.getText() : await fs.promises.readFile(uri.fsPath, "utf8");
-    const bytes = Buffer.byteLength(source, "utf8");
-    if (bytes > 1024 * 1024 || totalBytes + bytes > 64 * 1024 * 1024) {
-      throw new Error(`The Vitte workspace exceeds the safe rename preview size limit at ${vscode.workspace.asRelativePath(uri, false)}.`);
+  try {
+    for (const root of roots) {
+      if (Date.now() >= deadline || scanCancellation.token.isCancellationRequested) {
+        throw new Error("The Vitte workspace rename preview exceeded its configured scan time.");
+      }
+      const found = await vscode.workspace.findFiles(
+        new vscode.RelativePattern(vscode.Uri.file(root), "**/*.{vit,vitl,vitte}"),
+        exclude,
+        scanBudget.maxFiles + 1,
+        scanCancellation.token,
+      );
+      for (const uri of found) files.set(uri.toString(), { hash: "" });
+      if (files.size > scanBudget.maxFiles) {
+        throw new Error(`The Vitte workspace exceeds the configured rename preview limit of ${scanBudget.maxFiles} files.`);
+      }
     }
-    totalBytes += bytes;
-    files.set(uriText, {
-      hash: createHash("sha256").update(source, "utf8").digest("hex"),
-      ...(open ? { version: open.version } : {}),
-    });
+
+    for (const [uriText] of files) {
+      if (Date.now() >= deadline || scanCancellation.token.isCancellationRequested) {
+        throw new Error("The Vitte workspace rename preview exceeded its configured scan time.");
+      }
+      const uri = vscode.Uri.parse(uriText);
+      const open = vscode.workspace.textDocuments.find((candidate) => candidate.uri.toString() === uriText);
+      let source: string;
+      if (open) {
+        source = open.getText();
+      } else {
+        const stats = await fs.promises.stat(uri.fsPath);
+        if (stats.size > scanBudget.maxFileSizeMB * 1024 * 1024) {
+          throw new Error(`The Vitte source file exceeds the configured rename preview size at ${vscode.workspace.asRelativePath(uri, false)}.`);
+        }
+        source = await fs.promises.readFile(uri.fsPath, "utf8");
+      }
+      const bytes = Buffer.byteLength(source, "utf8");
+      if (bytes > scanBudget.maxFileSizeMB * 1024 * 1024 || totalBytes + bytes > scanBudget.maxTotalSizeMB * 1024 * 1024) {
+        throw new Error(`The Vitte workspace exceeds its configured rename preview size at ${vscode.workspace.asRelativePath(uri, false)}.`);
+      }
+      totalBytes += bytes;
+      files.set(uriText, {
+        hash: createHash("sha256").update(source, "utf8").digest("hex"),
+        ...(open ? { version: open.version } : {}),
+      });
+    }
+    if (Date.now() >= deadline || scanCancellation.token.isCancellationRequested) {
+      throw new Error("The Vitte workspace rename preview exceeded its configured scan time.");
+    }
+  } finally {
+    clearTimeout(timeout);
+    scanCancellation.dispose();
   }
-  return { roots, files };
+  return { roots, files, scanBudget: scanBudgetKey };
 }
 
 async function validateRenameWorkspaceSnapshot(
@@ -5476,6 +5517,7 @@ async function validateRenameWorkspaceSnapshot(
   try {
     const current = await captureRenameWorkspaceSnapshot(documentUri);
     if (current.roots.join("\n") !== before.roots.join("\n")) return "The project roots changed during the preview; request a new rename.";
+    if (current.scanBudget !== before.scanBudget) return "The workspace scan settings changed during the preview; request a new rename.";
     if (current.files.size !== before.files.size) return "The set of Vitte files changed during the preview; request a new rename.";
     for (const [uri, oldFile] of before.files) {
       const newFile = current.files.get(uri);

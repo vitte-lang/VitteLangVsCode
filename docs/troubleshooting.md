@@ -28,11 +28,11 @@ Formatting delegates to the compiler-owned `vitte-fmt` executable. Use **Vitte: 
 
 Check `vitte.server.offline` and `vitte.server.offlinePermanent`, then run **Vitte: Restart Language Server**. Ensure `vitte.lsp.path` points to a stdio-compatible server with a compatible reported version. Inspect **Vitte: Show Server Log**. If verbose protocol tracing is enabled, disable it before sharing logs because it can contain source text.
 
-Large source files, workspace scans and concurrent requests are bounded. Increase a relevant timeout only after identifying a valid operation that routinely exceeds its configured limit. An incomplete or ambiguous rename is refused to protect the workspace.
+Large source files, workspace scans and concurrent requests are bounded. Workspace symbols, references and rename share the `vitte.workspaceScan.*` settings; the defaults are 4,096 files, 8 MiB per file, 256 MiB total, 10 seconds and 16,384 directories per root. Raise the relevant bound for a larger project. An incomplete or ambiguous rename is refused to protect the workspace.
 
 ## Build, run and tests
 
-Build and Run use the current Vitte CLI and project entry. Test Explorer integration is unavailable because the CLI does not expose per-file discovery metadata. **Vitte: Test (compiler repository only)** and **Vitte: Run Compiler Repository Tests** require a compiler source checkout with the corresponding Make target.
+Build and Run use the current Vitte CLI and project entry. Test Explorer appears only when the selected CLI advertises structured test discovery and execution. **Vitte: Test (compiler repository only)** and **Vitte: Run Compiler Repository Tests** require a compiler source checkout with the corresponding Make target.
 
 The benchmark command invokes `vitte bench compiler`; it does not create HTML/SVG reports. The native DAP backend is experimental, disabled by default and not a supported cross-platform debugger. Use an external compatible adapter or the Build/Run commands.
 

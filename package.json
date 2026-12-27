@@ -2,7 +2,7 @@
   "name": "vitte-lang",
   "displayName": "Vitte Language Support",
   "description": "Official language support for Vitte, featuring advanced IntelliSense, semantic highlighting, compiler integration, diagnostics, formatting and documentation.",
-  "version": "2.3.10",
+  "version": "2.3.11",
   "publisher": "vitte-lang",
   "license": "MIT",
   "repository": {
@@ -1197,18 +1197,58 @@
         },
         "vitte.requestTimeouts.references": {
           "type": "number",
-          "default": 2500,
+          "default": 10000,
           "minimum": 50,
-          "maximum": 5000,
+          "maximum": 60000,
           "description": "Timeout (ms) for references.",
           "scope": "resource"
         },
         "vitte.requestTimeouts.rename": {
           "type": "number",
-          "default": 800,
+          "default": 15000,
           "minimum": 50,
-          "maximum": 5000,
+          "maximum": 60000,
           "description": "Timeout (ms) for rename.",
+          "scope": "resource"
+        },
+        "vitte.workspaceScan.maxFiles": {
+          "type": "number",
+          "default": 4096,
+          "minimum": 64,
+          "maximum": 100000,
+          "description": "Maximum Vitte files considered by workspace symbols, references and rename.",
+          "scope": "resource"
+        },
+        "vitte.workspaceScan.maxFileSizeMB": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 256,
+          "description": "Maximum size in MiB for one Vitte source file in a workspace scan.",
+          "scope": "resource"
+        },
+        "vitte.workspaceScan.maxTotalSizeMB": {
+          "type": "number",
+          "default": 256,
+          "minimum": 16,
+          "maximum": 8192,
+          "description": "Maximum total source size in MiB for one workspace scan.",
+          "scope": "resource"
+        },
+        "vitte.workspaceScan.maxDurationMs": {
+          "type": "number",
+          "default": 10000,
+          "minimum": 500,
+          "maximum": 60000,
+          "description": "Maximum elapsed time in milliseconds for workspace indexing and rename scans.",
+          "scope": "resource"
+        },
+        "vitte.workspaceScan.maxDirectories": {
+          "type": "number",
+          "default": 16384,
+          "minimum": 256,
+          "maximum": 250000,
+          "description": "Maximum directories traversed per scan; indexing applies this bound to each workspace root.",
           "scope": "resource"
         },
         "vitte.requestTimeouts.documentSymbols": {

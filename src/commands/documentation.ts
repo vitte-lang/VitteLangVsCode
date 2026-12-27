@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 
-export const OFFLINE_DOCS_VERSION = "1.0_12.2026_3";
+export const OFFLINE_DOCS_VERSION = "1.0_12.2026_4";
 
 export const INSTALLATION_DOCS = [
   {

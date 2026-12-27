@@ -229,6 +229,13 @@ interface ServerSettings {
   requestMaxConcurrent: number;
   indexerMaxRssMB: number;
   indexerCacheEnabled: boolean;
+  workspaceScan: {
+    maxFiles?: number;
+    maxFileSizeMB?: number;
+    maxTotalSizeMB?: number;
+    maxDurationMs?: number;
+    maxDirectories?: number;
+  };
   lint: {
     maxLineLength?: number;
     allowTabs?: boolean;
@@ -272,10 +279,17 @@ const DEFAULT_SETTINGS: ServerSettings = {
   lintDebounceMs: 200,
   maxFileSizeKB: 1024, // 1 MB
   requestTimeoutMs: 800,
-  requestTimeouts: { workspaceSymbols: 2500 },
+  requestTimeouts: { workspaceSymbols: 2500, references: 10000, rename: 15000 },
   requestMaxConcurrent: 4,
   indexerMaxRssMB: 1024,
   indexerCacheEnabled: true,
+  workspaceScan: {
+    maxFiles: 4096,
+    maxFileSizeMB: 8,
+    maxTotalSizeMB: 256,
+    maxDurationMs: 10000,
+    maxDirectories: 16384,
+  },
   lint: {},
   inlayHints: {
     parameterHints: true,
@@ -617,6 +631,10 @@ async function applyConfiguration(): Promise<void> {
         ...(cfg?.completion ?? {}),
         ...(completionCfg ?? {}),
       };
+      merged.workspaceScan = {
+        ...DEFAULT_SETTINGS.workspaceScan,
+        ...(cfg?.workspaceScan ?? {}),
+      };
       merged.lintDebounceMs = clampNumber(merged.lintDebounceMs, 0, 2000, DEFAULT_SETTINGS.lintDebounceMs);
       merged.maxFileSizeKB = clampNumber(merged.maxFileSizeKB, 64, 10000, DEFAULT_SETTINGS.maxFileSizeKB);
       merged.requestTimeoutMs = clampNumber(merged.requestTimeoutMs, 100, 5000, DEFAULT_SETTINGS.requestTimeoutMs);
@@ -624,6 +642,11 @@ async function applyConfiguration(): Promise<void> {
       merged.requestMaxConcurrent = clampNumber(merged.requestMaxConcurrent, 1, 32, DEFAULT_SETTINGS.requestMaxConcurrent);
       merged.indexerMaxRssMB = clampNumber(merged.indexerMaxRssMB, 256, 8192, DEFAULT_SETTINGS.indexerMaxRssMB);
       merged.indexerCacheEnabled = cfg?.indexerCacheEnabled ?? DEFAULT_SETTINGS.indexerCacheEnabled;
+      merged.workspaceScan.maxFiles = clampNumber(merged.workspaceScan.maxFiles ?? DEFAULT_SETTINGS.workspaceScan.maxFiles!, 64, 100000, DEFAULT_SETTINGS.workspaceScan.maxFiles!);
+      merged.workspaceScan.maxFileSizeMB = clampNumber(merged.workspaceScan.maxFileSizeMB ?? DEFAULT_SETTINGS.workspaceScan.maxFileSizeMB!, 1, 256, DEFAULT_SETTINGS.workspaceScan.maxFileSizeMB!);
+      merged.workspaceScan.maxTotalSizeMB = clampNumber(merged.workspaceScan.maxTotalSizeMB ?? DEFAULT_SETTINGS.workspaceScan.maxTotalSizeMB!, 16, 8192, DEFAULT_SETTINGS.workspaceScan.maxTotalSizeMB!);
+      merged.workspaceScan.maxDurationMs = clampNumber(merged.workspaceScan.maxDurationMs ?? DEFAULT_SETTINGS.workspaceScan.maxDurationMs!, 500, 60000, DEFAULT_SETTINGS.workspaceScan.maxDurationMs!);
+      merged.workspaceScan.maxDirectories = clampNumber(merged.workspaceScan.maxDirectories ?? DEFAULT_SETTINGS.workspaceScan.maxDirectories!, 256, 250000, DEFAULT_SETTINGS.workspaceScan.maxDirectories!);
       merged.requestTimeouts = { ...DEFAULT_SETTINGS.requestTimeouts, ...(cfg?.requestTimeouts ?? {}) };
       if (requestSequence !== configurationRequestSequence) return;
       globalSettings = merged;
@@ -939,7 +962,6 @@ async function withTimeout<T>(task: Promise<T>, ms: number): Promise<T> {
 function timeoutFor(feature: keyof ServerSettings["requestTimeouts"]): number {
   const per = globalSettings.requestTimeouts?.[feature];
   if (typeof per === "number" && Number.isFinite(per) && per > 0) return per;
-  if (feature === "references") return REFERENCES_ANALYSIS_TIMEOUT_MS;
   return globalSettings.requestTimeoutMs;
 }
 
@@ -1369,8 +1391,9 @@ connection.onReferences(async (params: ReferenceParams, token?: CancellationToke
     const start = now();
     const doc = documents.get(params.textDocument.uri);
     if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
-    if (tooLarge(doc, REFERENCES_WORKSPACE_SOURCE_SCAN_BUDGET.fileByteLimit)) {
-      explainLargeDocument("references", REFERENCES_WORKSPACE_SOURCE_SCAN_BUDGET.fileByteLimit);
+      const scanBudget = workspaceSourceScanBudget("references");
+      if (tooLarge(doc, scanBudget.fileByteLimit)) {
+      explainLargeDocument("references", scanBudget.fileByteLimit);
       return [];
     }
     try {
@@ -1378,20 +1401,15 @@ connection.onReferences(async (params: ReferenceParams, token?: CancellationToke
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
-      if (semanticQuery?.symbol && semanticQuery.references.length > 0) {
-        const resolved = await compilerQueryLocations(semanticQuery, environment, params.context.includeDeclaration);
-        if (resolved.length > 0) {
-          metric("references", start, doc.uri, resolved.length);
-          recordSuccess();
-          return resolved;
-        }
-      }
+      const compilerLocations = semanticQuery?.symbol && semanticQuery.references.length > 0
+        ? await compilerQueryLocations(semanticQuery, environment, params.context.includeDeclaration)
+        : [];
       const scan = await collectWorkspaceSourceDocuments(
         environment,
         token,
         () => requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision) && workspaceContentRevision === requestedWorkspaceRevision,
         undefined,
-        REFERENCES_WORKSPACE_SOURCE_SCAN_BUDGET,
+        scanBudget,
       );
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       if (workspaceContentRevision !== requestedWorkspaceRevision) return [];
@@ -1401,10 +1419,16 @@ connection.onReferences(async (params: ReferenceParams, token?: CancellationToke
         timeoutFor("references"),
       );
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
-      if (!outcome.locations.length && outcome.unavailableReason) explainUnavailable("references", outcome.unavailableReason);
-      metric("references", start, doc.uri, outcome.locations.length);
+      if (!outcome.locations.length && outcome.unavailableReason && compilerLocations.length === 0) explainUnavailable("references", outcome.unavailableReason);
+      const mergedLocations = new Map<string, Location>();
+      for (const location of [...outcome.locations, ...compilerLocations]) {
+        const key = `${location.uri}:${location.range.start.line}:${location.range.start.character}:${location.range.end.line}:${location.range.end.character}`;
+        mergedLocations.set(key, location);
+      }
+      const locations = Array.from(mergedLocations.values());
+      metric("references", start, doc.uri, locations.length);
       recordSuccess();
-      return outcome.locations;
+      return locations;
     } catch (e) {
       metric("references", start, doc?.uri ?? "unknown", undefined, e);
       recordFailure();
@@ -1717,7 +1741,7 @@ connection.onWorkspaceSymbol(async (params: WorkspaceSymbolParams, token?: Cance
     try {
       const roots = await resolveWorkspaceRoots();
       const sourceDocsByUri = new Map<string, TextDocument>();
-      const scanBudget = DEFAULT_WORKSPACE_SOURCE_SCAN_BUDGET;
+      const scanBudget = workspaceSourceScanBudget("du workspace");
       const scanDeadline = Date.now() + scanBudget.timeLimitMs;
       for (const root of roots) {
         if (cancelled(token) || configurationRevision !== requestedConfigurationRevision || workspaceContentRevision !== requestedWorkspaceRevision) return [];
@@ -2482,12 +2506,14 @@ async function collectWorkspaceRenameDocuments(
     try { openRealPaths.add(normalizedPathForComparison(await fs.realpath(fileURLToPath(targetUri)))); } catch { /* the target read reports the failure */ }
   }
 
-  const deadline = Date.now() + 2000;
-  const fileLimit = 1024;
-  const totalByteLimit = 64 * 1024 * 1024;
+  const budget = workspaceSourceScanBudget("renommage");
+  const deadline = Date.now() + budget.timeLimitMs;
+  const fileLimit = budget.fileLimit;
+  const fileByteLimit = budget.fileByteLimit;
+  const totalByteLimit = budget.totalByteLimit;
   const filePaths = new Map<string, string>();
   const visitedDirectories = new Set<string>();
-  const maxQueuedDirectories = 4096;
+  const maxQueuedDirectories = budget.directoryLimit;
   const directorySnapshots = new Map<string, { mtimeMs: number; ctimeMs: number }>();
   const queue = [...roots];
   const skip = new Set([".git", "node_modules", ".vscode", "out", "dist", "build", "target", ".next"]);
@@ -2518,6 +2544,11 @@ async function collectWorkspaceRenameDocuments(
     const canonicalDirectory = normalizedPathForComparison(realDirectory);
     if (visitedDirectories.has(canonicalDirectory)) continue;
     visitedDirectories.add(canonicalDirectory);
+    if (visitedDirectories.size > budget.directoryLimit) {
+      complete = false;
+      reason = `Le scan de renommage dépasse la limite de ${budget.directoryLimit} dossiers.`;
+      break;
+    }
     let directoryHandle: Awaited<ReturnType<typeof fs.opendir>>;
     try {
       directoryHandle = await fs.opendir(normalizedDirectory);
@@ -2607,9 +2638,9 @@ async function collectWorkspaceRenameDocuments(
         reason = "Le renommage a été annulé après un changement de document, configuration ou workspace.";
         break;
       }
-      if (!stats.isFile() || stats.size > 1024 * 1024 || totalBytes + stats.size > totalByteLimit) {
+      if (!stats.isFile() || stats.size > fileByteLimit || totalBytes + stats.size > totalByteLimit) {
         complete = false;
-        reason = `Le fichier « ${file} » dépasse la limite de lecture sûre pour le renommage.`;
+        reason = `Le fichier « ${file} » dépasse la limite de lecture configurée pour le renommage.`;
         continue;
       }
       totalBytes += stats.size;
@@ -2635,7 +2666,7 @@ async function collectWorkspaceRenameDocuments(
         reason = "La déclaration ciblée se trouve hors des racines indexées; les références du projet ne peuvent pas être vérifiées.";
       }
       const stats = await fs.stat(file);
-      if (stats.size > 1024 * 1024) throw new Error("source exceeds safe file size");
+      if (stats.size > fileByteLimit || totalBytes + stats.size > totalByteLimit) throw new Error("source exceeds configured workspace scan size");
       const source = await fs.readFile(file, "utf8");
       out.set(targetUri, TextDocument.create(targetUri, "vit", 0, source));
       diskFiles.set(targetUri, { path: file, mtimeMs: stats.mtimeMs, size: stats.size, contentHash: hashRenameText(source) });
@@ -2791,17 +2822,17 @@ interface WorkspaceSourceScan {
   reason?: string;
 }
 
-async function walkVitteFiles(root: string, limit: number, deadline: number, token?: CancellationToken, keepGoing: () => boolean = () => true): Promise<{ paths: string[]; complete: boolean }> {
+async function walkVitteFiles(root: string, limit: number, deadline: number, token?: CancellationToken, keepGoing: () => boolean = () => true, directoryLimit = globalSettings.workspaceScan.maxDirectories ?? 16384): Promise<{ paths: string[]; complete: boolean }> {
   const out: string[] = [];
   const queue: string[] = [root];
   const visitedDirectories = new Set<string>();
-  const maxQueuedDirectories = 4096;
+  const maxQueuedDirectories = directoryLimit;
   let realRoot: string;
   try { realRoot = await fs.realpath(root); } catch { return { paths: out, complete: false }; }
   let complete = true;
   const skip = new Set([".git", "node_modules", ".vscode", "out", "dist", "build", "target", ".next"]);
 
-  while (queue.length > 0 && out.length < limit && Date.now() < deadline && !cancelled(token) && keepGoing()) {
+  while (queue.length > 0 && out.length <= limit && Date.now() < deadline && !cancelled(token) && keepGoing()) {
     const dir = queue.shift()!;
     let realDirectory: string;
     try { realDirectory = await fs.realpath(dir); } catch { complete = false; continue; }
@@ -2809,6 +2840,7 @@ async function walkVitteFiles(root: string, limit: number, deadline: number, tok
     if (relativeDirectory.startsWith(`..${path.sep}`) || relativeDirectory === ".." || path.isAbsolute(relativeDirectory)) continue;
     if (visitedDirectories.has(realDirectory)) continue;
     visitedDirectories.add(realDirectory);
+    if (visitedDirectories.size > directoryLimit) return { paths: out, complete: false };
     let directoryHandle: Awaited<ReturnType<typeof fs.opendir>>;
     try {
       directoryHandle = await fs.opendir(dir);
@@ -2818,7 +2850,7 @@ async function walkVitteFiles(root: string, limit: number, deadline: number, tok
     }
     try {
       for await (const e of directoryHandle) {
-        if (out.length >= limit || Date.now() >= deadline || cancelled(token) || !keepGoing()) break;
+        if (out.length > limit || Date.now() >= deadline || cancelled(token) || !keepGoing()) break;
         const entryPath = path.join(dir, e.name);
         let isDirectory = e.isDirectory();
         let isFile = e.isFile();
@@ -2847,8 +2879,8 @@ async function walkVitteFiles(root: string, limit: number, deadline: number, tok
       return { paths: out, complete: false };
     }
   }
-  if (cancelled(token) || !keepGoing() || Date.now() >= deadline || out.length >= limit || queue.length > 0) complete = false;
-  return { paths: out, complete };
+  if (cancelled(token) || !keepGoing() || Date.now() >= deadline || out.length > limit || queue.length > 0) complete = false;
+  return { paths: out.slice(0, limit), complete };
 }
 
 const workspaceSourceCache = new Map<string, { mtimeMs: number; ctimeMs: number; size: number; doc: TextDocument }>();
@@ -2858,25 +2890,22 @@ interface WorkspaceSourceScanBudget {
   fileByteLimit: number;
   totalByteLimit: number;
   timeLimitMs: number;
+  directoryLimit: number;
   scanLabel: string;
 }
 
-const DEFAULT_WORKSPACE_SOURCE_SCAN_BUDGET: WorkspaceSourceScanBudget = {
-  fileLimit: 1024,
-  fileByteLimit: 4 * 1024 * 1024,
-  totalByteLimit: 64 * 1024 * 1024,
-  timeLimitMs: 2000,
-  scanLabel: "du workspace",
-};
-
-const REFERENCES_WORKSPACE_SOURCE_SCAN_BUDGET: WorkspaceSourceScanBudget = {
-  fileLimit: 1024,
-  fileByteLimit: 4 * 1024 * 1024,
-  totalByteLimit: 64 * 1024 * 1024,
-  timeLimitMs: 2000,
-  scanLabel: "des références",
-};
-const REFERENCES_ANALYSIS_TIMEOUT_MS = 2500;
+function workspaceSourceScanBudget(scanLabel: string): WorkspaceSourceScanBudget {
+  const settings = globalSettings.workspaceScan;
+  const mib = 1024 * 1024;
+  return {
+    fileLimit: settings.maxFiles ?? DEFAULT_SETTINGS.workspaceScan.maxFiles!,
+    fileByteLimit: (settings.maxFileSizeMB ?? DEFAULT_SETTINGS.workspaceScan.maxFileSizeMB!) * mib,
+    totalByteLimit: (settings.maxTotalSizeMB ?? DEFAULT_SETTINGS.workspaceScan.maxTotalSizeMB!) * mib,
+    timeLimitMs: settings.maxDurationMs ?? DEFAULT_SETTINGS.workspaceScan.maxDurationMs!,
+    directoryLimit: settings.maxDirectories ?? DEFAULT_SETTINGS.workspaceScan.maxDirectories!,
+    scanLabel,
+  };
+}
 
 function normalizedPathForComparison(value: string): string {
   const normalized = path.resolve(value);
@@ -2899,8 +2928,9 @@ async function collectWorkspaceSourceDocuments(
   token?: CancellationToken,
   keepGoing: () => boolean = () => true,
   sharedDeadline?: number,
-  budget: WorkspaceSourceScanBudget = DEFAULT_WORKSPACE_SOURCE_SCAN_BUDGET,
+  budget?: WorkspaceSourceScanBudget,
 ): Promise<WorkspaceSourceScan> {
+  budget ??= workspaceSourceScanBudget("du workspace");
   const out = new Map<string, TextDocument>();
   const roots = Array.from(new Set([...(environment.workspaceRoots ?? []), environment.projectRoot, ...(environment.modulePaths ?? [])].filter((root): root is string => Boolean(root))));
   if (roots.length === 0) return { documents: [], complete: true };
@@ -2933,7 +2963,7 @@ async function collectWorkspaceSourceDocuments(
     if (Date.now() >= deadline) { reason = `Le scan ${scanLabel} a dépassé sa limite de ${budget.timeLimitMs} ms.`; break; }
     if (out.size >= fileLimit) { reason = `Le scan ${scanLabel} a dépassé sa limite de ${fileLimit} documents.`; break; }
     const remainingFileLimit = fileLimit - out.size;
-    const walk = await walkVitteFiles(root, remainingFileLimit, deadline, token, keepGoing);
+    const walk = await walkVitteFiles(root, remainingFileLimit, deadline, token, keepGoing, budget.directoryLimit);
     if (!walk.complete) {
       reason = cancelled(token) || !keepGoing()
         ? "La requête a été annulée après un changement de document ou de workspace."
@@ -2963,7 +2993,7 @@ async function collectWorkspaceSourceDocuments(
         }
         totalBytes += stats.size;
         const cacheKey = `${cacheScope}\0${uri}`;
-        const cacheable = stats.size <= DEFAULT_WORKSPACE_SOURCE_SCAN_BUDGET.fileByteLimit;
+        const cacheable = stats.size <= 4 * mib;
         const cached = cacheable ? workspaceSourceCache.get(cacheKey) : undefined;
         if (cached?.mtimeMs === stats.mtimeMs && cached.ctimeMs === stats.ctimeMs && cached.size === stats.size) {
           out.set(uri, cached.doc);

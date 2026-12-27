@@ -1,6 +1,6 @@
 # Installation & Package Managers
 
-Offline documentation cache version: `1.0_12.2026_3`.
+Offline documentation cache version: `1.0_12.2026_4`.
 These guides are bundled with Vitte Language Support and work without a network
 connection.
 

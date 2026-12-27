@@ -3,19 +3,7 @@ import * as vscode from "vscode";
 import { locateVitteRuntime } from "../debug/runtimeLocator";
 import { resolveProjectRoot } from "../utils/project";
 import { spawnManaged } from "../utils/managedProcesses";
-
-interface CliTestLocation {
-  uri: string;
-  line: number;
-  character: number;
-}
-
-interface CliTestDescriptor {
-  id: string;
-  name: string;
-  uri: string;
-  location: CliTestLocation;
-}
+import { parseTestDiscovery, testDescriptorSourcePath } from "./testDiscovery";
 
 interface TestRecord {
   cli: string;
@@ -131,7 +119,7 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
       }
       return;
     }
-    const discovery = parseDiscovery(invocation.stdout, root);
+      const discovery = parseTestDiscovery(invocation.stdout, root);
     if (!discovery?.complete) {
       console.warn(`Vitte test discovery returned no complete result for ${folder.name}.`);
       return;
@@ -142,14 +130,11 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
     controller.items.add(rootItem);
     for (const descriptor of discovery.tests) {
       const sourceUri = vscode.Uri.parse(descriptor.uri);
-      const resolvedRoot = path.resolve(root);
-      const resolvedSource = path.resolve(sourceUri.fsPath);
-      const relative = path.relative(resolvedRoot, resolvedSource);
-      if (sourceUri.scheme !== "file" || !descriptor.id || path.isAbsolute(relative)
-        || relative === ".." || relative.startsWith(`..${path.sep}`)
-        || comparablePath(path.resolve(resolvedRoot, descriptor.id)) !== comparablePath(resolvedSource)) continue;
+      const fileId = descriptor.fileId ?? descriptor.id;
+      const sourcePath = testDescriptorSourcePath(root, descriptor);
+      if (sourceUri.scheme !== "file" || !descriptor.id || !sourcePath) continue;
       let collection = rootItem.children;
-      const parts = descriptor.id.split("/");
+      const parts = fileId.split("/");
       const folderParts = parts.slice(0, -1);
       const parentPath: string[] = [];
       for (const part of folderParts) {
@@ -161,6 +146,15 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
           collection.add(parent);
         }
         collection = parent.children;
+      }
+      if (descriptor.entry) {
+        const fileItemId = `workspace:${key}/file:${fileId}`;
+        let fileItem = collection.get(fileItemId);
+        if (!fileItem) {
+          fileItem = controller.createTestItem(fileItemId, path.posix.basename(fileId), sourceUri);
+          collection.add(fileItem);
+        }
+        collection = fileItem.children;
       }
       const itemId = `workspace:${key}/test:${descriptor.id}`;
       const item = controller.createTestItem(itemId, descriptor.name, sourceUri);
@@ -193,13 +187,15 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("vitte.testCurrent", async () => {
       const document = vscode.window.activeTextEditor?.document;
       if (!document) return;
-      const item = [...records.values()].find((record) => record.item.uri?.toString() === document.uri.toString())?.item;
-      if (!item) {
+      const items = [...records.values()]
+        .filter((record) => record.item.uri?.toString() === document.uri.toString())
+        .map((record) => record.item);
+      if (items.length === 0) {
         void vscode.window.showWarningMessage("This file is not a discovered Vitte test. Add it directly under a test/ or tests/ directory.");
         return;
       }
       const cancellation = new vscode.CancellationTokenSource();
-      try { await runSelection([item], cancellation.token); }
+      try { await runSelection(items, cancellation.token); }
       finally { cancellation.dispose(); }
     }),
     vscode.commands.registerCommand("vitte.runTests", async () => {
@@ -256,34 +252,6 @@ function collectTests(items: readonly vscode.TestItem[], records: ReadonlyMap<st
   };
   for (const item of items) visit(item);
   return [...found.values()];
-}
-
-function parseDiscovery(stdout: string, root: string): { complete: boolean; tests: CliTestDescriptor[] } | undefined {
-  try {
-    const value = JSON.parse(stdout) as Record<string, unknown>;
-    if (value.schema !== "vitte.test-discovery" || value.schemaVersion !== 1 || typeof value.root !== "string"
-      || typeof value.complete !== "boolean" || !Array.isArray(value.tests)) return undefined;
-    const responseRoot = vscode.Uri.parse(value.root);
-    if (responseRoot.scheme !== "file" || comparablePath(responseRoot.fsPath) !== comparablePath(root)) return undefined;
-    const tests = value.tests.filter((candidate): candidate is CliTestDescriptor => {
-      if (!candidate || typeof candidate !== "object") return false;
-      const item = candidate as Record<string, unknown>;
-      const location = item.location as Record<string, unknown> | undefined;
-      return typeof item.id === "string" && typeof item.name === "string" && typeof item.uri === "string"
-        && Boolean(location) && typeof location?.uri === "string"
-        && Number.isInteger(location?.line) && Number.isInteger(location?.character)
-        && location?.uri === item.uri;
-    });
-    if (tests.length !== value.tests.length) return undefined;
-    return { complete: value.complete, tests };
-  } catch {
-    return undefined;
-  }
-}
-
-function comparablePath(value: string): string {
-  const resolved = path.resolve(value);
-  return process.platform === "win32" ? resolved.toLocaleLowerCase("en-US") : resolved;
 }
 
 function firstNonEmpty(...values: readonly string[]): string | undefined {

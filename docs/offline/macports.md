@@ -1,6 +1,6 @@
 # Vitte via MacPorts
 
-Offline documentation cache version: `1.0_12.2026_3`.
+Offline documentation cache version: `1.0_12.2026_4`.
 
 The project-maintained [MacPorts overlay](https://github.com/vitte-lang/macports-vitte)
 is not part of the official MacPorts catalogue. It builds from a pinned source

@@ -1,6 +1,6 @@
 # Vitte via Homebrew
 
-Offline documentation cache version: `1.0_12.2026_3`.
+Offline documentation cache version: `1.0_12.2026_4`.
 
 The [Vitte Homebrew tap](https://github.com/vitte-lang/homebrew-vitte) builds
 from a pinned source snapshot for native macOS ARM64/x86_64 and Linux
