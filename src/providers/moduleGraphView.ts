@@ -399,7 +399,7 @@ export function registerModuleGraphView(context: vscode.ExtensionContext): void 
     vscode.languages.onDidChangeDiagnostics(() => provider.scheduleRefresh()),
     vscode.window.onDidChangeActiveTextEditor(() => provider.scheduleRefresh(100)),
     vscode.commands.registerCommand("vitte.moduleGraph.refresh", async () => {
-      await vscode.commands.executeCommand("workbench.action.focusView", ModuleGraphProvider.viewType);
+      await vscode.commands.executeCommand(`${ModuleGraphProvider.viewType}.focus`);
       await provider.refresh();
     }),
     vscode.commands.registerCommand("vitte.moduleGraph.openModule", async (moduleName: string) => {

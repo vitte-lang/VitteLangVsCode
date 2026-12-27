@@ -189,7 +189,7 @@ export function registerCommandCenterView(
       ) p.scheduleRefresh();
     }),
     vscode.commands.registerCommand("vitte.commandCenter.refresh", async () => {
-      await vscode.commands.executeCommand("workbench.action.focusView", CommandCenterProvider.viewId);
+      await vscode.commands.executeCommand(`${CommandCenterProvider.viewId}.focus`);
       await p.refresh();
     }),
   );

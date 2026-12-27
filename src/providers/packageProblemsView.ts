@@ -113,7 +113,7 @@ export function registerPackageProblemsView(context: vscode.ExtensionContext): v
       if (event.affectsConfiguration("vitte.diagnostics")) refresh();
     }),
     vscode.commands.registerCommand("vitte.packageProblems.refresh", async () => {
-      await vscode.commands.executeCommand("workbench.action.focusView", "vittePackageProblems");
+      await vscode.commands.executeCommand("vittePackageProblems.focus");
       provider.refresh();
     }),
     vscode.commands.registerCommand("vitte.packageProblems.open", async (rawDir?: unknown) => {

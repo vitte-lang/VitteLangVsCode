@@ -2163,7 +2163,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   context.subscriptions.push(
     vscode.commands.registerCommand('vitte.openPlayground', () => PlaygroundPanel.createOrShow(context)),
     vscode.commands.registerCommand("vitte.openCommandCenter", () =>
-      vscode.commands.executeCommand("workbench.action.focusView", "vitteCommandCenter")),
+      vscode.commands.executeCommand("vitteCommandCenter.focus")),
     vscode.commands.registerCommand("vitte.debugActivationStatus", async () => {
       const ext =
         vscode.extensions.getExtension("vitte-lang.vitte-lang")
@@ -3042,8 +3042,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     vscode.commands.registerCommand("vitte.debug.runFile", async () => { await runDebugCurrentFile(); }),
     vscode.commands.registerCommand("vitte.debug.attachServer", async () => { await attachDebugServer(); }),
   );
-  await ensureBaselineContributedCommands(context);
-
   // Refresh status depending on the active editor
   context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((editor) => {
     updateStatusText(editor);
@@ -3231,6 +3229,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     () => client,
     () => Array.from(compilerRuntimeDetailsByFolder.values()).some((details) => Boolean(details.path)),
   ));
+  // Register fallbacks only after providers have registered their real commands.
+  await ensureBaselineContributedCommands(context);
   // safeRegisterView("vitteOffline", () => registerOfflineView(
   //   context,
   //   () => offlineReason,
