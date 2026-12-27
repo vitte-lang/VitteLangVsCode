@@ -65,6 +65,16 @@
         "title": "native formatter rejects old brace blocks, slash comments and let bindings"
       }
     },
+    "on-type-formatting": {
+      "positive": {
+        "file": "test/formatting.test.cjs",
+        "title": "scoped formatting only returns edits inside the affected lines"
+      },
+      "negative": {
+        "file": "test/formatting.test.cjs",
+        "title": "scoped formatting refuses changes outside the requested lines"
+      }
+    },
     "completion": {
       "positive": {
         "file": "test/language.test.cjs",
@@ -263,6 +273,16 @@
       "negative": {
         "file": "test/language.test.cjs",
         "title": "document links resolve one workspace module and omit ambiguous or external targets"
+      }
+    },
+    "call-hierarchy": {
+      "positive": {
+        "file": "test/language.test.cjs",
+        "title": "call hierarchy resolves local incoming and outgoing calls and ignores comments"
+      },
+      "negative": {
+        "file": "test/language.test.cjs",
+        "title": "call hierarchy resolves local incoming and outgoing calls and ignores comments"
       }
     }
   }

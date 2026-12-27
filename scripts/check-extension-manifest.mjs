@@ -63,12 +63,15 @@ function ignoreMatcher(pattern) {
 
 function isIgnored(rules, relativePath) {
   const normalized = stripRelativePrefix(relativePath).replace(/\/$/, "");
-  return rules.some((rule) => {
-    if (rule.startsWith("!")) return false;
-    const pattern = stripRelativePrefix(rule).replace(/\/$/, "");
-    if (ignoreMatcher(pattern).test(normalized)) return true;
-    return pattern.endsWith("/**") && normalized.startsWith(pattern.slice(0, -3) + "/");
-  });
+  let ignored = false;
+  for (const rule of rules) {
+    const negated = rule.startsWith("!");
+    const pattern = stripRelativePrefix(negated ? rule.slice(1) : rule).replace(/\/$/, "");
+    const matches = ignoreMatcher(pattern).test(normalized)
+      || (pattern.endsWith("/**") && normalized.startsWith(pattern.slice(0, -3) + "/"));
+    if (matches) ignored = !negated;
+  }
+  return ignored;
 }
 
 function contributionPaths(pkg) {
@@ -212,15 +215,14 @@ async function main() {
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.txt",
     "out/extension.js",
+    "out/aiIndexWorker.js",
+    "out/nativeAdapter.js",
     "out/server.js",
-    "out/debug/tcl.js",
     "server/out/src/server.js",
     "server/out/src/capability-matrix.json",
     "assets/logo.png",
-    "node_modules/vscode-languageclient/node.js",
-    "node_modules/vscode-languageserver/node.js",
-    "node_modules/vscode-languageserver-textdocument/lib/umd/main.js",
     "syntaxes/vitte.tmLanguage.json",
     "snippets/vitte.json",
   ];

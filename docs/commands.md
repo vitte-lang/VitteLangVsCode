@@ -44,7 +44,7 @@ Compiler-backed commands require a trusted workspace. Arguments are passed witho
 | **Vitte: Format Document** | Delegate full-document formatting to `vitte-fmt` when the selected toolchain provides it. Format-on-type is not enabled. |
 | **Vitte: Organize Imports (Unavailable)** / **Vitte: Fix All (Unavailable)** | Explicit unavailable actions. Import rewriting and broad fixes are not offered without a verified compiler contract. |
 
-The bundled TypeScript server provides source-derived completion, signature help, hover, navigation, references, rename, symbols, semantic tokens, tested inlay hints, folding, selection ranges and document links. These results do not replace compiler type checking.
+The bundled TypeScript server provides source-derived completion, signature help, hover, navigation, same-document call hierarchy, references, rename, symbols, semantic tokens, tested inlay hints, folding, selection ranges and document links. These results do not replace compiler type checking.
 
 ## Debugging
 

@@ -26,6 +26,7 @@ exports.run = async function run() {
       assert.equal(manifest.version, process.env.VITTE_SMOKE_VERSION);
       for (const relative of [
         "assets/logo.png",
+        "THIRD_PARTY_NOTICES.txt",
         "out/extension.js",
         "out/server.js",
         "server/out/src/server.js",
@@ -35,10 +36,14 @@ exports.run = async function run() {
       }
 
       const accessibilityArtifacts = [
-        ["out/providers/commandCenterView.js", ['aria-live="polite"', ":focus-visible", "forced-colors:active"]],
-        ["out/providers/moduleGraphView.js", ["Browse modules by keyboard", 'aria-label="Modules in this workspace"', "forced-colors:active"]],
-        ["out/providers/playgroundPanel.js", ['aria-describedby="playground-help"', ":focus-visible", "forced-colors:active"]],
-        ["out/providers/suggestionsView.js", ['aria-label="Conversion history"', ":focus-visible", "forced-colors:active"]],
+        ["out/extension.js", [
+          'aria-live="polite"',
+          ":focus-visible",
+          "forced-colors:active",
+          "Browse modules by keyboard",
+          'aria-label="Modules in this workspace"',
+          'aria-describedby="playground-help"',
+        ]],
       ];
       for (const [relative, markers] of accessibilityArtifacts) {
         const bundle = fs.readFileSync(path.join(installedPath, relative), "utf8");

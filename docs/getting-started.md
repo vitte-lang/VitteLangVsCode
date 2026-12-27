@@ -65,7 +65,7 @@ Use `#import <core>`, `#import <io>`, or `#import <math>` only after installing 
 
 ## Formatting and debugging
 
-Document formatting delegates to `vitte-fmt` when available. Formatting during typing is not enabled. The extension does not advertise a supported bundled native debugger. Use **Vitte: Build** and **Vitte: Run**, or configure a separate DAP adapter in the normal VS Code launch configuration.
+Document formatting delegates to `vitte-fmt` when available. Formatting after Enter and range formatting apply only formatter edits fully contained in the requested lines; if formatting elsewhere in the document would also change, those requests are left unchanged. The extension does not advertise a supported bundled native debugger. Use **Vitte: Build** and **Vitte: Run**, or configure a separate DAP adapter in the normal VS Code launch configuration.
 
 ## Support and evidence
 

@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { spawnManaged } from "../utils/managedProcesses";
+import { scopedFormatEdit } from "../utils/formattingEdits";
 import { getToolchain } from "../utils/toolchain";
 import * as vscode from "vscode";
 
@@ -18,6 +19,24 @@ export function registerVitteFormatting(context: vscode.ExtensionContext): void 
       },
     },
   ));
+  context.subscriptions.push(vscode.languages.registerDocumentRangeFormattingEditProvider(
+    { language: "vit", scheme: "file" },
+    {
+      async provideDocumentRangeFormattingEdits(document, range, _options, token) {
+        return formatScopedRange(document, range.start.line, range.end.line, token, context);
+      },
+    },
+  ));
+  context.subscriptions.push(vscode.languages.registerOnTypeFormattingEditProvider(
+    { language: "vit", scheme: "file" },
+    {
+      async provideOnTypeFormattingEdits(document, position, character, _options, token) {
+        if (character !== "\n") return [];
+        return formatScopedRange(document, Math.max(0, position.line - 1), position.line, token, context);
+      },
+    },
+    "\n",
+  ));
 }
 
 /** Format a document with the formatter shipped alongside the selected compiler. */
@@ -29,6 +48,23 @@ export async function provideVitteFormattingEdits(
   const formatted = await formatWithCompiler(document, token, context);
   if (formatted === undefined || formatted === document.getText()) return [];
   return [vscode.TextEdit.replace(fullDocumentRange(document), formatted)];
+}
+
+async function formatScopedRange(
+  document: vscode.TextDocument,
+  startLine: number,
+  endLine: number,
+  token: vscode.CancellationToken,
+  context?: vscode.ExtensionContext,
+): Promise<vscode.TextEdit[]> {
+  const formatted = await formatWithCompiler(document, token, context);
+  if (formatted === undefined) return [];
+  const edit = scopedFormatEdit(document.getText(), formatted, startLine, endLine);
+  if (!edit) return [];
+  return [vscode.TextEdit.replace(
+    new vscode.Range(document.positionAt(edit.start), document.positionAt(edit.end)),
+    edit.text,
+  )];
 }
 
 async function formatWithCompiler(

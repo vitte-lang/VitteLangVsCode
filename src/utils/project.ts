@@ -28,12 +28,7 @@ export function findCompilerRepository(start: string): string | undefined {
     if (parent === current) break;
     current = parent;
   }
-  const configured = process.env.VITTE_SOURCE_ROOT;
-  const candidates = [
-    ...(configured ? [path.resolve(start, configured)] : []),
-    path.resolve(start, '..', 'vitte'),
-  ];
-  return candidates.find(isRepository);
+  return undefined;
 }
 
 export function hasMakeTarget(repository: string, target: string): boolean {
@@ -47,11 +42,18 @@ export function hasMakeTarget(repository: string, target: string): boolean {
 }
 
 export function workspaceBinaryRoots(roots: readonly string[]): string[] {
+  const configured = process.env.VITTE_SOURCE_ROOT?.trim();
+  const configuredRoot = configured ? path.resolve(configured) : undefined;
+  const configuredRepository = configuredRoot &&
+    ['Makefile', 'syntax/grammar.ebnf', 'src/main.c'].every(relative => fs.existsSync(path.join(configuredRoot, relative)))
+    ? configuredRoot
+    : undefined;
   return [...new Set(roots.flatMap(root => {
     const repository = findCompilerRepository(root);
     return [
       ...(repository ? [path.join(repository, '.bin')] : []),
       ...(repository ? [path.join(repository, 'build', 'bin')] : []),
+      ...(configuredRepository ? [path.join(configuredRepository, '.bin'), path.join(configuredRepository, 'build', 'bin')] : []),
       path.join(root, '.bin'),
       path.join(root, 'build', 'bin'), path.join(root, '.vitte', 'bin'),
       path.join(root, 'vitte', 'bin'), path.join(root, '.bin'), path.join(root, 'tools', 'vitte', 'bin'),

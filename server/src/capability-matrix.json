@@ -1,7 +1,7 @@
 {
   "schema": "vitte-capabilities@1",
-  "matrixVersion": "1.0.25",
-  "updated": "2026-12-23",
+  "matrixVersion": "1.0.26",
+  "updated": "2026-12-27",
   "versions": {
     "extension": "2.3.10",
     "languageServer": "2.3.10",
@@ -98,15 +98,15 @@
     {
       "id": "on-type-formatting",
       "label": "On-type formatting",
-      "status": "unavailable",
-      "advertised": false,
-      "provider": "None; on-type rewrites are not implemented",
-      "description": "No formatter edits are applied while typing. The compiler formatter runs on explicit document format or the VS Code format-on-save default.",
-      "limitation": "On-type formatting is unavailable; no typing rewrites are registered.",
+      "status": "partial",
+      "advertised": true,
+      "provider": "VS Code on-type formatting provider using the active compiler's formatter",
+      "description": "After Enter, formats the previous and current source lines when the formatter's complete-document result can be represented as an edit contained within those lines.",
+      "limitation": "The formatter still parses the full document. Any formatting difference outside the affected lines suppresses the edit; syntax errors, an unavailable formatter, an untrusted workspace, or cancellation also produce no edit.",
       "evidence": [
-        "test/language.test.cjs: versioned capability matrix records evidence and gates advertised behavior"
-      ],
-      "followUp": "CAP-CLI-001"
+        "test/formatting.test.cjs: scoped formatting only returns edits inside the affected lines",
+        "test/formatting.test.cjs: scoped formatting refuses changes outside the requested lines"
+      ]
     },
     {
       "id": "completion",
@@ -335,12 +335,13 @@
       "label": "Formatting",
       "status": "partial",
       "advertised": true,
-      "provider": "The compiler-shipped vitte-fmt process through the VS Code document-formatting provider.",
-      "description": "Formats complete .vit and .vitl documents with the active compiler's parser and formatter; the provider is enabled for format-on-save.",
-      "limitation": "Range and on-type formatting are not provided. If the formatter is absent, the workspace is untrusted, or the document does not parse, no edit is returned.",
+      "provider": "VS Code document, range and on-type formatting providers using the compiler-shipped vitte-fmt process.",
+      "description": "Formats complete .vit and .vitl documents; range and on-type requests apply only a formatter diff fully contained in their requested source lines. The document provider is enabled for format-on-save.",
+      "limitation": "The compiler formatter accepts only complete documents. Range and on-type requests run that formatter on the whole document and suppress the edit if any changed line falls outside the requested scope. If the formatter is absent, the workspace is untrusted, or the document does not parse, no edit is returned.",
       "evidence": [
         "test/compiler-alignment.test.cjs: native formatter is idempotent and accepts packaged snippets",
-        "test/compiler-alignment.test.cjs: native formatter rejects old brace blocks, slash comments and let bindings"
+        "test/compiler-alignment.test.cjs: native formatter rejects old brace blocks, slash comments and let bindings",
+        "test/formatting.test.cjs: scoped formatting only returns edits inside the affected lines"
       ]
     },
     {
@@ -424,21 +425,25 @@
       "id": "call-hierarchy",
       "label": "Call hierarchy",
       "status": "partial",
-      "advertised": false,
-      "provider": "Vitte language server source indexer",
-      "description": "Prototype handlers exist.",
-      "limitation": "No compiler-resolved graph or automated capability test; disabled in LSP initialization.",
-      "evidence": []
+      "advertised": true,
+      "provider": "Vitte language server source index for the open document",
+      "description": "Prepares local procedure and entry points and reports incoming and outgoing calls when a declared target can be resolved in the same open document.",
+      "limitation": "Call edges are lexical and limited to the open document. Imported procedures, compiler-resolved overload identities, generated code and workspace-wide call graphs are not included.",
+      "evidence": [
+        "test/language.test.cjs: call hierarchy resolves local incoming and outgoing calls and ignores comments"
+      ]
     },
     {
       "id": "type-hierarchy",
       "label": "Type hierarchy",
-      "status": "partial",
+      "status": "unavailable",
       "advertised": false,
-      "provider": "Vitte language server source indexer",
-      "description": "Prototype handlers exist.",
-      "limitation": "No compiler-resolved graph or automated capability test; disabled in LSP initialization.",
-      "evidence": []
+      "provider": "None",
+      "description": "The current Vitte syntax defines structures and aliases but no supertype, subtype or implementation relation for a type hierarchy to display.",
+      "limitation": "The dormant prototype recognizes obsolete type declarations and is not exposed as an editor capability. A valid hierarchy requires a language-level type relation or compiler-provided equivalent.",
+      "evidence": [
+        "../vitte/syntax/grammar.ebnf: current syntax has struct declarations and no supertype or implementation clause"
+      ]
     },
     {
       "id": "inline-suggestions",
@@ -826,7 +831,7 @@
       "id": "CAP-EXT-001",
       "label": "Verify the minimum VS Code engine and offline VSIX contents",
       "status": "planned",
-      "description": "Run the extension integration suite on VS Code 1.105, and retain release evidence that the packaged server, runtime dependencies, grammar, snippets and icon install and work from a local VSIX without a repository checkout."
+      "description": "Run the extension integration suite on VS Code 1.105, and retain release evidence that the bundled client, server, worker, native adapter, grammar, snippets and icon install and work from a local VSIX without a repository checkout."
     },
     {
       "id": "CAP-LSP-001",

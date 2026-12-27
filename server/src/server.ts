@@ -392,6 +392,8 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
   if (isCapabilityAdvertised("folding-ranges")) serverCapabilities.foldingRangeProvider = true;
   if (isCapabilityAdvertised("selection-ranges")) serverCapabilities.selectionRangeProvider = true;
   if (isCapabilityAdvertised("document-links")) serverCapabilities.documentLinkProvider = { resolveProvider: false };
+  if (isCapabilityAdvertised("call-hierarchy")) serverCapabilities.callHierarchyProvider = true;
+  if (isCapabilityAdvertised("type-hierarchy")) serverCapabilities.typeHierarchyProvider = true;
 
   const result: InitializeResult = {
     capabilities: serverCapabilities,

@@ -2,7 +2,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { storeCompilerSuggestions } from "../../utils/compilerDiagnostics";
+import type { CompilerDiagnostic } from "../../utils/compilerDiagnostics";
 import { AiInlinePipeline } from "../../utils/aiInlinePipeline";
 import { isCommandCenterCommand, renderCommandCenterHtml } from "../../providers/commandCenterView";
 import { renderModuleGraphHtml } from "../../providers/moduleGraphView";
@@ -21,6 +21,7 @@ interface ExtensionTestApi {
     runAction: true;
     serverResolutionTestHook: true;
     shutdownTestHook: true;
+    compilerSuggestionsTestHook: true;
   };
   getStatusText(): string;
   getStatusTooltip(): string;
@@ -29,6 +30,7 @@ interface ExtensionTestApi {
   shutdownForTest(): Promise<void>;
   resolveRuntimeForTest(uri: string): Promise<{ found: boolean; cliPath?: string }>;
   resolveServerModuleForTest(ctx: Pick<vscode.ExtensionContext, "asAbsolutePath">): string;
+  storeCompilerSuggestionsForTest(uri: string, diagnostics: CompilerDiagnostic[]): void;
 }
 
 async function waitUntil(
@@ -93,6 +95,7 @@ suite("Vitte extension", () => {
     assert.equal(testApi.capabilities.runAction, true);
     assert.equal(testApi.capabilities.serverResolutionTestHook, true);
     assert.equal(testApi.capabilities.shutdownTestHook, true);
+    assert.equal(testApi.capabilities.compilerSuggestionsTestHook, true);
   });
 
   test("Webviews expose keyboard, screen-reader, and high-contrast semantics", () => {
@@ -1179,7 +1182,7 @@ suite("Vitte extension", () => {
     const diagnostic = new vscode.Diagnostic(range, "missing comma", vscode.DiagnosticSeverity.Error);
     diagnostic.code = "E0311";
     diagnostic.source = "vitte";
-    storeCompilerSuggestions(document.uri.toString(), [{
+    api?.storeCompilerSuggestionsForTest(document.uri.toString(), [{
       start: insertion,
       end: insertion,
       source: document.uri.fsPath,
@@ -1229,7 +1232,7 @@ suite("Vitte extension", () => {
       assert.deepEqual(commaEntry?.range.start, document.positionAt(insertion));
       assert.deepEqual(commaEntry?.range.end, document.positionAt(insertion));
     } finally {
-      storeCompilerSuggestions(document.uri.toString(), []);
+      api?.storeCompilerSuggestionsForTest(document.uri.toString(), []);
       testCollection.delete(document.uri);
       testCollection.dispose();
       await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
@@ -1280,7 +1283,7 @@ suite("Vitte extension", () => {
     const initialSource = "proc main()\n    return 0\n";
     fs.writeFileSync(sourcePath, initialSource, "utf8");
 
-    const envKeys = ["PATH", "VITTE_BIN_DIR", "VITTE_TOOLCHAIN_ROOT", "VITTE_ROOT", "VITTE_HOME", "VITTE_TEST_NO_SYSTEM_DISCOVERY"] as const;
+    const envKeys = ["PATH", "VITTE_BIN_DIR", "VITTE_TOOLCHAIN_ROOT", "VITTE_ROOT", "VITTE_HOME", "VITTE_SOURCE_ROOT", "VITTE_TEST_NO_SYSTEM_DISCOVERY"] as const;
     const originalEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
     const windowAny = vscode.window as unknown as {
       showQuickPick: (...args: unknown[]) => Thenable<unknown>;
@@ -1336,7 +1339,7 @@ suite("Vitte extension", () => {
       if (process.env.VITTE_SMOKE_EXTENSIONS_DIR) {
         await scopedConfig.update("compiler.path", path.join(projectRoot, "missing compiler"), vscode.ConfigurationTarget.WorkspaceFolder);
         await scopedConfig.update("toolchain.root", path.join(projectRoot, "missing toolchain"), vscode.ConfigurationTarget.WorkspaceFolder);
-        for (const key of ["VITTE_BIN_DIR", "VITTE_TOOLCHAIN_ROOT", "VITTE_ROOT", "VITTE_HOME"] as const) delete process.env[key];
+        for (const key of ["VITTE_BIN_DIR", "VITTE_TOOLCHAIN_ROOT", "VITTE_ROOT", "VITTE_HOME", "VITTE_SOURCE_ROOT"] as const) delete process.env[key];
         process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY = "1";
         process.env.PATH = path.join(projectRoot, "empty path");
         await vscode.commands.executeCommand("vitte.clearRuntimeCache");
@@ -1377,7 +1380,7 @@ suite("Vitte extension", () => {
 
       await scopedConfig.update("compiler.path", path.join(projectRoot, "missing compiler"), vscode.ConfigurationTarget.WorkspaceFolder);
       await scopedConfig.update("toolchain.root", path.join(projectRoot, "missing toolchain"), vscode.ConfigurationTarget.WorkspaceFolder);
-      for (const key of ["VITTE_BIN_DIR", "VITTE_TOOLCHAIN_ROOT", "VITTE_ROOT", "VITTE_HOME"] as const) delete process.env[key];
+      for (const key of ["VITTE_BIN_DIR", "VITTE_TOOLCHAIN_ROOT", "VITTE_ROOT", "VITTE_HOME", "VITTE_SOURCE_ROOT"] as const) delete process.env[key];
       process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY = "1";
       process.env.PATH = path.join(projectRoot, "empty path");
       await vscode.commands.executeCommand("vitte.clearRuntimeCache");

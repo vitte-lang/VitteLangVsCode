@@ -4,14 +4,26 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
+const { findRunnableExecutable } = require('./helpers/nativeTools.cjs');
 const { findCompilerRepository, hasMakeTarget, detectVitteProject, workspaceBinaryRoots, expandToolPath, resolveProjectRoot, projectCommand, workspaceConfiguration, projectSource, PROJECT_CONFIG, compilerProfile } = require('../out/utils/project');
 const { normalizeCompilerDiagnostics } = require('../out/utils/compilerDiagnostics');
 const { redactLogText } = require('../out/utils/logRedaction');
 const { spawnManaged, stopManagedProcesses } = require('../out/utils/managedProcesses');
 const extensionRoot = path.resolve(__dirname, '..');
-const repo = findCompilerRepository(extensionRoot);
-const nativeCompiler = repo && path.join(repo, '.bin', process.platform === 'win32' ? 'vitte.exe' : 'vitte');
+const configuredSourceRoot = process.env.VITTE_SOURCE_ROOT
+  ? path.resolve(process.env.VITTE_SOURCE_ROOT)
+  : path.resolve(extensionRoot, '..', 'vitte');
+const hasCompilerSources = (directory) => ['Makefile', 'syntax/grammar.ebnf', 'src/main.c']
+  .every(file => fs.existsSync(path.join(directory, file)));
+const repo = findCompilerRepository(extensionRoot) ?? (hasCompilerSources(configuredSourceRoot) ? configuredSourceRoot : undefined);
 const nativeCompilerTestsEnabled = process.env.VITTE_NATIVE_COMPILER_TESTS !== '0';
+const nativeCompiler = nativeCompilerTestsEnabled
+  ? findRunnableExecutable([
+    process.env.VITTE_NATIVE_COMPILER,
+    repo && path.join(repo, '.bin', process.platform === 'win32' ? 'vitte.exe' : 'vitte'),
+    'vitte',
+  ])
+  : undefined;
 
 function temporaryProject(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-project-'));
@@ -29,6 +41,9 @@ test('compiler checkout detection works from nested folders without selecting a 
   assert.equal(findCompilerRepository(nested), root);
   assert.equal(workspaceBinaryRoots([nested])[0], path.join(root, '.bin'));
   assert.equal(findCompilerRepository(path.dirname(root)), undefined);
+  if (process.env.VITTE_SOURCE_ROOT && hasCompilerSources(configuredSourceRoot)) {
+    assert.ok(workspaceBinaryRoots([path.dirname(root)]).includes(path.join(configuredSourceRoot, '.bin')));
+  }
   assert.equal(expandToolPath('${workspaceFolder}/.bin/vitte', root), path.join(root, '.bin/vitte'));
   assert.equal(expandToolPath('.bin/vitte', root), path.join(root, '.bin/vitte'));
   assert.equal(resolveProjectRoot('app', root), path.join(root, 'app'));
@@ -79,7 +94,7 @@ test('managed child processes stop cleanly during extension shutdown', async () 
 
 test('compiler repository Make workflows are explicit; Check and Build use the active CLI file', { skip: !repo }, () => {
   for (const [action, target, compilerRepository] of [['build', 'all', true], ['test', 'test', false], ['clean', 'clean', false]]) {
-    const command = projectCommand({ root: extensionRoot, compiler: nativeCompiler, action, ...(compilerRepository ? { compilerRepository: true } : {}) });
+    const command = projectCommand({ root: repo, compiler: nativeCompiler, action, ...(compilerRepository ? { compilerRepository: true } : {}) });
     assert.equal(command.bin, 'make');
     assert.equal(command.args[0], target);
     assert.equal(command.cwd, repo);
@@ -214,11 +229,16 @@ test('packaged snippets expand to source accepted by the active Vitte compiler',
     }
     const file = path.join(temporary, `${snippet.prefix}.vit`);
     fs.writeFileSync(file, `${source}\n`, 'utf8');
+    const packagePath = repo ? path.join(repo, 'package') : '';
     const checked = spawnSync(nativeCompiler, ['--diagnostic-format=json', '--color=never', 'check', file], {
       cwd: temporary,
       encoding: 'utf8',
       timeout: 10000,
-      env: { ...process.env, VITTE_MODULE_PATH: [path.join(repo, 'package'), process.env.VITTE_MODULE_PATH].filter(Boolean).join(path.delimiter) },
+      env: {
+        ...process.env,
+        VITTE_PATH: [packagePath, process.env.VITTE_PATH].filter(Boolean).join(path.delimiter),
+        VITTE_MODULE_PATH: [packagePath, process.env.VITTE_MODULE_PATH].filter(Boolean).join(path.delimiter),
+      },
     });
     assert.equal(checked.status, 0, `${name} (${snippet.prefix}) is not accepted by the active compiler:\n${checked.stdout}${checked.stderr}`);
   }

@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
+const { findRunnableExecutable } = require('./helpers/nativeTools.cjs');
 
 const extensionRoot = path.resolve(__dirname, '..');
 const nativeCompilerTestsEnabled = process.env.VITTE_NATIVE_COMPILER_TESTS !== '0';
@@ -14,14 +15,13 @@ const compilerRoot = (() => {
     : [path.resolve(extensionRoot, 'vitte-source'), path.resolve(extensionRoot, '../vitte')];
   return candidates.find(candidate => fs.existsSync(path.join(candidate, 'syntax/grammar.ebnf')));
 })();
-const localFormatter = nativeCompilerTestsEnabled
-  ? process.env.VITTE_FMT_PATH ?? (compilerRoot && path.join(compilerRoot, '.bin/vitte-fmt'))
+const formatterCandidates = nativeCompilerTestsEnabled
+  ? [process.env.VITTE_FMT_PATH, compilerRoot && path.join(compilerRoot, '.bin/vitte-fmt'), 'vitte-fmt']
+  : [];
+const formatter = findRunnableExecutable(formatterCandidates);
+const compiler = nativeCompilerTestsEnabled
+  ? findRunnableExecutable([compilerRoot && path.join(compilerRoot, '.bin/vittec'), 'vittec'], ['-h'])
   : undefined;
-const pathFormatter = nativeCompilerTestsEnabled && spawnSync('vitte-fmt', ['--version'], { encoding: 'utf8', shell: false }).status === 0
-  ? 'vitte-fmt'
-  : undefined;
-const formatter = localFormatter && fs.existsSync(localFormatter) ? localFormatter : pathFormatter;
-const compiler = nativeCompilerTestsEnabled && compilerRoot && path.join(compilerRoot, '.bin/vittec');
 const driver = nativeCompilerTestsEnabled && compilerRoot && path.join(compilerRoot, 'scripts/vitte');
 
 function runFormatter(source) {
@@ -72,7 +72,7 @@ test('TextMate grammar and snippets exclude obsolete syntax and unsupported lite
   assert.match(JSON.stringify(grammar.patterns), /0\[xX\]/);
 });
 
-test('compiler check diagnostics use the current structured JSON CLI contract', { skip: compiler && driver && fs.existsSync(compiler) ? false : 'native compiler binaries are not built' }, () => {
+test('compiler check diagnostics use the current structured JSON CLI contract', { skip: compiler && driver ? false : 'a runnable native compiler and source driver are not installed' }, () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-diagnostics-'));
   try {
     const source = path.join(directory, 'main.vit');

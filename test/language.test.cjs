@@ -7,6 +7,7 @@ const { TextDocument } = require('vscode-languageserver-textdocument');
 const { CompletionItemKind, Location, Range, SymbolKind } = require('vscode-languageserver/node');
 const { Registry } = require('vscode-textmate');
 const oniguruma = require('vscode-oniguruma');
+const { findRunnableExecutable } = require('./helpers/nativeTools.cjs');
 const { scanLexical, maskNonCode, lexicalContextAt } = require('../server/out/src/lexical');
 const facts = require('../server/out/src/languageFacts');
 const { buildSemanticTokens, getSemanticTokensLegend } = require('../server/out/src/semantic');
@@ -24,6 +25,9 @@ const {
   renameReferencesForTarget,
   validateRenameName,
   validateRenameLocations,
+  prepareCallHierarchy,
+  callHierarchyIncoming,
+  callHierarchyOutgoing,
 } = require('../server/out/src/navigation');
 const { provideCompletions, configureCompletions } = require('../server/out/src/completion');
 const { readCompilerSemanticQuery } = require('../server/out/src/compilerSemantic');
@@ -44,9 +48,15 @@ const compilerRoot = (() => {
     : [path.resolve(root, 'vitte-source'), path.resolve(root, '../vitte')];
   return candidates.find(candidate => fs.existsSync(path.join(candidate, 'syntax/grammar.ebnf')));
 })();
-const nativeSemanticCompiler = compilerRoot && path.join(compilerRoot, '.bin', process.platform === 'win32' ? 'vittec.exe' : 'vittec');
+const nativeSemanticCompiler = process.env.VITTE_NATIVE_COMPILER_TESTS === '0'
+  ? undefined
+  : findRunnableExecutable([
+    process.env.VITTE_NATIVE_COMPILER,
+    compilerRoot && path.join(compilerRoot, '.bin', process.platform === 'win32' ? 'vittec.exe' : 'vittec'),
+    'vittec',
+  ], ['-h']);
 const nativeSemanticQueryAvailable = (() => {
-  if (!nativeSemanticCompiler || !fs.existsSync(nativeSemanticCompiler)) return false;
+  if (!nativeSemanticCompiler) return false;
   try {
     const help = spawnSync(nativeSemanticCompiler, ['-h'], { encoding: 'utf8' });
     return `${help.stdout ?? ''}${help.stderr ?? ''}`.includes('--editor-query LINE CHARACTER');
@@ -195,7 +205,7 @@ test('completion follows current struct fields, primitive types and indentation 
 
   const nativeEnvironment = nativeSemanticQueryAvailable
     ? { compilerPath: nativeSemanticCompiler, projectRoot: compilerRoot }
-    : {};
+    : { compilerPath: path.join(root, '.vitte-tests-no-compiler') };
   for (const type of ['*Point']) {
     const wrappedSource = `struct Point\n    x: i32\nproc inspect(point: ${type})\n    point.`;
     const wrappedDocument = doc(wrappedSource);
@@ -242,7 +252,7 @@ test('completion follows current struct fields, primitive types and indentation 
 });
 
 test('member completion uses compiler-inferred aggregate fields when a binding has no source annotation', {
-  skip: process.env.VITTE_NATIVE_COMPILER_TESTS === '0' || !nativeSemanticCompiler || !fs.existsSync(nativeSemanticCompiler),
+  skip: !nativeSemanticQueryAvailable,
 }, async () => {
   const source = [
     'struct InferredPoint',
@@ -426,6 +436,39 @@ test('source hover resolves current procedure, struct, field and binding declara
   assert.match(hover('point.x', 6), /x: i32/);
   assert.match(hover('count: i32', 1), /const count: i32/);
   assert.match(hover('Point', 1), /struct Point/);
+});
+
+test('call hierarchy resolves local incoming and outgoing calls and ignores comments', () => {
+  const text = [
+    'proc leaf()',
+    '    return',
+    'proc middle()',
+    '    leaf()',
+    '    leaf()',
+    'proc main()',
+    '    middle()',
+    '# leaf()',
+    'proc literal()',
+    '    println("leaf()")',
+  ].join('\n');
+  const document = doc(text);
+  const uri = document.uri;
+  const leafItems = prepareCallHierarchy(document, document.positionAt(text.indexOf('leaf()', text.indexOf('proc middle')) + 1), uri);
+  assert.equal(leafItems.length, 1);
+  assert.equal(leafItems[0].name, 'leaf');
+  assert.equal(leafItems[0].selectionRange.start.line, 0);
+
+  const incoming = callHierarchyIncoming(document, leafItems[0]);
+  assert.equal(incoming.length, 1);
+  assert.equal(incoming[0].from.name, 'middle');
+  assert.equal(incoming[0].fromRanges.length, 2);
+
+  const main = prepareCallHierarchy(document, document.positionAt(text.indexOf('main') + 1), uri)[0];
+  const outgoing = callHierarchyOutgoing(document, main);
+  assert.equal(outgoing.length, 1);
+  assert.equal(outgoing[0].to.name, 'middle');
+  assert.equal(outgoing[0].fromRanges.length, 1);
+  assert.deepEqual(prepareCallHierarchy(document, document.positionAt(text.indexOf('# leaf()') + 3), uri), []);
 });
 
 test('navigation resolves current procedures, struct fields, imports and workspace references', async (t) => {
@@ -700,7 +743,8 @@ test('versioned capability matrix records evidence and gates advertised behavior
   assert.equal(nativeDebug.advertised, false, 'native debugging is not advertised without passing evidence for the active toolchain/platform');
   assert.equal(nativeDebug.followUp, 'CAP-DBG-001');
   assert.equal(matrix.editorFeatures.find(feature => feature.id === 'editor-configuration').advertised, true);
-  assert.equal(matrix.editorFeatures.find(feature => feature.id === 'on-type-formatting').advertised, false, 'unverified typing rewrites stay disabled');
+  assert.equal(matrix.editorFeatures.find(feature => feature.id === 'on-type-formatting').advertised, true, 'on-type formatting is limited to tested in-scope edits');
+  assert.equal(matrix.editorFeatures.find(feature => feature.id === 'type-hierarchy').status, 'unavailable', 'Vitte syntax has no subtype relation');
   assert.equal(matrix.editorFeatures.find(feature => feature.id === 'organize-imports').advertised, false);
   for (const group of [matrix.compilerFrontends, matrix.cliCommands, matrix.platforms]) {
     for (const entry of group) assert.ok(entry.evidence?.length, `${entry.id} has no evidence`);
@@ -839,7 +883,7 @@ test('bundled server serves editor features, navigation and workspace symbols ov
     },
   });
   assert.ok(initialized.capabilities.completionProvider);
-  for (const capability of ['hoverProvider', 'documentSymbolProvider', 'workspaceSymbolProvider', 'definitionProvider', 'referencesProvider', 'renameProvider', 'semanticTokensProvider', 'inlayHintProvider', 'foldingRangeProvider', 'selectionRangeProvider', 'documentLinkProvider']) {
+  for (const capability of ['hoverProvider', 'documentSymbolProvider', 'workspaceSymbolProvider', 'definitionProvider', 'referencesProvider', 'renameProvider', 'semanticTokensProvider', 'inlayHintProvider', 'foldingRangeProvider', 'selectionRangeProvider', 'documentLinkProvider', 'callHierarchyProvider']) {
     assert.ok(initialized.capabilities[capability], `missing current-source LSP capability ${capability}`);
   }
   await connection.sendNotification('initialized', {});
@@ -881,6 +925,19 @@ test('bundled server serves editor features, navigation and workspace symbols ov
   assert.equal(references.length, 2);
   const rename = await connection.sendRequest('textDocument/rename', { textDocument: { uri: navigationUri }, position: referencePosition, newName: 'calculate' });
   assert.ok(rename.documentChanges.some(change => change.edits.length === 2));
+  const preparedCalls = await connection.sendRequest('textDocument/prepareCallHierarchy', {
+    textDocument: { uri: navigationUri },
+    position: referencePosition,
+  });
+  assert.equal(preparedCalls[0]?.name, 'compute');
+  const incomingCalls = await connection.sendRequest('callHierarchy/incomingCalls', { item: preparedCalls[0] });
+  assert.equal(incomingCalls[0]?.from.name, 'main');
+  const mainCallItem = await connection.sendRequest('textDocument/prepareCallHierarchy', {
+    textDocument: { uri: navigationUri },
+    position: navDoc.positionAt(navigationText.indexOf('main()') + 1),
+  });
+  const outgoingCalls = await connection.sendRequest('callHierarchy/outgoingCalls', { item: mainCallItem[0] });
+  assert.equal(outgoingCalls[0]?.to.name, 'compute');
 
   const importPath = path.join(workspace, 'diskapi.vitl');
   fs.writeFileSync(importPath, 'proc workspaceApi(value: i32) -> i32\n    return value\n');

@@ -15,19 +15,21 @@ const requiredEntries = [
   "extension/README.md",
   "extension/CHANGELOG.md",
   "extension/LICENSE.txt",
+  "extension/THIRD_PARTY_NOTICES.txt",
   "extension/assets/logo.png",
   "extension/language-configuration.json",
   "extension/syntaxes/vitte.tmLanguage.json",
   "extension/snippets/vitte.json",
   "extension/schemas/vitte-config.schema.json",
   "extension/out/extension.js",
+  "extension/out/aiIndexWorker.js",
+  "extension/out/nativeAdapter.js",
   "extension/out/server.js",
-  "extension/out/debug/tcl.js",
   "extension/server/out/src/server.js",
   "extension/server/out/src/capability-matrix.json",
 ];
 
-function readRequiredFiles(archivePath, names) {
+function readRequiredFiles(archivePath, names, contentNames) {
   return new Promise((resolve, reject) => {
     yauzl.open(archivePath, { lazyEntries: true }, (openError, zip) => {
       if (openError || !zip) {
@@ -36,10 +38,21 @@ function readRequiredFiles(archivePath, names) {
       }
 
       const wanted = new Set(names);
+      const readContents = new Set(contentNames);
       const found = new Map();
       zip.once("error", reject);
       zip.on("entry", (entry) => {
+        if (entry.fileName.toLowerCase().startsWith("extension/node_modules/")) {
+          reject(new Error(`Bundled VSIX unexpectedly contains node_modules: ${entry.fileName}`));
+          zip.close();
+          return;
+        }
         if (!wanted.has(entry.fileName)) {
+          zip.readEntry();
+          return;
+        }
+        if (!readContents.has(entry.fileName)) {
+          found.set(entry.fileName, undefined);
           zip.readEntry();
           return;
         }
@@ -66,13 +79,11 @@ function readRequiredFiles(archivePath, names) {
 
 async function main() {
   await fs.access(vsixPath);
-  const productionDependencies = Object.keys(sourceManifest.dependencies ?? {});
   const files = await readRequiredFiles(vsixPath, [
     ...requiredEntries.flatMap((name) => [name, name.toLowerCase()]),
     "extension/package.json",
     "extension.vsixmanifest",
-    ...productionDependencies.map((dependency) => `extension/node_modules/${dependency}/package.json`),
-  ]);
+  ], ["extension/package.json", "extension.vsixmanifest", "extension/LICENSE.txt", "extension/THIRD_PARTY_NOTICES.txt"]);
   const hasEntry = (name) => files.has(name) || files.has(name.toLowerCase());
   const missing = [...requiredEntries, "extension/package.json", "extension.vsixmanifest"]
     .filter((name) => !hasEntry(name));
@@ -88,23 +99,19 @@ async function main() {
   if (!manifest.license || !files.get("extension/LICENSE.txt").length) {
     throw new Error("VSIX must include the declared extension license.");
   }
-  if (productionDependencies.length === 0 || Object.keys(manifest.dependencies ?? {}).length === 0) {
-    throw new Error("VSIX manifest does not declare its production dependencies.");
+  if (!files.get("extension/THIRD_PARTY_NOTICES.txt")?.length) {
+    throw new Error("VSIX must include notices for bundled third-party packages.");
   }
-  for (const dependency of productionDependencies) {
-    const entry = `extension/node_modules/${dependency}/package.json`;
-    if (!files.has(entry)) {
-      throw new Error(`Production dependency is not packaged: ${dependency}`);
-    }
+  if (Object.keys(sourceManifest.dependencies ?? {}).length > 0 || Object.keys(manifest.dependencies ?? {}).length > 0) {
+    throw new Error("Bundled VSIX must not leave runtime dependencies external in package.json.");
   }
-
   const vsixManifest = files.get("extension.vsixmanifest").toString("utf8");
   if (!vsixManifest.includes(`Version="${manifest.version}"`)) {
     throw new Error("VSIX metadata version does not match the packaged extension manifest.");
   }
 
   console.log(`[vsix-verify] ${manifest.publisher}.${manifest.name}@${manifest.version}`);
-  console.log(`[vsix-verify] ${Object.keys(manifest.dependencies).length} production dependencies, license, changelog, docs, icon, server and editor resources present`);
+  console.log("[vsix-verify] bundled client, server, worker and native adapter; license, changelog, docs, icon and editor resources present");
 }
 
 main().catch((error) => {

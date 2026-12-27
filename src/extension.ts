@@ -1083,6 +1083,7 @@ export interface ExtensionApi {
     runAction: true;
     serverResolutionTestHook: true;
     shutdownTestHook: true;
+    compilerSuggestionsTestHook: true;
   };
   getStatusText(): string;
   getStatusTooltip(): string;
@@ -1092,6 +1093,7 @@ export interface ExtensionApi {
   shutdownForTest(): Promise<void>;
   resolveRuntimeForTest(uri: string): Promise<{ found: boolean; cliPath?: string }>;
   resolveServerModuleForTest(ctx: Pick<vscode.ExtensionContext, "asAbsolutePath">): string;
+  storeCompilerSuggestionsForTest(uri: string, diagnostics: Parameters<typeof storeCompilerSuggestions>[1]): void;
 }
 
 const LANGUAGES = ["vit"] as const;
@@ -3264,6 +3266,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
         runAction: true,
         serverResolutionTestHook: true,
         shutdownTestHook: true,
+        compilerSuggestionsTestHook: true,
       },
       getStatusText: () => statusItem?.text ?? "",
       getStatusTooltip: () => {
@@ -3289,6 +3292,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
         return { found: runtime.found, ...(runtime.cliPath ? { cliPath: runtime.cliPath } : {}) };
       },
       resolveServerModuleForTest: (ctx) => resolveServerModule(ctx as vscode.ExtensionContext),
+      storeCompilerSuggestionsForTest: storeCompilerSuggestions,
     };
     return api;
   }

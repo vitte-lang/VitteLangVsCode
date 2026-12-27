@@ -1,4 +1,5 @@
 # Development sources, local editor state and build artifacts.
+**/node_modules/**
 .github/**
 .gitignore
 .vscode/**
@@ -24,6 +25,17 @@ server/tsconfig*.json
 out/test/**
 **/*.map
 **/*.tsbuildinfo
+out/**/*.js
+out/**/*.d.ts
+!out/extension.js
+!out/server.js
+!out/aiIndexWorker.js
+!out/nativeAdapter.js
+server/out/**/*.js
+server/out/**/*.d.ts
+server/out/capability-matrix.json
+!server/out/src/server.js
+!server/out/src/capability-matrix.json
 package-lock.json
 tsconfig.json
 eslint.config.mjs

@@ -220,7 +220,8 @@ const platformRows = matrix.platforms.map((entry) => {
   return `| ${cell(entry.product)} | ${cell(entry.platform)} | ${cell(entry.status)} | ${cell(entry.description)} | ${cell(evidence || "No platform-specific evidence recorded.")} |`;
 }).join("\n");
 
-const dependencyRows = Object.entries(manifest.dependencies ?? {}).map(([name, version]) => `| \`${cell(name)}\` | \`${cell(version)}\` |`).join("\n");
+const dependencyRows = Object.entries(manifest.dependencies ?? {}).map(([name, version]) => `| \`${cell(name)}\` | \`${cell(version)}\` |`).join("\n")
+  || "| Bundled runtime JavaScript | Built by esbuild; no production `node_modules` entries are shipped. |";
 const followUpRows = (matrix.followUps ?? []).map((item) => `| \`${cell(item.id)}\` | ${cell(item.label)} | ${cell(item.status)} | ${cell(item.description)} |`).join("\n");
 const validationGates = [
   ["check:readme-sync", "Checks every generated README block against the extension manifest and capability matrix."],
@@ -246,7 +247,7 @@ const generated = {
     `- **VS Code engine:** ${manifest.engines?.vscode ?? "unspecified"}`,
     `- **Language ID and files:** \`${(manifest.contributes.languages ?? []).map((language) => `${language.id}: ${(language.extensions ?? []).join(", ")}`).join("; ")}\``,
     `- **Capability evidence:** matrix ${matrix.matrixVersion}, last updated ${matrix.updated}; compiler evidence ${matrix.versions.compilerEvidence}.`,
-    `- **Production dependencies:** ${(Object.keys(manifest.dependencies ?? {}).length)} packages, listed in [Runtime dependencies](#runtime-dependencies).`,
+    `- **Runtime JavaScript:** bundled by esbuild; ${(Object.keys(manifest.dependencies ?? {}).length)} external production dependencies.`,
   ].join("\n"),
   "commands": `| Command ID | Command Palette title | Description | Availability |\n| --- | --- | --- | --- |\n${commandRows}`,
   "settings": `| Setting | Type and constraints | Default | Description and scope |\n| --- | --- | --- | --- |\n${settingRows}`,

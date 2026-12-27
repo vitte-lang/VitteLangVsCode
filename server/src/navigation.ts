@@ -753,114 +753,113 @@ function fullRangeForLine(doc: TextDocument, line: number): Range {
   return Range.create(start, Position.create(line, text.length));
 }
 
+interface LocalProcedure {
+  name: string;
+  startLine: number;
+  endLine: number;
+  nameStart: number;
+}
+
+function localProcedures(doc: TextDocument): LocalProcedure[] {
+  const text = doc.getText();
+  const mask = buildCodeMask(text);
+  const lines = text.split(/\r\n|\r|\n/);
+  const procedures: LocalProcedure[] = [];
+  for (let line = 0; line < lines.length; line++) {
+    const sourceLine = lines[line] ?? "";
+    const match = /^\s*(?:proc|entry)\s+([A-Za-z_]\w*)\b/.exec(sourceLine);
+    if (!match?.[1]) continue;
+    const nameStart = doc.offsetAt(Position.create(line, match[0].lastIndexOf(match[1])));
+    if (!mask[nameStart]) continue;
+    const previous = procedures[procedures.length - 1];
+    if (previous) previous.endLine = line - 1;
+    procedures.push({ name: match[1], startLine: line, endLine: lines.length - 1, nameStart });
+  }
+  return procedures;
+}
+
+function callItem(doc: TextDocument, procedure: LocalProcedure, uri: string): CallHierarchyItem {
+  const start = doc.positionAt(procedure.nameStart);
+  const endText = doc.getText().split(/\r\n|\r|\n/)[procedure.endLine] ?? "";
+  return {
+    name: procedure.name,
+    kind: SymbolKind.Function,
+    uri,
+    range: Range.create(Position.create(procedure.startLine, 0), Position.create(procedure.endLine, endText.length)),
+    selectionRange: Range.create(start, Position.create(start.line, start.character + procedure.name.length)),
+  };
+}
+
+function findCallSites(doc: TextDocument, name: string, procedures: LocalProcedure[]): Range[] {
+  const text = doc.getText();
+  const mask = buildCodeMask(text);
+  const rx = new RegExp(`(?<![A-Za-z0-9_])${escapeRx(name)}\\s*\\(`, "g");
+  const declarations = new Set(procedures.map((procedure) => procedure.nameStart));
+  const out: Range[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = rx.exec(text))) {
+    const offset = match.index ?? 0;
+    if (!mask[offset] || declarations.has(offset)) continue;
+    const start = doc.positionAt(offset);
+    out.push(Range.create(start, Position.create(start.line, start.character + name.length)));
+  }
+  return out;
+}
+
+function ownerAtLine(procedures: LocalProcedure[], line: number): LocalProcedure | undefined {
+  return procedures.find((procedure) => line > procedure.startLine && line <= procedure.endLine);
+}
+
 export function prepareCallHierarchy(doc: TextDocument, pos: Position, uri: string): CallHierarchyItem[] {
   const name = wordAt(doc, pos);
   if (!name) return [];
   const text = doc.getText();
-  const rx = new RegExp(`\\b(?:proc|entry)\\s+${escapeRx(name)}\\b`, "g");
-  let m: RegExpExecArray | null;
-  const out: CallHierarchyItem[] = [];
-  while ((m = rx.exec(text))) {
-    const off = (m.index ?? 0) + m[0].lastIndexOf(name);
-    const s = doc.positionAt(off);
-    out.push({
-      name,
-      kind: SymbolKind.Function,
-      uri,
-      range: fullRangeForLine(doc, s.line),
-      selectionRange: Range.create(s, Position.create(s.line, s.character + name.length)),
-    });
-    if (m[0].length === 0) rx.lastIndex++;
-  }
-  return dedupeBy(out, (i) => `${i.uri}:${i.selectionRange.start.line}:${i.selectionRange.start.character}:${i.name}`);
-}
-
-function findCallSites(doc: TextDocument, name: string): Range[] {
-  const text = doc.getText();
   const mask = buildCodeMask(text);
-  const rx = new RegExp(`(?<![A-Za-z0-9_])${escapeRx(name)}\\s*\\(`, "g");
-  const out: Range[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = rx.exec(text))) {
-    const idx = m.index ?? 0;
-    if (!mask[idx]) continue;
-    const s = doc.positionAt(idx);
-    out.push(Range.create(s, Position.create(s.line, s.character + name.length)));
-    if (m[0].length === 0) rx.lastIndex++;
-  }
-  return out;
-}
-
-function nearestOwnerFn(doc: TextDocument, line: number): { name: string; line: number } | null {
-  const lines = doc.getText().split(/\r?\n/);
-  for (let i = line; i >= 0; i--) {
-    const m = /^\s*(?:proc|entry)\s+([A-Za-z_]\w*)\b/.exec(lines[i] ?? "");
-    if (m?.[1]) return { name: m[1], line: i };
-  }
-  return null;
+  let offset = doc.offsetAt(pos);
+  if (offset >= text.length || !isIdentChar(text.charCodeAt(offset))) offset--;
+  while (offset > 0 && isIdentChar(text.charCodeAt(offset - 1))) offset--;
+  if (offset < 0 || !mask[offset]) return [];
+  return localProcedures(doc)
+    .filter((procedure) => procedure.name === name)
+    .map((procedure) => callItem(doc, procedure, uri));
 }
 
 export function callHierarchyIncoming(doc: TextDocument, item: CallHierarchyItem): CallHierarchyIncomingCall[] {
-  const refs = findCallSites(doc, item.name);
-  const byCaller = new Map<string, { caller: CallHierarchyItem; fromRanges: Range[] }>();
-  for (const r of refs) {
-    const owner = nearestOwnerFn(doc, r.start.line);
+  const procedures = localProcedures(doc);
+  const refs = findCallSites(doc, item.name, procedures);
+  const byCaller = new Map<number, { caller: CallHierarchyItem; fromRanges: Range[] }>();
+  for (const reference of refs) {
+    const owner = ownerAtLine(procedures, reference.start.line);
     if (!owner) continue;
-    const key = `${owner.name}:${owner.line}`;
-    let entry = byCaller.get(key);
+    let entry = byCaller.get(owner.nameStart);
     if (!entry) {
-      const ownerStart = Position.create(owner.line, 0);
-      entry = {
-        caller: {
-          name: owner.name,
-          kind: SymbolKind.Function,
-          uri: item.uri,
-          range: fullRangeForLine(doc, owner.line),
-          selectionRange: Range.create(ownerStart, Position.create(owner.line, owner.name.length)),
-        },
-        fromRanges: [],
-      };
-      byCaller.set(key, entry);
+      entry = { caller: callItem(doc, owner, item.uri), fromRanges: [] };
+      byCaller.set(owner.nameStart, entry);
     }
-    entry.fromRanges.push(r);
+    entry.fromRanges.push(reference);
   }
-  return Array.from(byCaller.values()).map((x) => ({ from: x.caller, fromRanges: x.fromRanges }));
-}
-
-function calledFnsInBody(doc: TextDocument, ownerLine: number): string[] {
-  const lines = doc.getText().split(/\r?\n/);
-  const start = ownerLine;
-  const max = Math.min(lines.length - 1, ownerLine + 80);
-  const out = new Set<string>();
-  const rx = /\b([A-Za-z_]\w*)\s*\(/g;
-  for (let i = start; i <= max; i++) {
-    const line = lines[i] ?? "";
-    if (i > start && /^\s*(?:proc|entry)\b/.test(line)) break;
-    let m: RegExpExecArray | null;
-    while ((m = rx.exec(line))) {
-      const name = m[1];
-      if (!name || name === "if" || name === "for" || name === "match") continue;
-      out.add(name);
-      if (m[0].length === 0) rx.lastIndex++;
-    }
-    rx.lastIndex = 0;
-  }
-  return Array.from(out);
+  return Array.from(byCaller.values()).map((entry) => ({ from: entry.caller, fromRanges: entry.fromRanges }));
 }
 
 export function callHierarchyOutgoing(doc: TextDocument, item: CallHierarchyItem): CallHierarchyOutgoingCall[] {
-  const owner = nearestOwnerFn(doc, item.selectionRange.start.line);
+  const procedures = localProcedures(doc);
+  const owner = procedures.find((procedure) => procedure.name === item.name
+    && procedure.startLine === item.selectionRange.start.line);
   if (!owner) return [];
-  const calls = calledFnsInBody(doc, owner.line);
-  const out: CallHierarchyOutgoingCall[] = [];
-  for (const name of calls) {
-    const targets = prepareCallHierarchy(doc, Position.create(owner.line, 0), item.uri)
-      .filter((i) => i.name === name);
-    if (targets.length === 0) continue;
-    const fromRanges = findCallSites(doc, name).filter((r) => r.start.line >= owner.line);
-    out.push({ to: targets[0], fromRanges });
+
+  const callsByTarget = new Map<number, { target: LocalProcedure; fromRanges: Range[] }>();
+  for (const target of procedures) {
+    const fromRanges = findCallSites(doc, target.name, procedures)
+      .filter((range) => range.start.line > owner.startLine && range.start.line <= owner.endLine);
+    if (fromRanges.length === 0) continue;
+    const existing = callsByTarget.get(target.nameStart);
+    if (existing) existing.fromRanges.push(...fromRanges);
+    else callsByTarget.set(target.nameStart, { target, fromRanges });
   }
-  return out;
+  return Array.from(callsByTarget.values()).map(({ target, fromRanges }) => ({
+    to: callItem(doc, target, item.uri),
+    fromRanges,
+  }));
 }
 
 export function prepareTypeHierarchy(doc: TextDocument, pos: Position, uri: string): TypeHierarchyItem[] {

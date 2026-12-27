@@ -2596,9 +2596,10 @@
     ]
   },
   "scripts": {
-    "build": "npm run generate:imports && npm run generate:language-facts && npm run build:client && npm run build:server && npm run build:servercopy",
+    "build": "npm run generate:imports && npm run generate:language-facts && npm run build:client && npm run build:server && npm run build:bundle && npm run build:servercopy",
     "build:client": "tsc -p ./",
     "build:server": "tsc -p server",
+    "build:bundle": "node ./scripts/bundle-extension.mjs",
     "build:servercopy": "node ./scripts/copy-server.mjs",
     "watch": "tsc -w -p ./",
     "compile": "npm run build",
@@ -2627,12 +2628,6 @@
     "check:readme-sync": "node ./scripts/sync-readme.mjs --check",
     "test:unit": "npm run build && node ./scripts/run-unit-tests.mjs"
   },
-  "dependencies": {
-    "vscode-jsonrpc": "^8.2.0",
-    "vscode-languageclient": "^9.0.1",
-    "vscode-languageserver": "^9.0.1",
-    "vscode-languageserver-textdocument": "^1.0.11"
-  },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
     "@types/node": "^24.9.2",
@@ -2640,6 +2635,7 @@
     "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "^4.1.1",
     "cross-spawn": "^7.0.6",
+    "esbuild": "^0.28.2",
     "eslint": "^9.39.0",
     "glob": "^15.0.10",
     "mkdirp": "^3.0.1",
@@ -2648,6 +2644,10 @@
     "rimraf": "^6.0.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.3",
+    "vscode-jsonrpc": "^8.2.1",
+    "vscode-languageclient": "^9.0.1",
+    "vscode-languageserver": "^9.0.1",
+    "vscode-languageserver-textdocument": "^1.0.16",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.2.0",
     "yauzl": "2.10.0"
