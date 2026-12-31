@@ -1054,7 +1054,12 @@ test('bundled server serves editor features, navigation and workspace symbols ov
     textDocument: { uri: navigationUri },
     range: { start: { line: 7, character: 0 }, end: { line: 7, character: 100 } },
   });
-  assert.ok(compilerTypeHints.some(hint => hint.label === ': i32' && hint.position.line === 7));
+  if (nativeSemanticCompiler && nativeSemanticQueryAvailable) {
+    assert.ok(compilerTypeHints.some(hint => hint.label === ': i32' && hint.position.line === 7));
+  } else {
+    assert.ok(!compilerTypeHints.some(hint => hint.label === ': i32' && hint.position.line === 7),
+      'function-call type hints require a compiler semantic snapshot');
+  }
 
   const importPath = path.join(workspace, 'diskapi.vitl');
   fs.writeFileSync(importPath, 'proc workspaceApi(value: i32) -> i32\n    return value\n');

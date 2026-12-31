@@ -923,18 +923,24 @@ function compilerCallItem(
 }
 
 function compilerCallItemFunctionId(item: CallHierarchyItem): string | undefined {
-  const data: unknown = item.data;
-  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
-  const functionId = (data as Record<string, unknown>).functionId;
+  const data = callHierarchyItemData(item);
+  if (!data) return undefined;
+  const functionId = data.functionId;
   return typeof functionId === "string" && /^function:[0-9a-f]{16}$/.test(functionId)
     ? functionId : undefined;
 }
 
 export function compilerCallHierarchyRootUri(item: CallHierarchyItem): string | undefined {
-  const data: unknown = item.data;
-  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
-  const rootUri = (data as Record<string, unknown>).rootUri;
+  const data = callHierarchyItemData(item);
+  if (!data) return undefined;
+  const rootUri = data.rootUri;
   return typeof rootUri === "string" && rootUri.length > 0 ? rootUri : undefined;
+}
+
+function callHierarchyItemData(item: CallHierarchyItem): Record<string, unknown> | undefined {
+  const value = item.data as unknown;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
 }
 
 function compilerCallRange(
