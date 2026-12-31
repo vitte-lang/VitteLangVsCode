@@ -280,7 +280,7 @@ proc main()
 
 The packaged TypeScript language server runs in the VS Code extension host and provides the tested editor providers listed in the matrix. Its operation is bounded by document size, request budgets, workspace index limits, module roots, compiler contracts, and source completeness.
 
-- **Completion:** routes supported requests through the persistent native compiler server, which keeps one checked semantic snapshot for each open document revision. The compiler evidence recorded in matrix 1.0.29 is 1.0_12.2026_4. A changed document still requires a full semantic pass; the extension's one-position <code>--editor-query</code> path is a capability-detected compatibility fallback.
+- **Completion:** routes supported requests through the persistent native compiler server, which keeps one checked semantic snapshot for each open document revision. The compiler evidence recorded in matrix 1.0.31 is 2.1_01.2026. A changed document still requires a full semantic pass; the extension's one-position <code>--editor-query</code> path is a capability-detected compatibility fallback.
 - **Signature help:** presents source declaration signatures for supported procedure calls. The language does not currently have overloaded procedure declarations or generic procedure instantiation.
 - **Hover and navigation:** supported cursor requests use the checked snapshot retained by the persistent compiler server and do not rerun analysis for each position. The snapshot covers the root source and loaded module units, not an exhaustive closed-workspace reference graph; bounded extension indexing fills only its documented workspace subset.
 - **References and rename:** results are limited by loaded module units and the bounded workspace scan. Incomplete scans, stale snapshots, collisions, unresolved tokens, or ambiguous file mappings can cause edits to be refused.
@@ -301,7 +301,7 @@ Vitte package installation, update, and removal are performed by the Vitte CLI. 
 
 ### Test Explorer
 
-Test Explorer discovery is conditional. The provider asks the selected CLI for help and activates only when both <code>test --discover</code> and <code>test --run</code> are advertised. Compiler evidence release 1.0_12.2026_4 provides this contract. Top-level zero-argument <code>test_*()</code> procedures in <code>.vit</code> files directly inside <code>test/</code> or <code>tests/</code> appear as individual cases beneath their source file; files without eligible procedures remain a file-level <code>main</code> case. Assertion locations, coverage, fixtures and parameterized cases are not provided. The compiler repository’s own test workflow remains a separate task.
+Test Explorer discovery is conditional. The provider asks the selected CLI for help and activates only when both <code>test --discover</code> and <code>test --run</code> are advertised. Compiler evidence release 2.1_01.2026 provides this contract. Top-level zero-argument <code>test_*()</code> procedures in <code>.vit</code> files directly inside <code>test/</code> or <code>tests/</code> appear as individual cases beneath their source file; files without eligible procedures remain a file-level <code>main</code> case. Assertion locations, coverage, fixtures and parameterized cases are not provided. The compiler repository’s own test workflow remains a separate task.
 
 ### Debugging
 
