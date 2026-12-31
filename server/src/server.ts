@@ -220,7 +220,9 @@ function versionedWorkspaceEdit(value: unknown): WorkspaceEdit | null | undefine
   if (value === null) return null;
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
-  if (Array.isArray(record.documentChanges)) return value as WorkspaceEdit;
+  if (Array.isArray(record.documentChanges)) {
+    return { documentChanges: record.documentChanges as NonNullable<WorkspaceEdit["documentChanges"]> };
+  }
   if (!record.changes || typeof record.changes !== "object" || Array.isArray(record.changes)) return undefined;
   const documentChanges: NonNullable<WorkspaceEdit["documentChanges"]> = [];
   for (const [uri, rawEdits] of Object.entries(record.changes as Record<string, unknown>)) {
@@ -244,9 +246,10 @@ function semanticTokensFromPersistentCompiler(value: unknown): SemanticTokens | 
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const rawData = (value as Record<string, unknown>).data;
   if (!Array.isArray(rawData) || rawData.length % 5 !== 0
-    || !rawData.every((part) => Number.isSafeInteger(part) && (part as number) >= 0)) return undefined;
+    || !rawData.every((part): part is number => typeof part === "number"
+      && Number.isSafeInteger(part) && part >= 0)) return undefined;
   const typeMap = [0, 1, 2, 3, 5, 7, 9, 8, 10];
-  const data = [...rawData] as number[];
+  const data = [...rawData];
   for (let index = 0; index < data.length; index += 5) {
     const nativeType = data[index + 3] ?? -1;
     const nativeModifiers = data[index + 4] ?? 0;
@@ -1454,9 +1457,8 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams, token?: Cancell
       const persistentSymbols = persistent
         ? persistent.status === "ready" ? documentSymbolsFromPersistentCompiler(persistent.value) ?? [] : []
         : undefined;
-      const symbols = persistentSymbols !== undefined
-        ? persistentSymbols
-        : await withTimeout(Promise.resolve(documentSymbols(doc)), timeoutFor("documentSymbols"));
+      const symbols = persistentSymbols
+        ?? await withTimeout(Promise.resolve(documentSymbols(doc)), timeoutFor("documentSymbols"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       metric("documentSymbols", start, doc.uri, symbols.length);
       recordSuccess();

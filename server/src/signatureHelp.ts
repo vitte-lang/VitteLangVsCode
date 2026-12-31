@@ -3,6 +3,7 @@ import type {
   MarkupContent,
   ParameterInformation,
   Position,
+  CancellationToken,
   SignatureHelp,
   SignatureInformation,
 } from "vscode-languageserver/node";
@@ -194,7 +195,7 @@ export async function provideSignatureHelpWithImports(
   doc: TextDocument,
   position: Position,
   environment: CompletionEnvironment,
-  token?: import("vscode-languageserver/node").CancellationToken,
+  token?: CancellationToken,
 ): Promise<SignatureHelp | undefined> {
   const persistent = await requestPersistentCompiler<SignatureHelp | null>(
     doc,

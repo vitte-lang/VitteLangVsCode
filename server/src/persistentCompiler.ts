@@ -34,8 +34,8 @@ interface QueuedRequest {
   readonly params: unknown;
   readonly key: string;
   readonly source: CancellationTokenSource;
-  readonly promise: Promise<unknown | undefined>;
-  resolve(value: unknown | undefined): void;
+  readonly promise: Promise<unknown>;
+  resolve(value: unknown): void;
   waiters: number;
   state: "queued" | "running" | "settled";
 }
@@ -135,11 +135,14 @@ function sessionOptions(document: TextDocument, environment: CompletionEnvironme
   } catch {
     documentDirectory = undefined;
   }
-  const cwd = environment.projectRoot || documentDirectory || process.cwd();
+  const cwd = environment.projectRoot ?? documentDirectory ?? process.cwd();
   const roots = [...new Set([...(environment.workspaceRoots ?? []), environment.projectRoot, cwd]
     .filter((root): root is string => Boolean(root)))];
   const env = { ...process.env };
-  env.VITTEC = compilerExecutable(environment.compilerPath);
+  const configuredCompiler = environment.compilerPath?.trim();
+  env.VITTEC = configuredCompiler
+    ? compilerExecutable(configuredCompiler)
+    : process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY === "1" ? "" : "vittec";
   const moduleRoots = [cwd, ...(environment.modulePaths ?? []), process.env.VITTE_PATH ?? "",
     process.env.VITTE_MODULE_PATH ?? ""]
     .flatMap((root) => root.split(path.delimiter))
@@ -456,15 +459,15 @@ class PersistentCompilerSession {
     method: string,
     params: unknown,
     token?: CancellationToken,
-  ): Promise<unknown | undefined> {
+  ): Promise<unknown> {
     if (token?.isCancellationRequested || !this.supports(method)
       || !await this.synchronize(document, "change") || token?.isCancellationRequested) return undefined;
     const key = `${document.uri}\0${document.version}\0${method}\0${stableKey(params)}`;
     let flight = this.pending.get(key);
     if (!flight) {
       if (this.queue.size >= MAX_QUEUED_REQUESTS) return undefined;
-      let resolve!: (value: unknown | undefined) => void;
-      const promise = new Promise<unknown | undefined>((done) => { resolve = done; });
+      let resolve!: (value: unknown) => void;
+      const promise = new Promise<unknown>((done) => { resolve = done; });
       flight = {
         method, params, key, source: new CancellationTokenSource(), promise, resolve,
         waiters: 0, state: "queued",
@@ -560,24 +563,24 @@ class PersistentCompilerSession {
   }
 }
 
-function waitForRequest(request: QueuedRequest, token?: CancellationToken): Promise<unknown | undefined> {
+function waitForRequest(request: QueuedRequest, token?: CancellationToken): Promise<unknown> {
   if (token?.isCancellationRequested) return Promise.resolve(undefined);
   request.waiters += 1;
   return new Promise((resolve) => {
     let settled = false;
-    let subscription: { dispose(): void } | undefined;
-    const finish = (value: unknown | undefined): void => {
+    const subscription: { current?: { dispose(): void } } = {};
+    const finish = (value: unknown): void => {
       if (settled) return;
       settled = true;
-      subscription?.dispose();
+      subscription.current?.dispose();
       request.waiters = Math.max(0, request.waiters - 1);
       if (request.waiters === 0 && request.state !== "settled") {
         request.source.cancel();
       }
       resolve(token?.isCancellationRequested ? undefined : value);
     };
-    subscription = token?.onCancellationRequested(() => finish(undefined));
-    if (settled) subscription?.dispose();
+    subscription.current = token?.onCancellationRequested(() => finish(undefined));
+    if (settled) subscription.current?.dispose();
     if (token?.isCancellationRequested) {
       finish(undefined);
       return;

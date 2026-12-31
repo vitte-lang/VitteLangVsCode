@@ -27,6 +27,7 @@ if (testFiles.length === 0) throw new Error(`No unit test files found under ${te
 
 const result = spawnSync(process.execPath, ['--test', ...testFiles], {
   cwd: root,
+  env: { ...process.env, VITTE_TEST_NO_SYSTEM_DISCOVERY: '1' },
   shell: false,
   stdio: 'inherit',
   windowsHide: true,

@@ -38,7 +38,7 @@ jobs:
       - name: Build compiler and formatter used by alignment tests
         run: |
           make -C vitte-source clean
-          make -C vitte-source .bin/vittec .bin/vitte-fmt .bin/vitte
+          make -B -C vitte-source .bin/vittec .bin/vitte-lsp .bin/vitte-fmt .bin/vitte
 
       - name: Add Vitte tools to PATH
         run: |
@@ -106,6 +106,7 @@ jobs:
     env:
       VITTE_SOURCE_ROOT: vitte-source
       VITTE_NATIVE_COMPILER_TESTS: "0"
+      VITTE_SMOKE_SKIP_COMPILER: "1"
       VSCODE_TEST_VERSION: 1.151.1
 
     steps:
@@ -174,6 +175,7 @@ jobs:
     env:
       VITTE_SOURCE_ROOT: vitte-source
       VITTE_NATIVE_COMPILER_TESTS: "0"
+      VITTE_SMOKE_SKIP_COMPILER: "1"
       VSCODE_TEST_VERSION: 1.105.0
 
     steps:

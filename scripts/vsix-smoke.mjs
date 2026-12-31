@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
+import { constants as fsConstants } from "node:fs";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,6 +34,26 @@ const userSettings = path.join(userDataDir, "User", "settings.json");
 const otherExtensionDir = path.join(extensionsDir, "smoke.keep-me-1.0.0");
 const otherExtensionSentinel = path.join(otherExtensionDir, "keep-user-extension.txt");
 
+async function findSmokeCompiler() {
+  if (process.env.VITTE_SMOKE_SKIP_COMPILER === "1") return undefined;
+  const candidates = [
+    process.env.VITTE_COMPILER ? path.resolve(process.env.VITTE_COMPILER) : undefined,
+    process.env.VITTE_SOURCE_ROOT
+      ? path.resolve(root, process.env.VITTE_SOURCE_ROOT, ".bin", process.platform === "win32" ? "vittec.exe" : "vittec")
+      : undefined,
+  ].filter((candidate) => candidate !== undefined);
+  for (const candidate of candidates) {
+    try {
+      if (process.platform === "win32") await fs.access(candidate);
+      else await fs.access(candidate, fsConstants.X_OK);
+      return candidate;
+    } catch {
+      // Platform jobs can package the extension without building the compiler.
+    }
+  }
+  return undefined;
+}
+
 function runCode(executable, args, operation) {
   const cli = resolveCliPathFromVSCodeExecutablePath(executable);
   const result = spawnSync(cli, args, {
@@ -49,6 +70,8 @@ function runCode(executable, args, operation) {
 }
 
 async function main() {
+  const smokeCompiler = await findSmokeCompiler();
+  const hostTestCompiler = smokeCompiler ?? process.execPath;
   await fs.access(sourceVsix);
   await fs.mkdir(workspaceDir, { recursive: true });
   await fs.mkdir(path.join(hostWorkspaceDir, "src"), { recursive: true });
@@ -58,7 +81,7 @@ async function main() {
   await fs.writeFile(sourceSentinel, "keep-this-project-file\n", "utf8");
   await fs.writeFile(path.join(hostWorkspaceDir, "vitte.toml"), 'schema-version = 1\n\n[package]\nname = "editor-host-test"\nversion = "1.0.0"\ntype = "bin"\n\n[build]\nentry = "src/main.vit"\n', "utf8");
   await fs.writeFile(path.join(hostWorkspaceDir, "src", "main.vit"), 'proc main()\n    println("VSIX smoke")\n', "utf8");
-  await fs.writeFile(path.join(hostWorkspaceDir, ".vscode", "settings.json"), JSON.stringify({ "vitte.compiler.path": process.execPath }, null, 2) + "\n", "utf8");
+  await fs.writeFile(path.join(hostWorkspaceDir, ".vscode", "settings.json"), JSON.stringify({ "vitte.compiler.path": hostTestCompiler }, null, 2) + "\n", "utf8");
   await fs.writeFile(workspaceFile, JSON.stringify({
     folders: [
       { path: path.relative(tempRoot, workspaceDir) },
@@ -120,12 +143,14 @@ async function main() {
     env: {
       ...process.env,
       VSCODE_TESTING: "1",
+      VITTE_TEST_NO_SYSTEM_DISCOVERY: "1",
       VITTE_SMOKE_EXTENSIONS_DIR: extensionsDir,
       VITTE_SMOKE_SOURCE_ROOT: root,
       VITTE_SMOKE_EXTENSION_ID: `${packageManifest.publisher}.${packageManifest.name}`,
       VITTE_SMOKE_VERSION: packageManifest.version,
       VITTE_HOST_TEST_FOLDER: hostWorkspaceDir,
-      VITTE_HOST_TEST_COMPILER: process.execPath,
+      VITTE_HOST_TEST_COMPILER: hostTestCompiler,
+      VITTE_SMOKE_HAS_COMPILER: smokeCompiler ? "1" : "0",
     },
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
