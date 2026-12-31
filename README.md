@@ -53,7 +53,7 @@ Vitte Language Support recognizes Vitte source files, runs a bundled TypeScript 
 - **License:** MIT
 - **VS Code engine:** ^1.105.0
 - **Language ID and files:** `vit: .vit, .vitl`
-- **Capability evidence:** matrix 1.0.27, last updated 2026-12-27; compiler evidence 1.0_12.2026_4.
+- **Capability evidence:** matrix 1.0.29, last updated 2026-12-28; compiler evidence 1.0_12.2026_4.
 - **Runtime JavaScript:** bundled by esbuild; 0 external production dependencies.
 <!-- END GENERATED:manifest -->
 
@@ -67,6 +67,7 @@ The extension contributes the <code>vit</code> language ID for <code>.vit</code>
 - **Compiler feedback:** structured diagnostics from the selected Vitte CLI, including diagnostics for an unsaved source snapshot when the CLI supports the required contract.
 - **Formatting:** document formatting through the compiler-owned formatter. Range formatting and formatting after Enter apply only changes contained within the requested lines; other formatter changes are suppressed.
 - **Project workflows:** compiler and project detection, Check, Build, Run, Clean, project scaffolding, task generation, target selection, and package-source discovery through configured module roots.
+- **Project sidebar:** one native Project tree for server/compiler status, project configuration and lazily browsed source/package folders. Diagnostics stay in VS Code's built-in Problems panel; build and run commands stay in the Command Palette, status menu and editor actions.
 - **Test integration:** an experimental Test Explorer provider that activates only when the selected CLI advertises the structured discovery and execution contract. Top-level zero-argument `test_*()` procedures appear as separate cases under their source file; files without eligible procedures use a file-level `main` case.
 - **Debug integration:** launch configuration for an external DAP adapter and an explicitly opt-in native backend. The bundled native debugger is experimental and is not advertised as a supported cross-platform feature.
 - **Workspace safety:** Workspace Trust gates workspace processes. Process arguments are passed without shell concatenation.
@@ -86,7 +87,7 @@ The table is generated from <code>server/src/capability-matrix.json</code>. “A
 <!-- BEGIN GENERATED:capabilities -->
 | Capability | Status | Advertised | Verified behavior and limitation |
 | --- | --- | --- | --- |
-| Status, project actions and accessible editor UI | partial | No | The status item reports language-server readiness, active compiler verification and project diagnostics. Native quick picks expose compiler, project and target workflows. Theme colors and static status indicators follow VS Code theme and reduced-motion preferences; no Vitte keybindings override editor shortcuts. **Limit:** English and French cover the status item, project/compiler/target pickers, module view and diagnostic summaries/views. Other legacy strings, command titles and compiler/server messages may remain untranslated. Automated checks cover webview labels, keyboard-operable controls, visible focus and forced-colors styles; manual screen-reader and host high-contrast validation is still required, so the broader UX capability is not advertised as complete. **Follow-up:** CAP-UX-001 |
+| Status, project actions and accessible editor UI | partial | No | The Activity Bar exposes one native Project TreeView with language-server/compiler status and lazy source-folder browsing. Diagnostics use VS Code's built-in Problems panel; build and run actions remain in the Command Palette and editor/status menus. **Limit:** English and French cover the status item, project/compiler/target pickers and Project tree labels. Other legacy strings, command titles and compiler/server messages may remain untranslated. Manual keyboard-only, screen-reader and host high-contrast checks are still required, so the broader UX capability is not advertised as complete. **Follow-up:** CAP-UX-001 |
 | Project detection, toolchains and build tasks | partial | Yes | Detects the nearest CLI-supported vitte.toml, runs Check/Build/Run on the active source through the selected CLI, applies folder-scoped compiler arguments, environment, target and module paths, and generates extension-owned task templates. Compiler-repository Make tasks are separate; repository Test tasks are offered only when Make exposes a test target. **Limit:** The CLI and Test Explorer expose zero-argument `test_*` procedures as separate cases when the selected CLI provides the structured test contract; files without them remain file-level cases. The LSP does not infer generated-source mappings from manifests. Native DAP remains opt-in and is not advertised as a supported platform feature. **Follow-up:** CAP-PROJECT-001 |
 | Test discovery and execution in the native Test Explorer | partial | Yes | When the selected CLI advertises the versioned test contract, discovers top-level zero-argument `test_*` procedures in executable .vit files directly inside test/ and tests/ directories. Each procedure appears as a separate case under its source file; files without eligible procedures remain one file-level `main` case. The provider accepts stable IDs, source locations, structured state, duration, exit code and bounded output. **Limit:** The compiler evidence release 1.0_12.2026_4 provides structured procedure and file-level discovery with `test --discover` / `test --run`. Runtime assertion locations, coverage, fixture isolation and parameterized cases are not provided. Requires a trusted workspace and a CLI that explicitly lists both structured-test options in `vitte help`; the repository shell driver is not a native Windows entry point. **Follow-up:** CAP-EXT-003 |
 | Syntax highlighting | implemented | Yes | Highlights Vitte declarations, literals, operators, types, comments and strings. **Limit:** Lexical and lightweight syntactic scopes; this is not compiler-resolved type information. |
@@ -95,7 +96,7 @@ The table is generated from <code>server/src/capability-matrix.json</code>. “A
 | On-type formatting | partial | Yes | After Enter, formats the previous and current source lines when the formatter's complete-document result can be represented as an edit contained within those lines. **Limit:** The formatter still parses the full document. Any formatting difference outside the affected lines suppresses the edit; syntax errors, an unavailable formatter, an untrusted workspace, or cancellation also produce no edit. |
 | Completion | partial | Yes | Contextual completion uses bounded source indexes for declarations and imports, checked snapshots for inferred aggregate types, and compiler cursor queries for checked call/member/index receiver types when the selected compiler advertises `--editor-query`. Generic aggregate fields use concrete checked types when available. **Limit:** The compiler evidence release 1.0_12.2026_4 provides `--editor-query`; the server probes help before using it. Each uncached cursor query performs a full semantic pass and does not reuse compiler state. Invalid or incomplete documents fall back to source-derived results. Vitte has no overloaded procedure declarations or generic procedure instantiation. Missing module roots are shown as non-inserting status items. **Follow-up:** CAP-LSP-002 |
 | Signature help | partial | Yes | Shows positional parameter names and types for procedure declarations and imported procedures while editing incomplete call expressions. **Limit:** Signatures come from source declarations; Vitte currently has no overloaded procedure declarations, named procedure arguments or generic procedure instantiation. **Follow-up:** CAP-LSP-002 |
-| Hover | partial | Yes | When the selected compiler advertises `--editor-query`, a cursor query supplies resolved identifier and field types, callable signatures, and enclosing call/member/index result types in valid current source. Source-derived declarations, documentation, builtins and unresolved-symbol explanations remain as fallback. **Limit:** The compiler evidence release 1.0_12.2026_4 provides cursor queries. The compiler performs a full semantic pass per uncached query. Invalid or incomplete documents continue to use source-derived information. Vitte does not currently define overloaded procedures. |
+| Hover | partial | Yes | Hover checks known words and source/import declarations first, then reuses a checked compiler document snapshot across cursor positions for resolvable local bindings and members. When a snapshot cannot resolve the current symbol, `--editor-query` can supply checked identifier, field, callable and enclosing expression types. Identical concurrent queries share work, and recent cursor results are cached. **Limit:** The compiler evidence release 1.0_12.2026_4 provides snapshots and cursor queries. A cache miss still runs a full semantic pass: one snapshot is reused for matching document contents, while each uncached cursor query is position-specific. Invalid or incomplete documents continue to use source-derived information. Vitte does not currently define overloaded procedures. |
 | Diagnostics | partial | Yes | Runs structured `vitte --diagnostic-format=json --color=never check <file>` against the current saved or unsaved document. Preserves compiler code, severity, phase, category, help, labels, related locations and safe-fix applicability; UTF-8 byte spans are mapped to VS Code UTF-16 offsets. Editor lint is limited to non-semantic advisories. **Limit:** Accuracy is bounded by the active compiler frontend and CLI diagnostic contract. Unsaved content is checked from a temporary sibling source file so project roots and relative imports resolve; projects that infer module identity from the source filename should declare the module path explicitly. If structured JSON is missing, the extension clears diagnostics and logs an actionable CLI compatibility message instead of guessing spans from terminal text. **Follow-up:** CAP-LSP-003 |
 | Document symbols | implemented | Yes | Provides a nested outline for source-indexed structs, procedures, fields and local bindings; VS Code uses this tree for outline and breadcrumbs. **Limit:** The hierarchy is reconstructed from indentation and declarations, not compiler AST scope identities. |
 | Workspace symbols | partial | Yes | Searches declarations in open documents and a bounded scan of Vitte source files under workspace, configured project and module roots; groups nested results by their container. **Limit:** This is a source index, not a compiler symbol table. The default scan budget is 4,096 files, 256 MiB total, 8 MiB per file and ten seconds; each bound is configurable within a documented safety range. Larger scans can still be refused. |
@@ -135,7 +136,7 @@ Status meanings:
 
 - Visual Studio Code **1.105.0 or later**, following the version range declared in <code>package.json</code>.
 - A separately installed Vitte CLI (<code>vitte</code>) for compiler checks, build/run tasks, compiler formatting, package operations, and optional CLI-backed Test Explorer.
-- A host C toolchain and QBE installation for compiler operations that need them. Their availability and target support are properties of the Vitte toolchain, not of this JavaScript extension.
+- LLVM 23.1.8 or newer and a host C toolchain for native compiler operations. Their availability and target support are properties of the Vitte toolchain, not of this JavaScript extension.
 - A trusted workspace for commands that execute the compiler, project programs, or a DAP adapter.
 
 Extension-host validation is different from compiler or debugger support. The capability matrix records the baseline revision and CI evidence for each platform; those past results do not certify uncommitted changes in this checkout. Remote SSH, WSL, and Dev Containers are not independently validated by the extension platform matrix.
@@ -170,7 +171,7 @@ Install a locally built or otherwise verified VSIX:
 code --install-extension ./dist/vitte-lang-2.3.10.vsix
 ```
 
-The packaged extension includes bundled client and TypeScript language-server code, the worker and native adapter entry points, third-party notices, grammar, snippets, and editor resources. It does not include <code>vitte</code>, <code>vittec</code>, QBE, a C compiler, or the Core, IO, Math, or other Vitte packages.
+The packaged extension includes bundled client and TypeScript language-server code, the worker and native adapter entry points, third-party notices, grammar, snippets, and editor resources. It does not include <code>vitte</code>, <code>vittec</code>, LLVM, a C compiler, or the Core, IO, Math, or other Vitte packages.
 
 To install a downloaded VSIX from the editor, open the Command Palette, run **Extensions: Install from VSIX...**, and select the package.
 
@@ -279,20 +280,20 @@ proc main()
 
 The packaged TypeScript language server runs in the VS Code extension host and provides the tested editor providers listed in the matrix. Its operation is bounded by document size, request budgets, workspace index limits, module roots, compiler contracts, and source completeness.
 
-- **Completion:** combines current declarations, explicit imports, compiler-checked snapshots where available, and bounded source indexes. If a selected compiler advertises a supported cursor query, the server can request resolved cursor and expression information. The compiler evidence recorded in matrix 1.0.24 is 1.0_12.2026_2; that evidence release has no <code>--editor-query</code>, so the documented fallback is checked snapshots and source-derived indexing.
+- **Completion:** routes supported requests through the persistent native compiler server, which keeps one checked semantic snapshot for each open document revision. The compiler evidence recorded in matrix 1.0.29 is 1.0_12.2026_4. A changed document still requires a full semantic pass; the extension's one-position <code>--editor-query</code> path is a capability-detected compatibility fallback.
 - **Signature help:** presents source declaration signatures for supported procedure calls. The language does not currently have overloaded procedure declarations or generic procedure instantiation.
-- **Hover and navigation:** source-derived information remains available within the checked subset. Cursor-query data from a supporting compiler can improve symbol/type details, but it does not supply complete project-wide compiler identity.
+- **Hover and navigation:** supported cursor requests use the checked snapshot retained by the persistent compiler server and do not rerun analysis for each position. The snapshot covers the root source and loaded module units, not an exhaustive closed-workspace reference graph; bounded extension indexing fills only its documented workspace subset.
 - **References and rename:** results are limited by loaded module units and the bounded workspace scan. Incomplete scans, stale snapshots, collisions, unresolved tokens, or ambiguous file mappings can cause edits to be refused.
 - **Diagnostics:** delegate to the selected CLI and map structured source spans into VS Code. Unsaved source is checked through a temporary sibling snapshot so relative imports can retain context. If structured diagnostics are unavailable, the extension reports an explicit compatibility problem instead of guessing positions from terminal text.
 - **Formatting:** uses the compiler-owned formatter for complete-document requests. Range and on-type requests apply only a diff fully inside the requested lines; the compiler still parses and formats the complete document.
 - **Incomplete source:** malformed or partially typed text may use the bounded source index. Results from that fallback are approximate and must not be treated as compiler-resolved facts.
-- **Caching and cancellation:** LSP request and index work is bounded and invalidated by document, configuration, and workspace changes. Cursor queries, when supported, still perform a full compiler semantic pass for each uncached position; the compiler does not reuse an incremental semantic graph.
+- **Caching and cancellation:** LSP request and index work is bounded and invalidated by document, configuration, and workspace changes. The compiler retains semantic snapshots across cursor requests for a document revision, but still performs a full semantic pass after each document edit; parser and type-checker state are not incrementally reused across revisions.
 
 The server can use an optional external stdio-compatible <code>vitte-lsp</code> through <code>vitte.lsp.path</code>. The native C server has a narrower compiler-backed scope and does not replace every provider in the bundled TypeScript server.
 
 ## Project, compiler, and package workflows
 
-**Check, Build, Run, Clean, and compiler-repository Test** invoke workflows supported by the selected Vitte CLI or compiler checkout. Workspace commands require trust and use an argument array rather than a shell command string. Build and Run can depend on QBE, the host C compiler, linker, system libraries, and target-specific toolchain support.
+**Check, Build, Run, Clean, and compiler-repository Test** invoke workflows supported by the selected Vitte CLI or compiler checkout. Workspace commands require trust and use an argument array rather than a shell command string. Build and Run can depend on LLVM, the host C compiler, linker, system libraries, and target-specific toolchain support.
 
 The extension can generate a project or module scaffold and VS Code task/settings files. The project manifest is still <code>vitte.toml</code>; generated VS Code configuration does not replace or rewrite compiler project metadata.
 
@@ -300,11 +301,11 @@ Vitte package installation, update, and removal are performed by the Vitte CLI. 
 
 ### Test Explorer
 
-Test Explorer discovery is conditional. The provider asks the selected CLI for help and activates only when both <code>test --discover</code> and <code>test --run</code> are advertised. The compiler evidence release 1.0_12.2026_2 does not provide that project-test contract. When a compatible CLI is selected, the current provider treats each executable <code>.vit</code> file directly inside <code>test/</code> or <code>tests/</code> as one test item; it does not discover procedures or assertions within the file. The compiler repository’s own test workflow remains a separate task.
+Test Explorer discovery is conditional. The provider asks the selected CLI for help and activates only when both <code>test --discover</code> and <code>test --run</code> are advertised. Compiler evidence release 1.0_12.2026_4 provides this contract. Top-level zero-argument <code>test_*()</code> procedures in <code>.vit</code> files directly inside <code>test/</code> or <code>tests/</code> appear as individual cases beneath their source file; files without eligible procedures remain a file-level <code>main</code> case. Assertion locations, coverage, fixtures and parameterized cases are not provided. The compiler repository’s own test workflow remains a separate task.
 
 ### Debugging
 
-The extension can launch an external DAP adapter or attach to a DAP server using a VS Code launch configuration. Its bundled native adapter requires explicit opt-in and has a narrow candidate environment; native debugging is not a generally supported cross-platform capability. Use **Vitte: Build** and **Vitte: Run** for ordinary verified compiler workflows.
+The extension can launch an external DAP adapter or attach to a DAP server using a VS Code launch configuration. The bundled native adapter uses LLDB and DWARF and requires explicit opt-in on a narrow candidate environment. Set `debugInfo` to `"full"` in a native launch configuration to request `-g` and scalar parameter/local metadata from a compiler that supports it; the default `"lines"` requests `-g1`. Native debugging is not a generally supported cross-platform capability. Use **Vitte: Build** and **Vitte: Run** for ordinary verified compiler workflows.
 
 ## Architecture
 
@@ -316,8 +317,8 @@ flowchart LR
     EXT -->|optional stdio LSP| NLSP[External vitte-lsp<br/>narrower provider scope]
     EXT -->|optional DAP| DAP[External adapter or experimental native adapter]
     CLI --> FRONT[Native Vitte frontend]
-    FRONT --> QBE[QBE backend]
-    QBE --> C[Host C compiler, linker, and system libraries]
+    FRONT --> LLVM[LLVM backend]
+    LLVM --> C[Host C compiler, linker, and system libraries]
     CLI --> PKG[Package manager and configured registry]
     CLI --> FMT[Compiler-owned formatter]
     C --> BIN[Program executable]
@@ -330,12 +331,12 @@ Visual Studio Code
   -> TypeScript extension host
      -> bundled TypeScript language server (JSON-RPC/stdio)
      -> selected Vitte CLI (diagnostics, tasks, package workflow, formatter)
-        -> Vitte frontend -> QBE -> host C compiler and linker -> program
+        -> Vitte frontend -> LLVM -> host C compiler and linker -> program
      -> optional external stdio language server (provider scope may be narrower)
      -> optional DAP adapter (external or experimental native backend)
 ```
 
-The extension bundle does not contain the compiler, QBE, host C toolchain, or Vitte package sources. The compiler frontend and backend are external processes selected from the user’s toolchain.
+The extension bundle does not contain the compiler, LLVM toolchain, host C toolchain, or Vitte package sources. The compiler frontend and backend are external processes selected from the user’s toolchain.
 
 ## Commands
 
@@ -352,9 +353,7 @@ Use the Command Palette and search for <code>Vitte</code>. The complete contribu
 | `vitte.showServerLog` | Vitte: Show Server Log | Open the Vitte Language Server output channel. | Command Palette; action-specific context may be required. |
 | `vitte.showServerMetrics` | Vitte: Show Server Metrics | Display request, latency, and resource metrics reported by the language server. | Command Palette; action-specific context may be required. |
 | `vitte.showCapabilities` | Vitte: Show Capabilities | Display the versioned feature, compiler, and platform evidence matrix. | Command Palette; action-specific context may be required. |
-| `vitte.metrics.refresh` | Vitte: Refresh Metrics View | Refresh the extension metrics view. | Command Palette; action-specific context may be required. |
 | `vitte.showCommandMenu` | Vitte: Show Command Menu | Open the curated Vitte command picker. | Command Palette; action-specific context may be required. |
-| `vitte.openCommandCenter` | Vitte: Command Center | Focus the Vitte Command Center view container. | Command Palette; action-specific context may be required. |
 | `vitte.suggestions.loadNextPage` | Vitte: Suggestions Load Next Page | Ask the language server for the next page of completion candidates in the focused editor. | a focused editor |
 | `vitte.inline.nextSuggestion` | Vitte: Inline Next Suggestion | Cycle the experimental inline suggestion for the active Vitte source position. | Command Palette; action-specific context may be required. Inline suggestions are opt-in and may be heuristic; they are not compiler-checked. |
 | `vitte.inline.nextEdit` | Vitte: Inline Next Edit | Request another experimental inline edit for the active Vitte document. | Command Palette; action-specific context may be required. Inline suggestions are opt-in and may be heuristic; they are not compiler-checked. |
@@ -377,10 +376,7 @@ Use the Command Palette and search for <code>Vitte</code>. The complete contribu
 | `vitte.organizeImports` | Vitte: Organize Imports | Request compiler-backed unused-import removal and safe import sorting when metadata is available. | Command Palette; action-specific context may be required. Requires a successful compiler snapshot; only compiler-reported unused imports and unambiguous groups are eligible, with no reverse-import workspace scan. |
 | `vitte.fixAll` | Vitte: Fix All Safe Diagnostics | Apply compatible, non-overlapping safe fixes returned by registered code-action providers. | Command Palette; action-specific context may be required. Combines safe non-overlapping edits from registered providers; it is not a general compiler Fix All. |
 | `vitte.renameSymbol` | Vitte: Rename Symbol | Preview and apply a source rename when the provider can validate the affected references. | Command Palette; action-specific context may be required. |
-| `vitte.applyEditSample` | Vitte: Apply Sample Edit | Run a development sample that applies an editor text edit. | Command Palette; action-specific context may be required. |
-| `vitte.progressSample` | Vitte: Progress Sample | Run a development sample that displays VS Code progress UI. | Command Palette; action-specific context may be required. |
-| `vitte.showInfo` | Vitte: Show Info | Show the extension’s informational sample message. | Command Palette; action-specific context may be required. |
-| `vitte.diagnostics.refresh` | Vitte: Refresh Diagnostics | Refresh compiler diagnostics for the active Vitte document. | Command Palette; action-specific context may be required. |
+| `vitte.diagnostics.refresh` | Vitte: Refresh Diagnostics | Open VS Code's built-in Problems panel and refresh Vitte diagnostic navigation. | an open workspace |
 | `vitte.diagnostics.refreshHelpCache` | Vitte: Refresh Diagnostic Help Cache | Clear cached diagnostic explanations and request them again when needed. | an open workspace |
 | `vitte.diagnostics.exportSnapshot` | Vitte: Export Diagnostics Snapshot | Export a local JSON snapshot of workspace diagnostics and their summaries. | an open workspace |
 | `vitte.diagnostics.exportExplainBundle` | Vitte: Export Diagnostics Explain Bundle | Export diagnostic explanation data for local troubleshooting. | an open workspace |
@@ -389,10 +385,6 @@ Use the Command Palette and search for <code>Vitte</code>. The complete contribu
 | `vitte.diagnostics.copyExplainCommand` | Vitte: Copy Explain Command | Copy the CLI command for explaining a selected diagnostic code. | Command Palette; action-specific context may be required. |
 | `vitte.diagnostics.openDoc` | Vitte: Open Diagnostics Doc | Open the documentation target associated with a diagnostic. | Command Palette; action-specific context may be required. |
 | `vitte.diagnostics.goToFirstErrorInFile` | Vitte: Go To First Error In File | Move the active editor to its first error diagnostic. | a focused editor |
-| `vitte.topSyntaxErrors.refresh` | Vitte: Refresh Top Syntax Errors | Refresh the Top Syntax Errors view from current diagnostics. | Command Palette; action-specific context may be required. |
-| `vitte.topSyntaxErrors.setCodeFilter` | Vitte: Set Top Syntax Errors Filter | Set a diagnostic-code filter for the Top Syntax Errors view. | an open workspace |
-| `vitte.topSyntaxErrors.clearCodeFilter` | Vitte: Clear Top Syntax Errors Filter | Clear the diagnostic-code filter from the Top Syntax Errors view. | an open workspace |
-| `vitte.modules.refresh` | Vitte: Refresh Structure | Refresh the Vitte source structure view. | Command Palette; action-specific context may be required. |
 | `vitte.openPlayground` | Vitte: Open Playground | Open the extension’s local Vitte playground webview. | an open workspace |
 | `vitte.debugActivationStatus` | Vitte: Debug Activation Status | Show extension and language-server activation details for troubleshooting. | Command Palette; action-specific context may be required. |
 | `vitte.detectToolchain` | Vitte: Detect Toolchain | Discover compiler, formatter, and language-server executables for the active workspace folder. | an open workspace |
@@ -413,8 +405,6 @@ Use the Command Palette and search for <code>Vitte</code>. The complete contribu
 | `vitte.telemetry.toggle` | Vitte: Toggle Telemetry | Enable or disable optional local telemetry. | an open workspace |
 | `vitte.metrics.reset` | Vitte: Reset Metrics | Reset extension-local metrics counters. | Command Palette; action-specific context may be required. |
 | `vitte.pingServer` | Vitte: Ping Server | Send a health request to the active language server. | Command Palette; action-specific context may be required. |
-| `vitte.offline.openLog` | Vitte: Open Offline Log | Open the language-server startup and offline diagnostic log. | Command Palette; action-specific context may be required. |
-| `vitte.offline.refresh` | Vitte: Refresh Offline View | Refresh the Vitte offline-status view. | Command Palette; action-specific context may be required. |
 | `vitte.offline.copyReport` | Vitte: Copy Offline Report | Copy the sanitized offline status report to the clipboard. | Command Palette; action-specific context may be required. |
 | `vitte.offline.explain` | Vitte: Explain Offline | Explain why language-server services are offline and show recovery actions. | Command Palette; action-specific context may be required. |
 | `vitte.goOffline` | Vitte: Go Offline | Stop language-server startup and switch the extension to offline mode. | Command Palette; action-specific context may be required. |
@@ -424,16 +414,10 @@ Use the Command Palette and search for <code>Vitte</code>. The complete contribu
 | `vitte.newPackage` | Vitte: New Package | Create a Vitte package scaffold in the selected workspace. | an open workspace |
 | `vitte.generateWorkspaceConfig` | Vitte: Generate VS Code Config | Generate VS Code workspace settings and tasks without replacing the Vitte project manifest. | an open workspace |
 | `vitte.doctor` | Vitte: Doctor | Inspect local toolchain and project setup and report actionable checks. | an open workspace |
-| `vitte.packageProblems.refresh` | Vitte: Refresh Problems by Package | Refresh the package-problems view from current workspace diagnostics. | Command Palette; action-specific context may be required. |
-| `vitte.packageProblems.open` | Vitte: Open Package Problems | Open a selected package-problem source location. | Command Palette; action-specific context may be required. |
-| `vitte.moduleGraph.refresh` | Vitte: Refresh Module Graph | Rebuild the Vitte import/module graph for the current project scope. | Command Palette; action-specific context may be required. |
-| `vitte.moduleGraph.openModule` | Vitte: Open Module from Graph | Open a source module selected in the module graph. | Command Palette; action-specific context may be required. |
 | `vitte.benchExtensionCi` | Vitte: Bench Extension CI | Measure extension-host completion, hover, definition, activation, and memory for a local fixture or open document. | an open workspace && `vitte.experimental.commands = true` |
 | `vitte.doctor.runTool` | Vitte: Doctor Run Tool | Run a selected configured Vitte diagnostic tool. | Command Palette; action-specific context may be required. |
-| `vitte.fixCategoryPreview` | Vitte: Fix Category Preview | Preview fixes for one selected diagnostic category without applying an unreviewed bulk edit. | Command Palette; action-specific context may be required. |
 | `vitte.exportPerfSession` | Vitte: Export Perf Session | Export a local extension performance report for inspection. | an open workspace && `vitte.experimental.commands = true` |
 | `vitte.observability.export` | Vitte: Export Observability Session | Export local extension lifecycle, diagnostics, and language-server observability data. | an open workspace && `vitte.experimental.commands = true` |
-| `vitte.commandCenter.refresh` | Vitte: Refresh Command Center | Refresh the Vitte Command Center webview. | Command Palette; action-specific context may be required. |
 | `vitte.enterprise.strict.apply` | Vitte: Apply Enterprise Strict Mode | Apply the optional enterprise strict-mode settings to the current workspace. | an open workspace && `vitte.experimental.commands = true` |
 | `vitte.enterprise.publishGate` | Vitte: Check Enterprise Publish Gate | Run the local enterprise publication policy checks. | an open workspace && `vitte.experimental.commands = true` |
 | `vitte.perf.baseline.update` | Vitte: Perf Baseline Update | Update the configured local extension performance baseline. | an open workspace && `vitte.experimental.commands = true` |
@@ -448,9 +432,11 @@ Use the Command Palette and search for <code>Vitte</code>. The complete contribu
 | `vitte.crashForensics.bundle` | Vitte: Crash Forensics Bundle | Create a local diagnostic bundle for crash investigation; review it for source and path data before sharing. | an open workspace && `vitte.experimental.commands = true` |
 | `vitte.selectRuntime` | Vitte: Select Compiler | Select the Vitte compiler executable for the active workspace folder. | Command Palette; action-specific context may be required. |
 | `vitte.clearRuntimeCache` | Vitte: Clear Toolchain Cache | Clear cached Vitte toolchain discovery results. | Command Palette; action-specific context may be required. |
-| `vitte.openInstallationGuide` | Vitte: Installation Guide | Open the installation guide for this host; Linux opens the overview because public APT distribution is not yet available. | Command Palette; action-specific context may be required. |
+| `vitte.openInstallationGuide` | Vitte: Installation Guide | Choose the installation guide for this host or select an already installed Vitte compiler. | Command Palette; action-specific context may be required. |
 | `vitte.searchOnlineDocs` | Vitte: Search Online Docs | Search and open the official online Vitte installation guides. | Command Palette; action-specific context may be required. |
 | `vitte.searchOfflineDocs` | Vitte: Search Offline Docs | Search the versioned installation guides bundled with the extension for offline use. | Command Palette; action-specific context may be required. |
+| `vitte.project.refresh` | Vitte: Refresh Project | Refresh the native Project tree after workspace files or toolchain settings change. | the Vitte Project view |
+| `vitte.project.open` | Vitte: Project | Open the native Vitte Project tree with server/compiler status and lazy source browsing. | an open workspace |
 <!-- END GENERATED:commands -->
 
 <!-- prettier-ignore-end -->
@@ -489,11 +475,11 @@ Example settings for a non-standard CLI location and an additional source-module
 | `vitte.requestTimeouts.definition` | number (50..5000) | `600` | Timeout (ms) for definition. Scope: resource. |
 | `vitte.requestTimeouts.references` | number (50..60000) | `10000` | Timeout (ms) for references. Scope: resource. |
 | `vitte.requestTimeouts.rename` | number (50..60000) | `15000` | Timeout (ms) for rename. Scope: resource. |
-| `vitte.workspaceScan.maxFiles` | number (64..100000) | `4096` | Maximum Vitte files considered by workspace symbols, references and rename. Scope: resource. |
+| `vitte.workspaceScan.maxFiles` | number (64..100000) | `100000` | Maximum source files kept in the progressive workspace inventory. Source loading still obeys per-file, total-byte and elapsed-time limits. Scope: resource. |
 | `vitte.workspaceScan.maxFileSizeMB` | number (1..256) | `8` | Maximum size in MiB for one Vitte source file in a workspace scan. Scope: resource. |
 | `vitte.workspaceScan.maxTotalSizeMB` | number (16..8192) | `256` | Maximum total source size in MiB for one workspace scan. Scope: resource. |
 | `vitte.workspaceScan.maxDurationMs` | number (500..60000) | `10000` | Maximum elapsed time in milliseconds for workspace indexing and rename scans. Scope: resource. |
-| `vitte.workspaceScan.maxDirectories` | number (256..250000) | `16384` | Maximum directories traversed per scan; indexing applies this bound to each workspace root. Scope: resource. |
+| `vitte.workspaceScan.maxDirectories` | number (256..250000) | `250000` | Maximum directories kept in the progressive workspace inventory; indexing continues in background batches and reports when this cap makes results partial. Scope: resource. |
 | `vitte.requestTimeouts.documentSymbols` | number (50..5000) | `600` | Timeout (ms) for document symbols. Scope: resource. |
 | `vitte.requestTimeouts.workspaceSymbols` | number (50..5000) | `2500` | Timeout (ms) for workspace symbols. Scope: resource. |
 | `vitte.requestTimeouts.semanticTokens` | number (50..5000) | `800` | Timeout (ms) for semantic tokens. Scope: resource. |
@@ -620,10 +606,8 @@ Example settings for a non-standard CLI location and an additional source-module
 | `vitte.diagnosticsBudget.maxLatencyMs` | number (50..10000) | `900` | Workspace diagnostics latency budget (ms). Scope: resource. |
 | `vitte.diagnosticsBudget.maxMemoryMb` | number (128..8192) | `1024` | Workspace diagnostics memory budget (MB). Scope: resource. |
 | `vitte.diagnosticsBudget.dynamicThrottleFactor` | number (1..8) | `1.5` | Dynamic throttle multiplier when budget is exceeded. Scope: resource. |
-| `vitte.diagnostics.displayMode` | string (values "compact", "detailed") | `"compact"` | Display mode for the Vitte Diagnostics view. Scope: resource. |
 | `vitte.diagnostics.helpSource` | string (values "auto", "vitte", "local") | `"auto"` | Source for diagnostic help text: auto prefers vitte --explain with local fallback, vitte uses only vitte --explain, local uses built-in help. Scope: resource. |
 | `vitte.diagnostics.explainTimeoutMs` | number (100..5000) | `450` | Timeout in milliseconds for external diagnostic help resolution via vitte --explain. Scope: resource. |
-| `vitte.topSyntaxErrors.displayMode` | string (values "compact", "detailed") | `"compact"` | Display mode for the Top Syntax Errors view. Scope: resource. |
 | `vitte.syntax.liveDiagnostics` | boolean | `true` | Run structured diagnostics from the selected Vitte CLI against the current saved or unsaved source buffer. Scope: resource. |
 | `vitte.syntax.liveDiagnosticsDelayMs` | number (60..2000) | `120` | Base debounce delay for live syntax diagnostics (adaptive: can rise to 300ms during fast typing). Scope: resource. |
 | `vitte.syntax.liveDiagnosticsOnSaveOnly` | boolean | `false` | Only refresh compiler diagnostics after save instead of checking the current unsaved source snapshot while typing. Scope: resource. |
@@ -643,7 +627,6 @@ Example settings for a non-standard CLI location and an additional source-module
 | `vitte.build.path` | string | `""` | Legacy compiler executable override used when vitte.compiler.path is empty. Scope: resource. |
 | `vitte.build.profile` | string (values "default", "debug", "release", "size", "sanitize", "freestanding") | `"default"` | Compiler profile. In the Vitte compiler checkout, Build and Test use Make with the corresponding build mode. Scope: resource. |
 | `vitte.build.incremental` | boolean | `false` | Enable incremental build when supported. Scope: resource. |
-| `vitte.build.distributed` | boolean | `false` | Enable distributed build when supported. Scope: resource. |
 | `vitte.lint.maxLineLength` | number (40..400) | `120` | Maximum line length before emitting a lint hint. Scope: resource. |
 | `vitte.lint.allowTabs` | boolean | `false` | Allow tab characters in source files. Scope: resource. |
 | `vitte.lint.allowTrailingWhitespace` | boolean | `false` | Allow trailing whitespace at end of line. Scope: resource. |
@@ -651,7 +634,7 @@ Example settings for a non-standard CLI location and an additional source-module
 | `vitte.telemetry.sampleRate` | number (0..1) | `0.1` | Sampling rate in the [0,1] range. Scope: application. |
 | `vitte.quickActions.sequences` | array<object{id?:string, label:string, description?:string, detail?:string, steps:array<object> (1..∞ items)}> | `[]` | Define custom sequences for the “Vitte: Quick” command. Each entry triggers multiple VS Code commands sequentially. Scope: resource. |
 | `vitte.quickActions.defaults` | object{*:object{label?:string, description?:string, detail?:string, command?:string, args?:array<any>, actions?:array<object>}} | `{}` | Override built-in Quick Actions (build, run, bench, diagnostics, etc.). Each property key matches an action id (e.g., "build", "bench"). Scope: resource. |
-| `vitte.lang` | string (values "en", "fr") | `"en"` | Language for the status item, status/project/compiler/target pickers, module view and diagnostic summaries. Other command titles, project messages and compiler/server text may remain in English. Scope: window. |
+| `vitte.lang` | string (values "en", "fr") | `"en"` | Language for the status item, status/project/compiler/target pickers, Project tree and diagnostic summaries. Other command titles, project messages and compiler/server text may remain in English. Scope: window. |
 | `vitte.notifications.showStartupCommands` | boolean | `false` | Show the optional command picker after the language server starts. The default is quiet; commands remain available from the Command Palette and Vitte status menu. Scope: window. |
 | `vitte.commandShortcuts` | array<object{label:string, command:string, icon?:string, tooltip?:string, statusBar?:boolean, startup?:boolean}> | `[]` | Customize command buttons shown in the status bar. Startup suggestions are opt-in through vitte.notifications.showStartupCommands. Scope: resource. |
 | `vitte.lsp.args` | array<string> | `["--stdio"]` | Arguments passed to vitte.lsp.path. Used only when an external language server executable is selected. Scope: resource. |
@@ -718,7 +701,7 @@ See <code>docs/testing.md</code> for the gate and measurement procedure. This sn
 | Diagnostics do not update                  | Confirm workspace trust and <code>vitte.syntax.liveDiagnostics</code>. Check the selected CLI’s structured diagnostic support and whether save-only mode is enabled.                                                   |
 | Import completion or navigation is missing | Use <code>#import &lt;path&gt;</code> and ensure source files are under the project or configured <code>vitte.modulePaths</code>; the VSIX does not install package archives.                                          |
 | Formatting is unavailable                  | The selected toolchain must provide the compiler-owned formatter. The extension does not use a heuristic fallback.                                                                                                     |
-| Build or Run fails                         | Inspect **Vitte Build** output, compiler arguments, project root, module paths, target, QBE, host C compiler, and linker availability.                                                                                 |
+| Build or Run fails                         | Inspect **Vitte Build** output, compiler arguments, project root, module paths, target, LLVM, host C compiler, and linker availability.                                                                                 |
 | Test Explorer is empty                     | The selected CLI must advertise both structured test options; source-checkout test tasks are separate.                                                                                                                 |
 | Debug launch fails                         | Verify the external adapter path/transport or native-backend opt-in and host requirements. The bundled backend is not claimed as cross-platform support.                                                               |
 | Behavior differs across workspace folders  | Check <code>vitte.project.root</code>, <code>vitte.compiler.path</code>, and <code>vitte.modulePaths</code> for the folder containing the active file.                                                                 |
@@ -733,7 +716,7 @@ For deeper setup information, see [docs/getting-started.md](docs/getting-started
 - Node.js 20 or later and npm.
 - Visual Studio Code 1.105.0 or later for extension-host tests.
 - A matching Vitte source checkout for compiler synchronization and native integration tests. Set <code>VITTE_SOURCE_ROOT</code> to that checkout.
-- QBE and a host C toolchain for compiler tests that build programs.
+- LLVM 23.1.8 or newer and a host C toolchain for compiler tests that build programs.
 
 ### Build and validate
 
@@ -756,7 +739,7 @@ The following gate list is generated from the package scripts and capability-mat
 <!-- prettier-ignore-start -->
 
 <!-- BEGIN GENERATED:validation -->
-**Evidence snapshot:** capability matrix 1.0.27, updated 2026-12-27; CI run references and platform results are recorded in the generated platform table above. The matrix describes its recorded baseline and is not evidence that current local changes have passed the full platform matrix.
+**Evidence snapshot:** capability matrix 1.0.29, updated 2026-12-28; CI run references and platform results are recorded in the generated platform table above. The matrix describes its recorded baseline and is not evidence that current local changes have passed the full platform matrix.
 
 | Gate | Scope |
 | --- | --- |
@@ -811,7 +794,7 @@ The roadmap below is generated from the capability matrix. Planned entries are f
 | `CAP-EXT-002` | Implement or remove placeholder enterprise report plugins | planned | Do not map dead-code, documentation coverage or API-breakage reports to generic compiler checks. Add real tested providers or keep these plugin actions explicitly unavailable. |
 | `CAP-EXT-001` | Verify the minimum VS Code engine and offline VSIX contents | planned | Run the extension integration suite on VS Code 1.105, and retain release evidence that the bundled client, server, worker, native adapter, grammar, snippets and icon install and work from a local VSIX without a repository checkout. |
 | `CAP-LSP-001` | Use compiler symbol/type APIs for semantic editor features | planned | Extend the new compiler cursor-query API with complete workspace symbol/reference identities for semantic tokens, code lenses, inlay hints, generated targets and hierarchy queries; add parity evidence before broadening their advertised scope. |
-| `CAP-LSP-002` | Add persistent incremental semantic state | planned | The compiler now provides a cancellable one-position query with call/member/index result types and known references, but it still performs a full semantic pass for every uncached request. Reuse parser/type-checker state across document versions. Vitte currently has no overloaded procedure declarations; do not model source-derived overload candidates as compiler resolutions. |
+| `CAP-LSP-002` | Add persistent incremental semantic state | planned | The persistent stdio server already retains one checked semantic snapshot per open document revision and serves supported cursor requests without another analysis pass. A document open or edit still runs a full semantic pass, and the CLI compatibility cursor query is also full-pass per uncached position. Reuse parser/type-checker/HIR state across revisions and broaden compiler-owned reference identities. Vitte currently has no overloaded procedure declarations; do not model source-derived overload candidates as compiler resolutions. |
 | `CAP-CLI-001` | Add first-class test cases and runtime assertion locations | planned | Add runtime assertion source locations, coverage, fixture isolation and parameterized cases after the language/runtime exposes stable metadata for those features. Individual zero-argument test_* procedure cases are now supported by the CLI contract. |
 | `CAP-EXT-003` | Add Test Explorer regression and VSIX evidence | planned | Add dedicated extension-provider regression coverage for procedure grouping, cancellation, stale roots and invalid schemas, then verify the packaged VSIX provider on each claimed extension platform. |
 | `CAP-PROJECT-001` | Expose canonical package and generated-source mappings to editor tooling | planned | Add a compiler/CLI project query for source roots, package roots and generated Vitte files; until then, LSP navigation accepts explicit vitte.modulePaths only and does not infer package or generated-source mappings from manifests. |

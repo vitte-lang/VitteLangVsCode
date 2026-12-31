@@ -171,10 +171,10 @@
   },
   "vitte.commandShortcuts": [
     {
-      "label": "Modules",
-      "command": "vitte.modules.refresh",
-      "icon": "$(symbol-module)",
-      "tooltip": "Refresh Vitte modules view",
+      "label": "Project",
+      "command": "vitte.project.open",
+      "icon": "$(folder-opened)",
+      "tooltip": "Open the Vitte Project view",
       "statusBar": true,
       "startup": false
     },
@@ -189,12 +189,12 @@
   ],
   "vitte.quickActions.sequences": [
     {
-      "id": "modules_refresh_diag",
-      "label": "Modules: refresh + diagnostics",
-      "description": "Refresh module structure and diagnostics",
+      "id": "project_refresh_diag",
+      "label": "Project: refresh + diagnostics",
+      "description": "Refresh the Vitte Project view and diagnostics",
       "steps": [
         {
-          "command": "vitte.modules.refresh"
+          "command": "vitte.project.refresh"
         },
         {
           "command": "vitte.diagnostics.refresh"

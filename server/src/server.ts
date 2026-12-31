@@ -6,10 +6,12 @@
 // - Controlled logging, lightweight metrics, pervasive try/catch
 
 import {
+  CancellationTokenSource,
   createConnection,
   ProposedFeatures,
   TextDocumentSyncKind,
   TextDocuments,
+  DiagnosticSeverity,
   TextEdit,
   Position,
   Range,
@@ -99,16 +101,34 @@ import {
   typeHierarchySubtypes,
 } from "./navigation.js";
 import { sourceIndex } from "./sourceSymbols.js";
-import { getSemanticTokensLegend, buildSemanticTokens, provideHoverWithImports } from "./semantic.js";
+import { getSemanticTokensLegend, buildSemanticTokens, provideHoverFallback, provideHoverImmediate, provideHoverWithImports } from "./semantic.js";
 import { provideInlayHints, type InlayHintPrefs } from "./inlay.js";
 import { provideFoldingRanges, provideSelectionRanges } from "./documentFeatures.js";
 import { provideDocumentLinks } from "./documentLinks.js";
-import { provideSignatureHelpWithImports } from "./signatureHelp.js";
+import { normalizeSignatureHelp, provideSignatureHelpWithImports, setSignatureHelpTrace } from "./signatureHelp.js";
 import { getIntelliSenseCapabilities, isCapabilityAdvertised, LANGUAGE_SERVER_VERSION } from "./intellisenseCapabilities.js";
-import { readCompilerSemanticQuery, readCompilerSemanticSnapshot, type CompilerSemanticImport, type CompilerSemanticQuery } from "./compilerSemantic.js";
+import {
+  closePersistentCompilerDocument,
+  getCompilerSemanticCacheMetrics,
+  notifyPersistentCompilerWorkspace,
+  readCompilerSemanticQuery,
+  readCompilerSemanticSnapshot,
+  requestPersistentCompiler,
+  resetCompilerSemanticCacheMetrics,
+  setPersistentCompilerDiagnosticsHandler,
+  setCompilerSemanticTrace,
+  setPersistentCompilerTrace,
+  stopPersistentCompilerSessions,
+  synchronizePersistentCompilerDocument,
+  type CompilerSemanticImport,
+  type CompilerSemanticQuery,
+} from "./compilerSemantic.js";
 import { lintToPublishable } from "./lint.js";
 import { registerCommands } from "./commands.js";
 import { indexDocument as indexWorkspaceDocument, removeDocument as removeWorkspaceDocument, clearIndex, exportIndexSnapshot, loadIndexSnapshot, getIndex, type IndexSnapshot } from "./indexer.js";
+import { WeightedLruCache } from "./weightedLruCache.js";
+import { StablePriorityQueue } from "./stablePriorityQueue.js";
+import { WorkspaceFileIndex } from "./workspaceFileIndex.js";
 import * as fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
@@ -135,6 +155,9 @@ const metricStore = new Map<string, MetricAggregate>();
 
 /* --------------------------- Connection + documents ----------------------- */
 const connection: Connection = createConnection(ProposedFeatures.all);
+setCompilerSemanticTrace((message) => connection.console.warn(message));
+setPersistentCompilerTrace((message) => connection.console.warn(message));
+setSignatureHelpTrace((message) => connection.console.warn(message));
 const documents = new TextDocuments<TextDocument>(TextDocument);
 
 async function compilerQueryLocations(
@@ -170,6 +193,98 @@ async function compilerQueryLocations(
     });
   }
   return locations;
+}
+
+function locationsFromPersistentCompiler(value: unknown): Location[] | undefined {
+  if (value === null) return [];
+  const candidates = Array.isArray(value) ? value : [value];
+  const locations: Location[] = [];
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return undefined;
+    const record = candidate as Record<string, unknown>;
+    if (typeof record.uri === "string" && record.range && typeof record.range === "object") {
+      locations.push({ uri: record.uri, range: record.range as Range });
+      continue;
+    }
+    if (typeof record.targetUri === "string" && record.targetSelectionRange
+      && typeof record.targetSelectionRange === "object") {
+      locations.push({ uri: record.targetUri, range: record.targetSelectionRange as Range });
+      continue;
+    }
+    return undefined;
+  }
+  return locations;
+}
+
+function versionedWorkspaceEdit(value: unknown): WorkspaceEdit | null | undefined {
+  if (value === null) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.documentChanges)) return value as WorkspaceEdit;
+  if (!record.changes || typeof record.changes !== "object" || Array.isArray(record.changes)) return undefined;
+  const documentChanges: NonNullable<WorkspaceEdit["documentChanges"]> = [];
+  for (const [uri, rawEdits] of Object.entries(record.changes as Record<string, unknown>)) {
+    if (!Array.isArray(rawEdits)) return undefined;
+    const edits: TextEdit[] = [];
+    for (const rawEdit of rawEdits) {
+      if (!rawEdit || typeof rawEdit !== "object" || Array.isArray(rawEdit)) return undefined;
+      const edit = rawEdit as Record<string, unknown>;
+      if (!edit.range || typeof edit.range !== "object" || typeof edit.newText !== "string") return undefined;
+      edits.push({ range: edit.range as Range, newText: edit.newText });
+    }
+    documentChanges.push({
+      textDocument: { uri, version: documents.get(uri)?.version ?? null },
+      edits,
+    });
+  }
+  return { documentChanges };
+}
+
+function semanticTokensFromPersistentCompiler(value: unknown): SemanticTokens | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const rawData = (value as Record<string, unknown>).data;
+  if (!Array.isArray(rawData) || rawData.length % 5 !== 0
+    || !rawData.every((part) => Number.isSafeInteger(part) && (part as number) >= 0)) return undefined;
+  const typeMap = [0, 1, 2, 3, 5, 7, 9, 8, 10];
+  const data = [...rawData] as number[];
+  for (let index = 0; index < data.length; index += 5) {
+    const nativeType = data[index + 3] ?? -1;
+    const nativeModifiers = data[index + 4] ?? 0;
+    const mappedType = typeMap[nativeType];
+    if (mappedType === undefined || nativeModifiers > 3) return undefined;
+    data[index + 3] = mappedType;
+    data[index + 4] = (nativeModifiers & 1) | ((nativeModifiers & 2) << 1);
+  }
+  return { data };
+}
+
+function documentSymbolsFromPersistentCompiler(value: unknown): DocumentSymbol[] | undefined {
+  if (value === null) return [];
+  if (!Array.isArray(value)) return undefined;
+  const symbols: DocumentSymbol[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.name !== "string" || !Number.isSafeInteger(item.kind)) return undefined;
+    const range = item.range && typeof item.range === "object"
+      ? item.range as Range
+      : item.location && typeof item.location === "object"
+        ? ((item.location as Record<string, unknown>).range as Range | undefined)
+        : undefined;
+    if (!range) return undefined;
+    const selectionRange = item.selectionRange && typeof item.selectionRange === "object"
+      ? item.selectionRange as Range
+      : range;
+    symbols.push({
+      name: item.name,
+      kind: item.kind as DocumentSymbol["kind"],
+      range,
+      selectionRange,
+      ...(typeof item.detail === "string" ? { detail: item.detail } : {}),
+      ...(typeof item.containerName === "string" ? { detail: item.containerName } : {}),
+    });
+  }
+  return symbols;
 }
 
 function lspCharacterFromCompilerColumn(line: string, targetColumn: number): number {
@@ -278,17 +393,17 @@ const DEFAULT_SETTINGS: ServerSettings = {
   traceSampleRate: 0.01,
   lintDebounceMs: 200,
   maxFileSizeKB: 1024, // 1 MB
-  requestTimeoutMs: 800,
+  requestTimeoutMs: 1500,
   requestTimeouts: { workspaceSymbols: 2500, references: 10000, rename: 15000 },
   requestMaxConcurrent: 4,
   indexerMaxRssMB: 1024,
   indexerCacheEnabled: true,
   workspaceScan: {
-    maxFiles: 4096,
+    maxFiles: 100_000,
     maxFileSizeMB: 8,
     maxTotalSizeMB: 256,
     maxDurationMs: 10000,
-    maxDirectories: 16384,
+    maxDirectories: 250_000,
   },
   lint: {},
   inlayHints: {
@@ -418,8 +533,13 @@ connection.onInitialize((params: InitializeParams): InitializeResult => {
 });
 
 connection.onInitialized(() => {
+  workspaceFileIndex.configure(
+    workspaceRoots ?? [],
+    globalSettings.workspaceScan.maxFiles ?? 100_000,
+    globalSettings.workspaceScan.maxDirectories ?? 250_000,
+  );
   if (clientSupportsWorkspaceFolders) {
-    connection.workspace.onDidChangeWorkspaceFolders(async () => {
+    connection.workspace.onDidChangeWorkspaceFolders(async (event) => {
       const requestSequence = ++workspaceFolderRequestSequence;
       configurationRevision += 1;
       workspaceContentRevision += 1;
@@ -428,9 +548,16 @@ connection.onInitialized(() => {
         if (!folders || requestSequence !== workspaceFolderRequestSequence) return;
         workspaceRoots = folders.map((folder) => folder.uri.startsWith("file://") ? fileURLToPath(folder.uri) : "").filter(Boolean);
         workspaceRoot = workspaceRoots[0];
+        workspaceFileIndex.configure(
+          workspaceRoots,
+          globalSettings.workspaceScan.maxFiles ?? 100_000,
+          globalSettings.workspaceScan.maxDirectories ?? 250_000,
+        );
         workspaceSourceCache.clear();
         clearIndex();
+        await notifyPersistentCompilerWorkspace(undefined, "workspace/didChangeWorkspaceFolders", { event });
         for (const doc of documents.all()) safeIndexDocument(doc);
+        for (const doc of documents.all()) void syncPersistentDocument(doc.uri, "change");
       } catch (error) {
         logErr("workspaceFolders.changed", error);
       }
@@ -450,8 +577,11 @@ connection.onInitialized(() => {
       const name = path.basename(filePath).toLocaleLowerCase();
       if (/\.(?:vit|vitl)$/i.test(filePath)) {
         invalidateSources = true;
+        invalidateWorkspaceSourceCacheForUri(ev.uri);
+        void workspaceFileIndex.apply(ev.uri, ev.type === FileChangeType.Deleted ? "deleted" : ev.type === FileChangeType.Created ? "created" : "changed");
         if (ev.type === FileChangeType.Deleted) {
           removeWorkspaceDocument(ev.uri);
+          compilerDiagnosticsCache.delete(ev.uri);
           void connection.sendDiagnostics({ uri: ev.uri, diagnostics: [] });
         }
       }
@@ -459,18 +589,35 @@ connection.onInitialized(() => {
         invalidateProjectState = true;
       }
     }
-    if (invalidateSources) { workspaceSourceCache.clear(); workspaceContentRevision += 1; }
+    void notifyPersistentCompilerWorkspace(undefined, "workspace/didChangeWatchedFiles", change);
+    if (invalidateSources) workspaceContentRevision += 1;
     if (invalidateProjectState) {
       configurationRevision += 1;
       workspaceContentRevision += 1;
       workspaceSourceCache.clear();
       lintResultCache.clear();
+      compilerDiagnosticsCache.clear();
       clearIndex();
       for (const doc of documents.all()) {
         void connection.sendDiagnostics({ uri: doc.uri, diagnostics: [] });
         safeIndexDocument(doc);
         scheduleLint(doc);
+        void syncPersistentDocument(doc.uri, "change");
       }
+    }
+  });
+  connection.onNotification("workspace/didRenameFiles", (params: unknown) => {
+    if (!params || typeof params !== "object" || !Array.isArray((params as { files?: unknown }).files)) return;
+    void notifyPersistentCompilerWorkspace(undefined, "workspace/didRenameFiles", params);
+    for (const value of (params as { files: unknown[] }).files) {
+      if (!value || typeof value !== "object") continue;
+      const file = value as { oldUri?: unknown; newUri?: unknown };
+      if (typeof file.oldUri !== "string" || typeof file.newUri !== "string") continue;
+      void workspaceFileIndex.rename(file.oldUri, file.newUri);
+      invalidateWorkspaceSourceCacheForUri(file.oldUri);
+      invalidateWorkspaceSourceCacheForUri(file.newUri);
+      removeWorkspaceDocument(file.oldUri);
+      workspaceContentRevision += 1;
     }
   });
   void loadIndexCache();
@@ -486,6 +633,7 @@ connection.onRequest("vitte/metrics", () => {
     lastAt: data.lastAt,
     lastUri: data.lastUri,
     lastCount: data.lastCount ?? null,
+    p50Ms: percentile(data.samples, 50),
     p95Ms: percentile(data.samples, 95),
     p99Ms: percentile(data.samples, 99),
     errorCount: data.errorCount,
@@ -497,7 +645,27 @@ connection.onRequest("vitte/metrics", () => {
 
 connection.onRequest("vitte/metrics.reset", () => {
   metricStore.clear();
+  workspaceSourceCache.resetStats();
+  resetCompilerSemanticCacheMetrics();
   return { ok: true };
+});
+
+connection.onRequest("vitte/cacheMetrics", () => {
+  const source = workspaceSourceCache.stats;
+  const semantic = getCompilerSemanticCacheMetrics();
+  return {
+    workspaceSource: {
+      ...source,
+      maxWeight: WORKSPACE_SOURCE_CACHE_MAX_BYTES,
+      hitRate: source.hits + source.misses > 0 ? source.hits / (source.hits + source.misses) : 0,
+    },
+    compilerSemantic: {
+      snapshots: { ...semantic.snapshots, maxWeight: semantic.maxSnapshotWeight },
+      queries: { ...semantic.queries, maxWeight: semantic.maxQueryWeight },
+      processStarts: semantic.processStarts,
+      persistent: semantic.persistent,
+    },
+  };
 });
 
 connection.onRequest("vitte/ping", () => {
@@ -611,6 +779,7 @@ connection.onShutdown(async () => {
   workspaceSourceCache.clear();
   await saveIndexCache();
   clearIndex();
+  await stopPersistentCompilerSessions();
 });
 
 /* ------------------------------- Config updates --------------------------- */
@@ -665,11 +834,13 @@ async function applyConfiguration(): Promise<void> {
   // Configuration affects diagnostics and feature output even when the source
   // text did not change. Drop derived state before scheduling fresh results.
   lintResultCache.clear();
+  compilerDiagnosticsCache.clear();
   workspaceSourceCache.clear();
   clearIndex();
   for (const doc of documents.all()) {
     safeIndexDocument(doc);
     scheduleLint(doc);
+    void syncPersistentDocument(doc.uri, "change");
   }
 }
 
@@ -690,6 +861,13 @@ function tooLarge(doc: TextDocument, maxBytes = (globalSettings.maxFileSizeKB | 
 }
 
 function cancelled(token?: CancellationToken): boolean { return !!token?.isCancellationRequested; }
+
+class RequestTimeoutError extends Error {
+  constructor() {
+    super("Request timed out");
+    this.name = "RequestTimeoutError";
+  }
+}
 
 function documentIsCurrent(doc: TextDocument, token?: CancellationToken, expectedConfigurationRevision = configurationRevision): boolean {
   return !cancelled(token) && configurationRevision === expectedConfigurationRevision && documents.get(doc.uri)?.version === doc.version;
@@ -766,6 +944,23 @@ async function resolveCompletionEnvironment(uri: string): Promise<CompletionEnvi
   // A document receives only its own workspace folder and project roots. This
   // keeps module lookup isolated when multi-root folders use different toolchains.
   return { workspaceRoots: [folderRoot], projectRoot, modulePaths, compilerPath };
+}
+
+async function syncPersistentDocument(
+  uri: string,
+  action: "open" | "change" | "save",
+): Promise<void> {
+  if (serverShuttingDown) return;
+  const initial = documents.get(uri);
+  if (!initial) return;
+  try {
+    const environment = await resolveCompletionEnvironment(uri);
+    const current = documents.get(uri);
+    if (!current || (action !== "save" && current.version < initial.version)) return;
+    await synchronizePersistentCompilerDocument(current, environment, action);
+  } catch (error) {
+    logErr("compilerDocumentSync", error);
+  }
 }
 
 function getScopedVitteConfiguration(
@@ -924,8 +1119,20 @@ const breaker = { consecutiveErrors: 0, until: 0 };
 const BREAKER_THRESHOLD = 5;
 const BREAKER_COOLDOWN_MS = 30000;
 const MAX_QUEUED_REQUESTS = 64;
-const requestQueue: (() => void)[] = [];
+interface QueuedRequest {
+  run(): void;
+}
+const requestQueue = new StablePriorityQueue<QueuedRequest>();
 let activeRequests = 0;
+const boundaryTraceAt = new Map<string, number>();
+
+function traceBoundaryInput(kind: string, count: number): void {
+  const nowMs = Date.now();
+  if (nowMs - (boundaryTraceAt.get(kind) ?? 0) < 10_000) return;
+  boundaryTraceAt.set(kind, nowMs);
+  while (boundaryTraceAt.size > 16) boundaryTraceAt.delete(boundaryTraceAt.keys().next().value!);
+  connection.console.warn(`[input] ignored ${count} malformed ${kind} item${count === 1 ? "" : "s"}.`);
+}
 
 function isBreakerActive(): boolean {
   return Date.now() < breaker.until;
@@ -950,7 +1157,7 @@ async function withTimeout<T>(task: Promise<T>, ms: number): Promise<T> {
   if (ms <= 0) return task;
   let tid: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    tid = setTimeout(() => reject(new Error("Request timed out")), ms);
+    tid = setTimeout(() => reject(new RequestTimeoutError()), ms);
   });
   try {
     return await Promise.race([task, timeout]);
@@ -961,15 +1168,20 @@ async function withTimeout<T>(task: Promise<T>, ms: number): Promise<T> {
 
 function timeoutFor(feature: keyof ServerSettings["requestTimeouts"]): number {
   const per = globalSettings.requestTimeouts?.[feature];
-  if (typeof per === "number" && Number.isFinite(per) && per > 0) return per;
-  return globalSettings.requestTimeoutMs;
+  const configured = typeof per === "number" && Number.isFinite(per) && per > 0
+    ? per
+    : globalSettings.requestTimeoutMs;
+  // The compiler's interactive frontend can take 750ms after a document edit.
+  // Keep the outer hover deadline above that analysis budget so fallback does
+  // not race and cancel a valid persistent-server response at 300ms.
+  return feature === "hover" ? Math.max(1500, configured) : configured;
 }
 
-async function withBackpressure<T>(fn: () => Promise<T>, token?: CancellationToken): Promise<T> {
+async function withBackpressure<T>(fn: () => Promise<T>, token?: CancellationToken, priority = 0): Promise<T> {
   if (cancelled(token)) throw new Error("Request cancelled.");
   const max = Math.max(1, globalSettings.requestMaxConcurrent | 0);
   if (activeRequests >= max) {
-    if (requestQueue.length >= MAX_QUEUED_REQUESTS) {
+    if (requestQueue.size >= MAX_QUEUED_REQUESTS) {
       connection.console.warn(`[request] queue full (${MAX_QUEUED_REQUESTS}); rejecting request`);
       throw new Error("Language server is busy; retry the request shortly.");
     }
@@ -977,22 +1189,21 @@ async function withBackpressure<T>(fn: () => Promise<T>, token?: CancellationTok
       // The callback can fire before onCancellationRequested returns its subscription.
       // eslint-disable-next-line prefer-const
       let cancellationSubscription: { dispose(): void } | undefined;
-      const queuedTask = (): void => {
-        cancellationSubscription?.dispose();
-        if (cancelled(token)) { reject(new Error("Request cancelled.")); return; }
-        void withBackpressure(fn, token).then(resolve, reject);
+      const queuedTask: QueuedRequest = {
+        run: () => {
+          cancellationSubscription?.dispose();
+          if (cancelled(token)) { reject(new Error("Request cancelled.")); return; }
+          void withBackpressure(fn, token, priority).then(resolve, reject);
+        },
       };
       cancellationSubscription = token?.onCancellationRequested(() => {
-        const queueIndex = requestQueue.indexOf(queuedTask);
-        if (queueIndex < 0) return;
-        requestQueue.splice(queueIndex, 1);
+        if (!requestQueue.remove(queuedTask)) return;
         cancellationSubscription?.dispose();
         reject(new Error("Request cancelled."));
       });
-      requestQueue.push(queuedTask);
+      requestQueue.enqueue(queuedTask, priority);
       if (cancelled(token)) {
-        const queueIndex = requestQueue.indexOf(queuedTask);
-        if (queueIndex >= 0) requestQueue.splice(queueIndex, 1);
+        requestQueue.remove(queuedTask);
         cancellationSubscription?.dispose();
         reject(new Error("Request cancelled."));
       }
@@ -1003,9 +1214,8 @@ async function withBackpressure<T>(fn: () => Promise<T>, token?: CancellationTok
     return await fn();
   } finally {
     activeRequests -= 1;
-    if (requestQueue.length && activeRequests < max) {
-      const next = requestQueue.shift();
-      if (next) next();
+    if (requestQueue.size > 0 && activeRequests < max) {
+      requestQueue.dequeue()?.run();
     }
   }
 }
@@ -1086,18 +1296,22 @@ connection.onCompletion(async (params: CompletionParams, token?: CancellationTok
   if (isBreakerActive()) return [];
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return withBackpressure(async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      || workspaceContentRevision !== requestedWorkspaceRevision) return [];
     if (tooLarge(doc)) { explainLargeDocument("completion"); return []; }
     try {
       const result = await withTimeout((async () => {
         const environment = await resolveCompletionEnvironment(doc.uri);
-        if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+        if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+          || workspaceContentRevision !== requestedWorkspaceRevision) return [];
         return provideCompletions(doc, params.position, environment, token);
       })(), timeoutFor("completion"));
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
       metric("completion", start, doc.uri, result.length);
       recordSuccess();
       return result;
@@ -1107,7 +1321,7 @@ connection.onCompletion(async (params: CompletionParams, token?: CancellationTok
       logErr("completion", e);
       return [];
     }
-  }, token);
+  }, token, 90);
 });
 
 // Allow the client to resolve/enrich completion items on demand (details, docs)
@@ -1133,28 +1347,57 @@ connection.onCompletionResolve(async (item: CompletionItem): Promise<CompletionI
 connection.onHover(async (params: HoverParams, token?: CancellationToken): Promise<Hover | null> => {
   if (failFast("hover")) return null;
   if (isBreakerActive()) return null;
+  const start = now();
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
-  return withBackpressure(async () => {
-    const start = now();
-    const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
-    if (tooLarge(doc)) { explainLargeDocument("hover"); return null; }
-    try {
+  const requestedWorkspaceRevision = workspaceContentRevision;
+  const doc = documents.get(params.textDocument.uri);
+  if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+    || workspaceContentRevision !== requestedWorkspaceRevision) return null;
+  if (tooLarge(doc)) { explainLargeDocument("hover"); return null; }
+
+  const immediate = provideHoverImmediate(doc, params.position);
+  if (immediate) {
+    metric("hover", start, doc.uri);
+    recordSuccess();
+    return immediate;
+  }
+
+  const hoverCancellation = new CancellationTokenSource();
+  const parentCancellation = token?.onCancellationRequested(() => hoverCancellation.cancel());
+  if (token?.isCancellationRequested) hoverCancellation.cancel();
+  try {
+    const hover = await withTimeout(withBackpressure(async () => {
+      if (!requestDocumentIsCurrent(doc, requestedVersion, hoverCancellation.token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return null;
       const environment = await resolveCompletionEnvironment(doc.uri);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
-      const hover = await withTimeout(provideHoverWithImports(doc, params.position, environment, token), timeoutFor("hover"));
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
+      if (!requestDocumentIsCurrent(doc, requestedVersion, hoverCancellation.token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return null;
+      return provideHoverWithImports(doc, params.position, environment, hoverCancellation.token);
+    }, hoverCancellation.token, 100), timeoutFor("hover"));
+    if (!requestDocumentIsCurrent(doc, requestedVersion, hoverCancellation.token, requestedConfigurationRevision)
+      || workspaceContentRevision !== requestedWorkspaceRevision) return null;
+    metric("hover", start, doc.uri);
+    recordSuccess();
+    return hover;
+  } catch (e) {
+    hoverCancellation.cancel();
+    if (token?.isCancellationRequested || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      || workspaceContentRevision !== requestedWorkspaceRevision) return null;
+    if (e instanceof RequestTimeoutError) {
+      metric("hoverFallback", start, doc.uri);
       metric("hover", start, doc.uri);
       recordSuccess();
-      return hover;
-    } catch (e) {
-      metric("hover", start, doc?.uri ?? "unknown", undefined, e);
-      recordFailure();
-      logErr("hover", e);
-      return null;
+      return provideHoverFallback(doc, params.position);
     }
-  }, token);
+    metric("hover", start, doc.uri, undefined, e);
+    recordFailure();
+    logErr("hover", e);
+    return provideHoverFallback(doc, params.position);
+  } finally {
+    parentCancellation?.dispose();
+    hoverCancellation.dispose();
+  }
 });
 
 connection.onSignatureHelp(async (
@@ -1165,18 +1408,23 @@ connection.onSignatureHelp(async (
   if (isBreakerActive()) return null;
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return withBackpressure(async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
+    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      || workspaceContentRevision !== requestedWorkspaceRevision) return null;
     if (tooLarge(doc)) { explainLargeDocument("signatureHelp"); return null; }
     try {
-      const help = await withTimeout((async () => {
+      const rawHelp = await withTimeout((async () => {
         const environment = await resolveCompletionEnvironment(doc.uri);
-        if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
-        return provideSignatureHelpWithImports(doc, params.position, environment);
+        if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+          || workspaceContentRevision !== requestedWorkspaceRevision) return null;
+        return provideSignatureHelpWithImports(doc, params.position, environment, token);
       })(), timeoutFor("signatureHelp"));
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return null;
+      const help = normalizeSignatureHelp(rawHelp);
       metric("signatureHelp", start, doc.uri, help?.signatures.length ?? 0);
       recordSuccess();
       return help ?? null;
@@ -1186,7 +1434,7 @@ connection.onSignatureHelp(async (
       logErr("signatureHelp", e);
       return null;
     }
-  }, token);
+  }, token, 80);
 });
 
 connection.onDocumentSymbol(async (params: DocumentSymbolParams, token?: CancellationToken): Promise<DocumentSymbol[]> => {
@@ -1200,7 +1448,15 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams, token?: Cancell
     if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
     if (tooLarge(doc)) { explainLargeDocument("documentSymbols"); return []; }
     try {
-      const symbols = await withTimeout(Promise.resolve(documentSymbols(doc)), timeoutFor("documentSymbols"));
+      const environment = await resolveCompletionEnvironment(doc.uri);
+      const persistent = await requestPersistentCompiler<unknown>(doc, environment,
+        "textDocument/documentSymbol", { textDocument: { uri: doc.uri } }, token);
+      const persistentSymbols = persistent
+        ? persistent.status === "ready" ? documentSymbolsFromPersistentCompiler(persistent.value) ?? [] : []
+        : undefined;
+      const symbols = persistentSymbols !== undefined
+        ? persistentSymbols
+        : await withTimeout(Promise.resolve(documentSymbols(doc)), timeoutFor("documentSymbols"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       metric("documentSymbols", start, doc.uri, symbols.length);
       recordSuccess();
@@ -1211,14 +1467,26 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams, token?: Cancell
       logErr("documentSymbols", e);
       return [];
     }
-  }, token);
+  }, token, 70);
 });
 
 connection.onCodeAction(async (params: CodeActionParams, token?: CancellationToken): Promise<CodeAction[]> => {
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return [];
   const actions: CodeAction[] = [];
-  const requestedKinds = params.context.only;
+  const rawDiagnostics: unknown[] = Array.isArray(params.context?.diagnostics)
+    ? params.context.diagnostics
+    : [];
+  const diagnostics = rawDiagnostics.flatMap((raw): Diagnostic[] => {
+    const normalized = normalizeCodeActionDiagnostic(raw, doc);
+    return normalized ? [normalized] : [];
+  });
+  if (diagnostics.length < rawDiagnostics.length) {
+    traceBoundaryInput("code-action diagnostic", rawDiagnostics.length - diagnostics.length);
+  }
+  const requestedKinds = Array.isArray(params.context?.only)
+    ? params.context.only.filter((kind) => typeof kind === "string")
+    : undefined;
   const wantsQuickFix = !requestedKinds || requestedKinds.some((kind) => kind === "quickfix" || "quickfix".startsWith(kind));
   const wantsFixAll = !requestedKinds || requestedKinds.some((kind) =>
     kind === "source" || kind === "source.fixAll" || "source.fixAll.vitte".startsWith(kind));
@@ -1227,7 +1495,7 @@ connection.onCodeAction(async (params: CodeActionParams, token?: CancellationTok
 
   if (wantsQuickFix) {
     let addImportAttempts = 0;
-    for (const d of params.context.diagnostics ?? []) {
+    for (const d of diagnostics) {
       const qf = quickFixForDiagnostic(doc, d);
       if (qf) actions.push(qf);
       if (token?.isCancellationRequested || actions.length >= 24 || documents.get(doc.uri)?.version !== doc.version) break;
@@ -1242,7 +1510,7 @@ connection.onCodeAction(async (params: CodeActionParams, token?: CancellationTok
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (token?.isCancellationRequested || documents.get(doc.uri)?.version !== doc.version) return actions;
-      const snapshot = await readCompilerSemanticSnapshot(doc, environment, doc.getText());
+      const snapshot = await readCompilerSemanticSnapshot(doc, environment, doc.getText(), token);
       if (token?.isCancellationRequested || documents.get(doc.uri)?.version !== doc.version) return actions;
       importAction = snapshot?.imports ? organizeImportsAction(doc, snapshot.imports) : null;
       if (wantsOrganizeImports && importAction) actions.push(importAction);
@@ -1251,7 +1519,6 @@ connection.onCodeAction(async (params: CodeActionParams, token?: CancellationTok
     }
   }
   if (wantsFixAll) {
-    const diagnostics = params.context.diagnostics ?? [];
     const unknownObjectDiagnostics = diagnostics.filter((diagnostic) => String(diagnostic.code ?? "").toUpperCase() === "E0501");
     const provenImports = unknownObjectDiagnostics.length === 1
       ? await addImportQuickFixes(doc, unknownObjectDiagnostics[0], token)
@@ -1268,16 +1535,28 @@ connection.onDefinition(async (params: DefinitionParams, token?: CancellationTok
   if (isBreakerActive()) return [];
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return withBackpressure(async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      || workspaceContentRevision !== requestedWorkspaceRevision) return [];
     if (tooLarge(doc)) { explainLargeDocument("definition"); return []; }
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
+      const persistent = await requestPersistentCompiler<unknown>(doc, environment,
+        "textDocument/definition", { textDocument: { uri: doc.uri }, position: params.position }, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
+      if (persistent) {
+        const locations = locationsFromPersistentCompiler(persistent.value);
+        return persistent.status === "ready" ? locations ?? [] : [];
+      }
       const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
       if (semanticQuery?.symbol) {
         const resolved = await compilerQueryLocations(semanticQuery, environment, true, true);
         if (resolved.length > 0) {
@@ -1287,7 +1566,8 @@ connection.onDefinition(async (params: DefinitionParams, token?: CancellationTok
         }
       }
       const outcome = await withTimeout(definitionAtPositionWithImports(doc, params.position, environment), timeoutFor("definition"));
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
       if (outcome.locations.length === 0 && outcome.unavailableReason) explainUnavailable("definition", outcome.unavailableReason);
       metric("definition", start, doc.uri, outcome.locations.length);
       recordSuccess();
@@ -1306,21 +1586,34 @@ connection.onDeclaration(async (params: DeclarationParams, token?: CancellationT
   if (isBreakerActive()) return [];
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return withBackpressure(async () => {
     const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      || workspaceContentRevision !== requestedWorkspaceRevision) return [];
     if (tooLarge(doc)) { explainLargeDocument("declaration"); return []; }
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
+      const persistent = await requestPersistentCompiler<unknown>(doc, environment,
+        "textDocument/definition", { textDocument: { uri: doc.uri }, position: params.position }, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
+      if (persistent) {
+        const locations = locationsFromPersistentCompiler(persistent.value);
+        return persistent.status === "ready" ? locations ?? [] : [];
+      }
       const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
       if (semanticQuery?.symbol) {
         const resolved = await compilerQueryLocations(semanticQuery, environment, true, true);
         if (resolved.length > 0) return resolved;
       }
       const outcome = await withTimeout(declarationAtPositionWithImports(doc, params.position, environment), timeoutFor("definition"));
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
       if (!outcome.locations.length && outcome.unavailableReason) explainUnavailable("declaration", outcome.unavailableReason);
       return outcome.locations;
     } catch (error) {
@@ -1335,15 +1628,27 @@ connection.onTypeDefinition(async (params: TypeDefinitionParams, token?: Cancell
   if (isBreakerActive()) return [];
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return withBackpressure(async () => {
     const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      || workspaceContentRevision !== requestedWorkspaceRevision) return [];
     if (tooLarge(doc)) { explainLargeDocument("typeDefinition"); return []; }
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
+      const persistent = await requestPersistentCompiler<unknown>(doc, environment,
+        "textDocument/typeDefinition", { textDocument: { uri: doc.uri }, position: params.position }, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
+      if (persistent) {
+        const locations = locationsFromPersistentCompiler(persistent.value);
+        return persistent.status === "ready" ? locations ?? [] : [];
+      }
       const outcome = await withTimeout(typeDefinitionAtPositionWithImports(doc, params.position, environment), timeoutFor("definition"));
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
       if (!outcome.locations.length && outcome.unavailableReason) explainUnavailable("type definition", outcome.unavailableReason);
       return outcome.locations;
     } catch (error) {
@@ -1399,6 +1704,23 @@ connection.onReferences(async (params: ReferenceParams, token?: CancellationToke
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      const persistent = await requestPersistentCompiler<unknown>(doc, environment,
+        "textDocument/references", {
+          textDocument: { uri: doc.uri }, position: params.position,
+          context: { includeDeclaration: params.context.includeDeclaration },
+        }, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return [];
+      if (persistent) {
+        const locations = locationsFromPersistentCompiler(persistent.value);
+        if (persistent.status !== "ready") return [];
+        if (locations) {
+          metric("references", start, doc.uri, locations.length);
+          recordSuccess();
+          return locations;
+        }
+        return [];
+      }
       const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       const compilerLocations = semanticQuery?.symbol && semanticQuery.references.length > 0
@@ -1499,6 +1821,7 @@ connection.onPrepareRename(async (params: PrepareRenameParams, token?: Cancellat
   // semantic work. Its own computation is bounded below.
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return (async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
@@ -1507,6 +1830,21 @@ connection.onPrepareRename(async (params: PrepareRenameParams, token?: Cancellat
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
+      const persistent = await requestPersistentCompiler<unknown>(doc, environment,
+        "textDocument/prepareRename", { textDocument: { uri: doc.uri }, position: params.position }, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return null;
+      if (persistent) {
+        if (persistent.status !== "ready") return null;
+        if (persistent.value === null) return null;
+        if (persistent.value && typeof persistent.value === "object" && !Array.isArray(persistent.value)) {
+          const value = persistent.value as Record<string, unknown>;
+          if (value.range && typeof value.range === "object" && typeof value.placeholder === "string") {
+            return { range: value.range as Range, placeholder: value.placeholder };
+          }
+        }
+        return null;
+      }
       const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
       const result = await withTimeout(resolveRenameTarget(doc, params.position, environment, semanticQuery), timeoutFor("rename"));
@@ -1532,6 +1870,7 @@ connection.onRenameRequest(async (params: RenameParams, token?: CancellationToke
   // semantic work. Its own computation is bounded below.
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return (async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
@@ -1540,6 +1879,30 @@ connection.onRenameRequest(async (params: RenameParams, token?: CancellationToke
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
+      const invalidName = validateRenameName(params.newName);
+      if (invalidName) {
+        explainUnavailable("rename", invalidName);
+        return null;
+      }
+      const persistent = await requestPersistentCompiler<unknown>(doc, environment,
+        "textDocument/rename", {
+          textDocument: { uri: doc.uri }, position: params.position, newName: params.newName,
+        }, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+        || workspaceContentRevision !== requestedWorkspaceRevision) return null;
+      if (persistent) {
+        if (persistent.status !== "ready") return null;
+        if (!clientSupportsDocumentChanges) {
+          explainUnavailable("rename", "Le client ne prend pas en charge les edits versionnés; le renommage est refusé pour protéger les buffers modifiés.");
+          return null;
+        }
+        const edit = versionedWorkspaceEdit(persistent.value);
+        if (edit === undefined) {
+          explainUnavailable("rename", "Le compilateur a retourné un WorkspaceEdit invalide.");
+          return null;
+        }
+        return edit;
+      }
       const semanticQuery = await readCompilerSemanticQuery(doc, environment, params.position, token);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return null;
       const resolution = await withTimeout(resolveRenameTarget(doc, params.position, environment, semanticQuery), timeoutFor("rename"));
@@ -1547,11 +1910,6 @@ connection.onRenameRequest(async (params: RenameParams, token?: CancellationToke
       const target = resolution.target;
       if (!target) {
         explainUnavailable("rename", resolution.unavailableReason ?? "Le symbole sous le curseur n’est pas renommable.");
-        return null;
-      }
-      const invalidName = validateRenameName(params.newName);
-      if (invalidName) {
-        explainUnavailable("rename", invalidName);
         return null;
       }
       if (!clientSupportsDocumentChanges) {
@@ -1791,7 +2149,20 @@ connection.languages.semanticTokens.on(async (params: SemanticTokensParams, toke
     if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return emptySemanticTokens();
     if (tooLarge(doc)) { explainLargeDocument("semantic tokens"); return emptySemanticTokens(); }
     try {
-      const tokens = await withTimeout(Promise.resolve(createSemanticTokens(doc)), timeoutFor("semanticTokens"));
+      const environment = await resolveCompletionEnvironment(doc.uri);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return emptySemanticTokens();
+      const persistent = await requestPersistentCompiler<unknown>(doc, environment,
+        "textDocument/semanticTokens/full", { textDocument: { uri: doc.uri } }, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return emptySemanticTokens();
+      const compilerTokens = persistent?.status === "ready"
+        ? semanticTokensFromPersistentCompiler(persistent.value)
+        : undefined;
+      // The compiler currently publishes resolved symbol tokens. Keep the
+      // lexical colorizer for incomplete files and spans the compiler does
+      // not classify; it does not resolve names or types.
+      const tokens = compilerTokens?.data.length
+        ? compilerTokens
+        : await withTimeout(Promise.resolve(createSemanticTokens(doc)), timeoutFor("semanticTokens"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return emptySemanticTokens();
       tokens.resultId = rememberSemanticTokens(doc.uri, tokens.data);
       metric("semanticTokens", start, doc.uri, tokens.data.length / 5);
@@ -1858,15 +2229,46 @@ const lintQueue: string[] = [];
 const lintQueued = new Set<string>();
 let lintWorkerRunning = false;
 const lintResultCache = new Map<string, { hash: number; diagnostics: ReturnType<typeof lintToPublishable> }>();
+const compilerDiagnosticsCache = new Map<string, { version: number; diagnostics: Diagnostic[] }>();
+
+function publishCombinedDiagnostics(uri: string): void {
+  const doc = documents.get(uri);
+  if (!doc) return;
+  const compiler = compilerDiagnosticsCache.get(uri);
+  const compilerDiagnostics = compiler?.version === doc.version ? compiler.diagnostics : [];
+  const lint = lintResultCache.get(uri);
+  const currentLintHash = fastHash(`${doc.getText()}\0${JSON.stringify(globalSettings.lint)}`);
+  const lintDiagnostics = lint?.hash === currentLintHash ? lint.diagnostics : [];
+  void connection.sendDiagnostics({ uri, diagnostics: [...compilerDiagnostics, ...lintDiagnostics] });
+}
+
+setPersistentCompilerDiagnosticsHandler((published) => {
+  if (serverShuttingDown) return;
+  const doc = documents.get(published.uri);
+  if (!doc || (published.version !== undefined && published.version !== doc.version)) return;
+  compilerDiagnosticsCache.set(published.uri, { version: doc.version, diagnostics: published.diagnostics });
+  publishCombinedDiagnostics(published.uri);
+});
 
 function runLint(doc: TextDocument): void {
   const t0 = now();
   try {
     if (!featureEnabled("lint") || isBreakerActive()) {
-      void connection.sendDiagnostics({ uri: doc.uri, diagnostics: [] });
+      lintResultCache.set(doc.uri, {
+        hash: fastHash(`${doc.getText()}\0${JSON.stringify(globalSettings.lint)}`),
+        diagnostics: [],
+      });
+      publishCombinedDiagnostics(doc.uri);
       return;
     }
-    if (tooLarge(doc)) { void connection.sendDiagnostics({ uri: doc.uri, diagnostics: [] }); return; }
+    if (tooLarge(doc)) {
+      lintResultCache.set(doc.uri, {
+        hash: fastHash(`${doc.getText()}\0${JSON.stringify(globalSettings.lint)}`),
+        diagnostics: [],
+      });
+      publishCombinedDiagnostics(doc.uri);
+      return;
+    }
     const text = doc.getText();
     const uri = doc.uri;
     const hash = fastHash(`${text}\0${JSON.stringify(globalSettings.lint)}`);
@@ -1875,7 +2277,7 @@ function runLint(doc: TextDocument): void {
       ? (cached.diagnostics ?? [])
       : (lintToPublishable(text, uri, globalSettings.lint) ?? []);
     lintResultCache.set(uri, { hash, diagnostics: diags });
-    void connection.sendDiagnostics({ uri, diagnostics: diags });
+    publishCombinedDiagnostics(uri);
     metric("lint", t0, uri, diags.length);
   } catch (e) {
     metric("lint", t0, doc?.uri ?? "unknown", undefined, e);
@@ -1888,7 +2290,11 @@ function scheduleLint(doc: TextDocument): void {
     const timer = lintTimers.get(doc.uri);
     if (timer) clearTimeout(timer);
     lintTimers.delete(doc.uri);
-    void connection.sendDiagnostics({ uri: doc.uri, diagnostics: [] });
+    lintResultCache.set(doc.uri, {
+      hash: fastHash(`${doc.getText()}\0${JSON.stringify(globalSettings.lint)}`),
+      diagnostics: [],
+    });
+    publishCombinedDiagnostics(doc.uri);
     return;
   }
   const key = doc.uri;
@@ -1904,7 +2310,7 @@ function scheduleLint(doc: TextDocument): void {
 }
 
 function safeIndexDocument(doc: TextDocument): void {
-  const maxIndexedDocuments = 4096;
+  const maxIndexedDocuments = globalSettings.workspaceScan.maxFiles ?? 100_000;
   const alreadyIndexed = getIndex().has(doc.uri);
   if (tooLarge(doc) || memoryExceeded() || (!alreadyIndexed && getIndex().size >= maxIndexedDocuments)) {
     removeWorkspaceDocument(doc.uri);
@@ -1964,13 +2370,22 @@ function processLintQueue(): void {
 
 /* --------------------------------- Events -------------------------------- */
 
-documents.onDidOpen((e) => { workspaceContentRevision += 1; safeIndexDocument(e.document); scheduleLint(e.document); });
+documents.onDidOpen((e) => {
+  workspaceContentRevision += 1;
+  compilerDiagnosticsCache.delete(e.document.uri);
+  safeIndexDocument(e.document);
+  scheduleLint(e.document);
+  void syncPersistentDocument(e.document.uri, "open");
+});
 documents.onDidChangeContent((e) => {
   workspaceContentRevision += 1;
+  compilerDiagnosticsCache.delete(e.document.uri);
   safeIndexDocument(e.document);
   void connection.sendDiagnostics({ uri: e.document.uri, diagnostics: [] });
   scheduleLint(e.document);
+  void syncPersistentDocument(e.document.uri, "change");
 });
+documents.onDidSave((e) => { void syncPersistentDocument(e.document.uri, "save"); });
 documents.onDidClose((e) => {
   workspaceContentRevision += 1;
   removeWorkspaceDocument(e.document.uri);
@@ -1982,7 +2397,9 @@ documents.onDidClose((e) => {
   if (indexTimer) clearTimeout(indexTimer);
   indexTimers.delete(e.document.uri);
   lintResultCache.delete(e.document.uri);
+  compilerDiagnosticsCache.delete(e.document.uri);
   semanticTokenHistory.delete(e.document.uri);
+  void closePersistentCompilerDocument(e.document);
 });
 
 /* --------------------------------- Launch -------------------------------- */
@@ -2257,6 +2674,46 @@ async function addImportQuickFixes(
     edit: { changes: { [doc.uri]: [TextEdit.insert(doc.positionAt(insertionOffset), insertionText)] } },
   };
   return [action];
+}
+
+function normalizeCodeActionDiagnostic(value: unknown, doc: TextDocument): Diagnostic | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.message !== "string" || raw.message.trim().length === 0
+    || !raw.range || typeof raw.range !== "object" || Array.isArray(raw.range)) return undefined;
+  const range = raw.range as Record<string, unknown>;
+  const start = range.start && typeof range.start === "object" && !Array.isArray(range.start)
+    ? range.start as Record<string, unknown>
+    : undefined;
+  const end = range.end && typeof range.end === "object" && !Array.isArray(range.end)
+    ? range.end as Record<string, unknown>
+    : undefined;
+  if (!start || !end
+    || !Number.isSafeInteger(start.line) || !Number.isSafeInteger(start.character)
+    || !Number.isSafeInteger(end.line) || !Number.isSafeInteger(end.character)
+    || (start.line as number) < 0 || (start.character as number) < 0
+    || (end.line as number) < 0 || (end.character as number) < 0
+    || (start.line as number) >= doc.lineCount || (end.line as number) >= doc.lineCount) return undefined;
+  try {
+    const startOffset = doc.offsetAt(Position.create(start.line as number, start.character as number));
+    const endOffset = doc.offsetAt(Position.create(end.line as number, end.character as number));
+    if (endOffset < startOffset) return undefined;
+    const diagnostic: Diagnostic = {
+      range: Range.create(doc.positionAt(startOffset), doc.positionAt(endOffset)),
+      message: raw.message,
+    };
+    if (raw.severity === DiagnosticSeverity.Error || raw.severity === DiagnosticSeverity.Warning
+      || raw.severity === DiagnosticSeverity.Information || raw.severity === DiagnosticSeverity.Hint) {
+      diagnostic.severity = raw.severity;
+    }
+    if (typeof raw.code === "string" || (typeof raw.code === "number" && Number.isSafeInteger(raw.code))) {
+      diagnostic.code = raw.code;
+    }
+    if (typeof raw.source === "string") diagnostic.source = raw.source;
+    return diagnostic;
+  } catch {
+    return undefined;
+  }
 }
 
 function quickFixForDiagnostic(doc: TextDocument, d: Diagnostic): CodeAction | null {
@@ -2822,68 +3279,28 @@ interface WorkspaceSourceScan {
   reason?: string;
 }
 
-async function walkVitteFiles(root: string, limit: number, deadline: number, token?: CancellationToken, keepGoing: () => boolean = () => true, directoryLimit = globalSettings.workspaceScan.maxDirectories ?? 16384): Promise<{ paths: string[]; complete: boolean }> {
-  const out: string[] = [];
-  const queue: string[] = [root];
-  const visitedDirectories = new Set<string>();
-  const maxQueuedDirectories = directoryLimit;
-  let realRoot: string;
-  try { realRoot = await fs.realpath(root); } catch { return { paths: out, complete: false }; }
-  let complete = true;
-  const skip = new Set([".git", "node_modules", ".vscode", "out", "dist", "build", "target", ".next"]);
-
-  while (queue.length > 0 && out.length <= limit && Date.now() < deadline && !cancelled(token) && keepGoing()) {
-    const dir = queue.shift()!;
-    let realDirectory: string;
-    try { realDirectory = await fs.realpath(dir); } catch { complete = false; continue; }
-    const relativeDirectory = path.relative(realRoot, realDirectory);
-    if (relativeDirectory.startsWith(`..${path.sep}`) || relativeDirectory === ".." || path.isAbsolute(relativeDirectory)) continue;
-    if (visitedDirectories.has(realDirectory)) continue;
-    visitedDirectories.add(realDirectory);
-    if (visitedDirectories.size > directoryLimit) return { paths: out, complete: false };
-    let directoryHandle: Awaited<ReturnType<typeof fs.opendir>>;
-    try {
-      directoryHandle = await fs.opendir(dir);
-    } catch {
-      complete = false;
-      continue;
-    }
-    try {
-      for await (const e of directoryHandle) {
-        if (out.length > limit || Date.now() >= deadline || cancelled(token) || !keepGoing()) break;
-        const entryPath = path.join(dir, e.name);
-        let isDirectory = e.isDirectory();
-        let isFile = e.isFile();
-        if (e.isSymbolicLink()) {
-          try {
-            const target = await fs.stat(entryPath);
-            isDirectory = target.isDirectory();
-            isFile = target.isFile();
-            const realTarget = await fs.realpath(entryPath);
-            const relativeTarget = path.relative(realRoot, realTarget);
-            if (relativeTarget.startsWith(`..${path.sep}`) || relativeTarget === ".." || path.isAbsolute(relativeTarget)) continue;
-          } catch { continue; }
-        }
-        if (isDirectory) {
-          if (skip.has(e.name)) continue;
-          if (queue.length >= maxQueuedDirectories) return { paths: out, complete: false };
-          queue.push(entryPath);
-          continue;
-        }
-        if (!isFile) continue;
-        const extension = path.extname(e.name).toLocaleLowerCase();
-        if (extension !== ".vit" && extension !== ".vitl") continue;
-        out.push(entryPath);
-      }
-    } catch {
-      return { paths: out, complete: false };
-    }
-  }
-  if (cancelled(token) || !keepGoing() || Date.now() >= deadline || out.length > limit || queue.length > 0) complete = false;
-  return { paths: out.slice(0, limit), complete };
+interface WorkspaceSourceCacheEntry {
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  weightBytes: number;
+  doc: TextDocument;
 }
 
-const workspaceSourceCache = new Map<string, { mtimeMs: number; ctimeMs: number; size: number; doc: TextDocument }>();
+const WORKSPACE_SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const workspaceSourceCache = new WeightedLruCache<string, WorkspaceSourceCacheEntry>({
+  maxWeight: WORKSPACE_SOURCE_CACHE_MAX_BYTES,
+  maxEntries: 512,
+  // V8 strings are UTF-16 in the general case. Counting two bytes per code
+  // unit keeps the retained source text within a conservative memory budget.
+  weightOf: (entry) => entry.weightBytes,
+});
+const workspaceFileIndex = new WorkspaceFileIndex();
+
+function invalidateWorkspaceSourceCacheForUri(uri: string): void {
+  const suffix = `\0${uri}`;
+  workspaceSourceCache.deleteWhere((key) => key.endsWith(suffix));
+}
 
 interface WorkspaceSourceScanBudget {
   fileLimit: number;
@@ -2957,65 +3374,58 @@ async function collectWorkspaceSourceDocuments(
     out.set(document.uri, document);
   }
   const deadline = Math.min(Date.now() + budget.timeLimitMs, sharedDeadline ?? Number.POSITIVE_INFINITY);
-  let reason: string | undefined;
-  for (const root of roots) {
+  workspaceFileIndex.configure(roots, budget.fileLimit, budget.directoryLimit);
+  const inventory = workspaceFileIndex.snapshot(roots);
+  let reason: string | undefined = inventory.complete
+    ? undefined
+    : "L’indexation du workspace est partielle" + (inventory.reason ? ": " + inventory.reason : " et continue en arrière-plan.");
+  for (const indexed of inventory.files) {
     if (cancelled(token) || !keepGoing()) return { documents: [], complete: false, reason: "La requête a été annulée après un changement de document ou de workspace." };
-    if (Date.now() >= deadline) { reason = `Le scan ${scanLabel} a dépassé sa limite de ${budget.timeLimitMs} ms.`; break; }
-    if (out.size >= fileLimit) { reason = `Le scan ${scanLabel} a dépassé sa limite de ${fileLimit} documents.`; break; }
-    const remainingFileLimit = fileLimit - out.size;
-    const walk = await walkVitteFiles(root, remainingFileLimit, deadline, token, keepGoing, budget.directoryLimit);
-    if (!walk.complete) {
-      reason = cancelled(token) || !keepGoing()
-        ? "La requête a été annulée après un changement de document ou de workspace."
-        : walk.paths.length >= remainingFileLimit
-          ? `Le scan ${scanLabel} a dépassé sa limite de ${fileLimit} documents.`
-          : `Le scan ${scanLabel} a atteint une limite de temps, de parcours ou d’accès aux dossiers.`;
-      break;
-    }
-    for (const file of walk.paths) {
-      if (cancelled(token) || !keepGoing()) return { documents: [], complete: false, reason: "La requête a été annulée après un changement de document ou de workspace." };
-      if (Date.now() >= deadline) { reason = `Le scan ${scanLabel} a dépassé sa limite de ${budget.timeLimitMs} ms.`; break; }
-      if (out.size >= fileLimit) { reason = `Le scan ${scanLabel} a dépassé sa limite de ${fileLimit} documents.`; break; }
-      if (totalBytes >= totalByteLimit) { reason = `Le scan ${scanLabel} a dépassé sa limite totale de ${totalByteLimit / mib} Mio.`; break; }
-      const uri = pathToFileURL(file).toString();
-      if (out.has(uri)) continue;
-      try {
-        const stats = await fs.stat(file);
-        if (cancelled(token) || !keepGoing()) return { documents: [], complete: false, reason: "Request cancelled because the document or request changed." };
-        if (!stats.isFile()) continue;
-        if (stats.size > fileByteLimit) {
-          reason = `Le fichier source « ${path.basename(file)} » dépasse la limite de ${fileByteLimit / mib} Mio par fichier pour le scan ${scanLabel}.`;
-          break;
-        }
-        if (totalBytes + stats.size > totalByteLimit) {
-          reason = `Le scan ${scanLabel} dépasserait sa limite totale de ${totalByteLimit / mib} Mio.`;
-          break;
-        }
-        totalBytes += stats.size;
-        const cacheKey = `${cacheScope}\0${uri}`;
-        const cacheable = stats.size <= 4 * mib;
-        const cached = cacheable ? workspaceSourceCache.get(cacheKey) : undefined;
-        if (cached?.mtimeMs === stats.mtimeMs && cached.ctimeMs === stats.ctimeMs && cached.size === stats.size) {
-          out.set(uri, cached.doc);
-          continue;
-        }
-        const source = await fs.readFile(file, "utf8");
-        if (cancelled(token) || !keepGoing()) return { documents: [], complete: false, reason: "La requête a été annulée après un changement de document ou de workspace." };
-        const doc = TextDocument.create(uri, "vit", 0, source);
-        if (cacheable) {
-          if (workspaceSourceCache.size >= 512) {
-            const oldest = workspaceSourceCache.keys().next().value;
-            if (oldest) workspaceSourceCache.delete(oldest);
-          }
-          workspaceSourceCache.set(cacheKey, { mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs, size: stats.size, doc });
-        }
-        out.set(uri, doc);
-      } catch {
-        reason = `Un fichier source a changé ou est devenu inaccessible pendant le scan ${scanLabel}.`;
+    if (Date.now() >= deadline) { reason ??= "Le chargement de l’index " + scanLabel + " a dépassé sa limite de " + budget.timeLimitMs + " ms."; break; }
+    if (out.size >= fileLimit) { reason ??= "L’index " + scanLabel + " dépasse sa limite de " + fileLimit + " documents."; break; }
+    if (totalBytes >= totalByteLimit) { reason ??= "L’index " + scanLabel + " dépasse sa limite totale de " + totalByteLimit / mib + " Mio."; break; }
+    const uri = indexed.uri;
+    if (out.has(uri)) continue;
+    try {
+      const stats = { size: indexed.size, mtimeMs: indexed.mtimeMs, ctimeMs: indexed.ctimeMs };
+      if (stats.size > fileByteLimit) {
+        reason ??= "Le fichier source « " + path.basename(indexed.path) + " » dépasse la limite de " + fileByteLimit / mib + " Mio par fichier pour l’index " + scanLabel + ".";
+        continue;
+      }
+      if (totalBytes + stats.size > totalByteLimit) {
+        reason ??= "L’index " + scanLabel + " dépasserait sa limite totale de " + totalByteLimit / mib + " Mio.";
         break;
       }
+      totalBytes += stats.size;
+      const cacheKey = cacheScope + "\0" + uri;
+      const cacheable = stats.size <= 4 * mib;
+      const cached = cacheable ? workspaceSourceCache.get(cacheKey) : undefined;
+      if (cached?.mtimeMs === stats.mtimeMs && cached.ctimeMs === stats.ctimeMs && cached.size === stats.size) {
+        out.set(uri, cached.doc);
+        continue;
+      }
+      if (cached || !cacheable) workspaceSourceCache.delete(cacheKey);
+      const source = await fs.readFile(indexed.path, "utf8");
+      if (cancelled(token) || !keepGoing()) return { documents: [], complete: false, reason: "La requête a été annulée après un changement de document ou de workspace." };
+      const current = await fs.stat(indexed.path);
+      if (current.size !== stats.size || current.mtimeMs !== stats.mtimeMs) {
+        reason ??= "Un fichier source a changé pendant le chargement de l’index " + scanLabel + ".";
+        continue;
+      }
+      const doc = TextDocument.create(uri, "vit", 0, source);
+      if (cacheable) {
+        workspaceSourceCache.set(cacheKey, {
+          mtimeMs: current.mtimeMs,
+          ctimeMs: current.ctimeMs,
+          size: current.size,
+          weightBytes: Math.max(1, source.length * 2),
+          doc,
+        });
+      }
+      out.set(uri, doc);
+    } catch {
+      reason ??= "Un fichier source a changé ou est devenu inaccessible pendant le chargement de l’index " + scanLabel + ".";
     }
-    if (reason) break;
   }
   if (!reason && (cancelled(token) || !keepGoing())) reason = "La requête a été annulée après un changement de document ou de workspace.";
   return { documents: Array.from(out, ([uri, doc]) => ({ uri, doc })), complete: !reason, ...(reason ? { reason } : {}) };

@@ -57,10 +57,13 @@ suite("Performance Gate", () => {
       definitionSamples?: number;
       completionP50Ms?: number;
       completionP95Ms?: number;
+      completionFirstMs?: number;
       hoverP50Ms?: number;
       hoverP95Ms?: number;
+      hoverFirstMs?: number;
       definitionP50Ms?: number;
       definitionP95Ms?: number;
+      definitionFirstMs?: number;
       completionServerP95Ms?: number;
       hoverServerP95Ms?: number;
       definitionServerP95Ms?: number;
@@ -75,6 +78,14 @@ suite("Performance Gate", () => {
       compilerVersion?: string | null;
       compilerAvailable?: boolean;
       vscodeVersion?: string;
+      serverCacheMetrics?: {
+        workspaceSource?: { maxWeight?: number; hitRate?: number };
+        compilerSemantic?: {
+          snapshots?: { maxWeight?: number };
+          queries?: { maxWeight?: number };
+          processStarts?: { snapshots?: number; queries?: number; supportProbes?: number };
+        };
+      };
     };
 
     const maxActivation = Number(process.env.VITTE_PERF_MAX_ACTIVATION_MS ?? 4000);
@@ -109,15 +120,22 @@ suite("Performance Gate", () => {
     if (typeof report.completionMaxMs === "number") {
       assert.ok(report.completionMaxMs <= maxCompletionMax, `completionMaxMs ${report.completionMaxMs} > ${maxCompletionMax}`);
     }
-    console.warn(`[perf-gate] end-to-end p50/p95 (ms): completion ${report.completionP50Ms ?? "n/a"}/${report.completionP95Ms ?? "n/a"}; hover ${report.hoverP50Ms ?? "n/a"}/${report.hoverP95Ms ?? "n/a"}; definition ${report.definitionP50Ms ?? "n/a"}/${report.definitionP95Ms ?? "n/a"}; LSP p95 (ms): completion ${report.completionServerP95Ms ?? "n/a"}; hover ${report.hoverServerP95Ms ?? "n/a"}; definition ${report.definitionServerP95Ms ?? "n/a"}; memory ${report.rssMB ?? "n/a"} MB; activation ${report.activationMs ?? "n/a"} ms; compiler ${report.compilerVersion ?? "not detected"}; VS Code ${report.vscodeVersion ?? "?"}; ${report.serverMetricError ? `metric note: ${report.serverMetricError}; ` : ""}fixture ${report.documentLineCount ?? "?"} lines/${report.documentCharacterCount ?? "?"} chars; ${report.platform ?? "?"}/${report.architecture ?? "?"}`);
+    console.warn(`[perf-gate] first/warm p50/p95 (ms): completion ${report.completionFirstMs ?? "n/a"}/${report.completionP50Ms ?? "n/a"}/${report.completionP95Ms ?? "n/a"}; hover ${report.hoverFirstMs ?? "n/a"}/${report.hoverP50Ms ?? "n/a"}/${report.hoverP95Ms ?? "n/a"}; definition ${report.definitionFirstMs ?? "n/a"}/${report.definitionP50Ms ?? "n/a"}/${report.definitionP95Ms ?? "n/a"}; LSP p95 (ms): completion ${report.completionServerP95Ms ?? "n/a"}; hover ${report.hoverServerP95Ms ?? "n/a"}; definition ${report.definitionServerP95Ms ?? "n/a"}; memory ${report.rssMB ?? "n/a"} MB; activation ${report.activationMs ?? "n/a"} ms; compiler ${report.compilerVersion ?? "not detected"}; VS Code ${report.vscodeVersion ?? "?"}; ${report.serverMetricError ? `metric note: ${report.serverMetricError}; ` : ""}fixture ${report.documentLineCount ?? "?"} lines/${report.documentCharacterCount ?? "?"} chars; ${report.platform ?? "?"}/${report.architecture ?? "?"}`);
     assert.equal(report.completionSamples, 100, "completion latency must use 100 measured requests after warm-up");
     assert.equal(report.hoverSamples, 100, "hover latency must use 100 measured requests after warm-up");
     assert.equal(report.definitionSamples, 100, "definition latency must use 100 measured requests after warm-up");
     assert.equal(report.completionErrors, 0, "completion measurement requests must not fail");
     assert.equal(report.hoverErrors, 0, "hover measurement requests must not fail");
     assert.equal(report.definitionErrors, 0, "definition measurement requests must not fail");
+    assert.ok(typeof report.completionFirstMs === "number" && report.completionFirstMs >= 0);
+    assert.ok(typeof report.hoverFirstMs === "number" && report.hoverFirstMs >= 0);
+    assert.ok(typeof report.definitionFirstMs === "number" && report.definitionFirstMs >= 0);
     assert.equal(report.documentLineCount, 6, "benchmark must report the controlled fixture document");
     assert.equal(report.documentCharacterCount, 101, "benchmark must report all fixture source characters");
+    assert.ok(report.serverCacheMetrics?.workspaceSource, "server source-cache metrics must be available");
+    assert.equal(report.serverCacheMetrics.workspaceSource.maxWeight, 64 * 1024 * 1024);
+    assert.equal(report.serverCacheMetrics.compilerSemantic?.snapshots?.maxWeight, 48 * 1024 * 1024);
+    assert.equal(report.serverCacheMetrics.compilerSemantic?.queries?.maxWeight, 64 * 1024 * 1024);
     assert.ok(typeof report.completionP50Ms === "number" && typeof report.completionP95Ms === "number");
     assert.ok(report.completionP50Ms <= report.completionP95Ms, "completion p50 must not exceed p95");
     assert.ok(report.completionP95Ms <= maxCompletionP95, `completionP95Ms ${report.completionP95Ms} > ${maxCompletionP95}`);

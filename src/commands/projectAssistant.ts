@@ -462,6 +462,13 @@ async function runExtensionBench(
       definition: () => vscode.commands.executeCommand("vscode.executeDefinitionProvider", document.uri, pos),
     };
     for (const [name, request] of Object.entries(requests)) {
+      const firstStartedAt = process.hrtime.bigint();
+      try {
+        await request();
+        sample[`${name}FirstMs`] = Number((Number(process.hrtime.bigint() - firstStartedAt) / 1_000_000).toFixed(2));
+      } catch (error) {
+        sample[`${name}FirstError`] = error instanceof Error ? error.message : String(error);
+      }
       for (let warmup = 0; warmup < 5; warmup++) {
         try { await request(); }
         catch { /* a failed warm-up is excluded from latency measurements */ }
@@ -489,12 +496,16 @@ async function runExtensionBench(
     }
     if (client) {
       try {
-        const metrics = await client.sendRequest<{ name: string; p95Ms?: number; averageMs?: number }[]>("vitte/metrics");
+      const metrics = await client.sendRequest<{ name: string; p50Ms?: number; p95Ms?: number; averageMs?: number }[]>("vitte/metrics");
         const byName = new Map(metrics.map((metric) => [metric.name, metric]));
         for (const name of ["completion", "hover", "definition"]) {
           const metric = byName.get(name);
-          if (metric) sample[`${name}ServerP95Ms`] = metric.p95Ms ?? metric.averageMs ?? null;
+          if (metric) {
+            sample[`${name}ServerP50Ms`] = metric.p50Ms ?? null;
+            sample[`${name}ServerP95Ms`] = metric.p95Ms ?? metric.averageMs ?? null;
+          }
         }
+        sample.serverCacheMetrics = await client.sendRequest("vitte/cacheMetrics").catch(() => undefined);
       } catch (error) {
         sample.serverMetricError = error instanceof Error ? error.message : String(error);
       }

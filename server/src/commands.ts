@@ -3,11 +3,9 @@
  * Inspiré de C/C++, rust-analyzer, TypeScript
  * -------------------------------------------------------------------------- */
 
-import { TextEdit, Position } from "vscode-languageserver/node";
 import type {
   Connection,
   ExecuteCommandParams,
-  WorkspaceEdit,
   InitializeParams,
   ClientCapabilities
 } from "vscode-languageserver/node";
@@ -22,10 +20,7 @@ export const VITTE_COMMANDS = {
   RUN_ACTION: "vitte.runAction",
   RUN_ACTION_ARGS: "vitte.runActionWithArgs",
   DEBUG_RUN_FILE: "vitte.debug.runFile",
-  DEBUG_ATTACH: "vitte.debug.attachServer",
-  APPLY_EDIT_SAMPLE: "vitte.applyEditSample",
-  PROGRESS_SAMPLE: "vitte.progressSample",
-  SHOW_INFO: "vitte.showInfo"
+  DEBUG_ATTACH: "vitte.debug.attachServer"
 } as const;
 
 export type CommandId = typeof VITTE_COMMANDS[keyof typeof VITTE_COMMANDS];
@@ -40,11 +35,6 @@ interface DebugAttachArgs {
   timeoutMs?: number; // default 10000
 }
 
-interface ApplyEditSampleArgs {
-  uri: string;
-  headerText?: string; // default "// edited by Vitte LSP\n"
-}
-
 /* =========================================
  * API d’enregistrement + capabilities
  * ========================================= */
@@ -54,9 +44,9 @@ interface CommandResult {
 }
 
 export function registerCommands(connection: Connection): CommandId[] {
-  connection.onExecuteCommand(async (params: ExecuteCommandParams) => {
+  connection.onExecuteCommand((params: ExecuteCommandParams) => {
     try {
-      return await handleCommand(connection, params);
+      return handleCommand(connection, params);
     } catch (err: unknown) {
       const message = formatError(err);
       connection.console.error(`Erreur commande ${params.command}: ${message}`);
@@ -83,7 +73,7 @@ export function logClientCaps(params: InitializeParams, connection: Connection) 
  * Dispatcher central
  * ========================================= */
 
-async function handleCommand(connection: Connection, params: ExecuteCommandParams): Promise<CommandResult | null> {
+function handleCommand(connection: Connection, params: ExecuteCommandParams): CommandResult | null {
   const { command, arguments: rawArgs } = params;
   const args = Array.isArray(rawArgs) ? (rawArgs as unknown[]) : undefined;
 
@@ -114,21 +104,6 @@ async function handleCommand(connection: Connection, params: ExecuteCommandParam
       return debugAttach(connection, a);
     }
 
-    case VITTE_COMMANDS.APPLY_EDIT_SAMPLE: {
-      const a = readObjectArg<ApplyEditSampleArgs>(args, 0);
-      if (!a?.uri) throw new Error("applyEditSample: uri manquant.");
-      return applyEditSample(connection, a.uri, a.headerText);
-    }
-
-    case VITTE_COMMANDS.PROGRESS_SAMPLE:
-      return progressSample(connection);
-
-    case VITTE_COMMANDS.SHOW_INFO: {
-      const msg = readStringArg(args, 0) ?? "Vitte: message d'information.";
-      connection.window.showInformationMessage(msg);
-      return ok();
-    }
-
     default:
       connection.console.warn(`Commande non reconnue: ${command}`);
       return null;
@@ -153,32 +128,6 @@ function debugAttach(connection: Connection, a: DebugAttachArgs): CommandResult 
   const port = a.port ?? 6009;
   const timeout = a.timeoutMs ?? 10_000;
   connection.console.log(`🐞 Attach au serveur debug ${host}:${port} (timeout ${timeout}ms).`);
-  return ok();
-}
-
-/** Exemple d’édition paramétrable via settings (headerText) */
-async function applyEditSample(connection: Connection, uri: string, headerText?: string): Promise<CommandResult> {
-  const text = headerText ?? "// edited by Vitte LSP\n";
-  const edit: WorkspaceEdit = {
-    changes: { [uri]: [TextEdit.insert(Position.create(0, 0), text)] }
-  };
-  await connection.workspace.applyEdit(edit);
-  return ok();
-}
-
-/** Démo de progression serveur → client */
-async function progressSample(connection: Connection): Promise<CommandResult> {
-  const progress = await connection.window.createWorkDoneProgress();
-  progress.begin("Vitte: préparation", 0, "initialisation…", true);
-  await delay(300);
-  progress.report(25, "analyse…");
-  await delay(300);
-  progress.report(60, "application des changements…");
-  await delay(300);
-  progress.report(90, "presque terminé…");
-  await delay(200);
-  progress.done();
-  connection.window.showInformationMessage("Vitte: tâche terminée.");
   return ok();
 }
 
@@ -209,10 +158,6 @@ function formatError(err: unknown): string {
     return err.message;
   }
   return String(err);
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise<void>(r => setTimeout(r, ms));
 }
 
 function ok(): CommandResult {

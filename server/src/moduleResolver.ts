@@ -91,6 +91,13 @@ const MAX_MODULE_CACHE_ENTRIES = 64;
 const MAX_MODULE_ENTRIES = 120;
 const MAX_MODULE_BYTES = 1024 * 1024;
 const MAX_ROOTS = 24;
+const IMPORTED_COMPLETION_CACHE_TTL_MS = 750;
+const IMPORTED_COMPLETION_CACHE = new WeakMap<TextDocument, {
+  version: number;
+  environmentKey: string;
+  expiresAt: number;
+  result: Promise<ImportedCompletionModel>;
+}>();
 
 export async function listModulePathCandidates(
   document: TextDocument,
@@ -137,19 +144,51 @@ export async function importedCompletionModel(
   document: TextDocument,
   environment: CompletionEnvironment = {},
 ): Promise<ImportedCompletionModel> {
-  const source = document.getText();
-  const code = maskNonCode(source);
-  const imports = parseVitteImports(code);
-  const symbols = new Map<string, ImportedCompletionSymbol>();
+  const environmentKey = JSON.stringify([
+    environment.projectRoot ?? "",
+    environment.workspaceRoots ?? [],
+    environment.modulePaths ?? [],
+    environment.compilerPath ?? "",
+    process.env.VITTE_MODULE_PATH ?? "",
+  ]);
+  const cached = IMPORTED_COMPLETION_CACHE.get(document);
+  if (
+    cached?.version === document.version &&
+    cached.environmentKey === environmentKey &&
+    cached.expiresAt > Date.now()
+  ) return cached.result;
 
-  for (const imported of imports) {
-    const snapshot = await readModule(imported.modulePath, document.uri, environment);
-    if (!snapshot) continue;
-    // Current Vitte imports expose declarations from the imported module directly.
-    addModuleExports(symbols, snapshot, imported.modulePath);
-  }
+  const entry = {
+    version: document.version,
+    environmentKey,
+    expiresAt: Number.POSITIVE_INFINITY,
+    result: Promise.resolve<ImportedCompletionModel>({ symbols: [], modules: [] }),
+  };
+  IMPORTED_COMPLETION_CACHE.set(document, entry);
+  entry.result = Promise.resolve().then(async () => {
+    const source = document.getText();
+    const code = maskNonCode(source);
+    const imports = parseVitteImports(code);
+    const symbols = new Map<string, ImportedCompletionSymbol>();
 
-  return { symbols: Array.from(symbols.values()), modules: [] };
+    for (const imported of imports) {
+      const snapshot = await readModule(imported.modulePath, document.uri, environment);
+      if (!snapshot) continue;
+      // Current Vitte imports expose declarations from the imported module directly.
+      addModuleExports(symbols, snapshot, imported.modulePath);
+    }
+
+    return { symbols: Array.from(symbols.values()), modules: [] };
+  }).then((model) => {
+    if (IMPORTED_COMPLETION_CACHE.get(document) === entry) {
+      entry.expiresAt = Date.now() + IMPORTED_COMPLETION_CACHE_TTL_MS;
+    }
+    return model;
+  }, () => {
+    if (IMPORTED_COMPLETION_CACHE.get(document) === entry) IMPORTED_COMPLETION_CACHE.delete(document);
+    return { symbols: [], modules: [] };
+  });
+  return entry.result;
 }
 
 export async function readModuleExports(

@@ -24,6 +24,14 @@ For an unknown symbol, verify its spelling, visibility and explicit import. The 
 
 Formatting delegates to the compiler-owned `vitte-fmt` executable. Use **Vitte: Detect Toolchain** to inspect the formatter path, then configure the matching toolchain root or compiler installation. The extension does not run its own approximate formatter, and it does not format on every keystroke.
 
+## Hover is slow or exceeds its semantic budget
+
+Hover answers known language words and resolvable local declarations immediately, before entering the shared request queue. The timeout covers queue wait as well as compiler work. It asks the compiler for checked types only when source information is insufficient; identical in-flight cursor queries and snapshots are shared and successful results are cached briefly. If checked compiler work times out, the language server cancels its process and returns source-derived hover information when available. Check **Vitte: Show Server Metrics** and **Vitte Language** output if the warning continues; increasing the hover budget does not make the compiler query faster.
+
+## Compiler output is ignored
+
+Optional compiler data with an invalid schema is skipped so it cannot break editor providers. Check **Vitte Language** output for `[compiler semantic]`, `[signature help]`, or `[syntax.live]` messages. Confirm that the selected compiler version matches the documented editor and diagnostics contracts; a malformed diagnostic is omitted, and signature help is disabled for that response.
+
 ## Language server is offline or unresponsive
 
 Check `vitte.server.offline` and `vitte.server.offlinePermanent`, then run **Vitte: Restart Language Server**. Ensure `vitte.lsp.path` points to a stdio-compatible server with a compatible reported version. Inspect **Vitte: Show Server Log**. If verbose protocol tracing is enabled, disable it before sharing logs because it can contain source text.

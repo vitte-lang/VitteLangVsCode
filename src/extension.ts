@@ -31,17 +31,14 @@ import { registerDebugFactory } from "./debug/adapterFactory";
 import { registerDebugConfigurationProvider } from "./debug/configurationProvider";
 import { registerTelemetry } from "./utils/telemetry";
 import { registerQuickActions } from "./commands/quickActions";
-import { registerModuleGraphView } from "./providers/moduleGraphView";
+import { registerProjectView, type ProjectViewProvider } from "./providers/projectView";
 import { registerProjectAssistant } from "./commands/projectAssistant";
 import { registerAdvancedCodeActions } from "./providers/advancedCodeActions";
 import { registerVitteCodeLens } from "./providers/vitteCodeLens";
 import { registerVitteFormatting } from "./providers/formatting";
 import { registerEnterpriseSuite } from "./commands/enterpriseSuite";
 import { registerDocumentationCommands } from "./commands/documentation";
-import { registerCommandCenterView } from "./providers/commandCenterView";
 import { registerDiagnosticsView } from "./diagnosticsView";
-import { registerPackageProblemsView } from "./providers/packageProblemsView";
-import { registerTopSyntaxErrorsView } from "./providers/topSyntaxErrorsView";
 import {
   LanguageClient,
   TransportKind,
@@ -61,7 +58,7 @@ import {
   diagnosticsLevel,
   formatDiagnosticsSummary,
 } from "./utils/diagnostics";
-import type { ServerMetricEntry } from "./types/metrics";
+import type { ServerCacheMetrics, ServerMetricEntry } from "./types/metrics";
 import { collectSemanticBudgetBreaches } from "./utils/semanticBudget";
 import {
   rankAndTrimCompletionItems,
@@ -147,9 +144,12 @@ function capabilityRows(title: string, entries: CapabilityRow[]): vscode.QuickPi
 let client: LanguageClient | undefined;
 let output: vscode.OutputChannel;
 let statusItem: vscode.StatusBarItem;
+let projectViewProvider: ProjectViewProvider | undefined;
 let completionTimeoutNoticeShown = false;
 type CompilerRuntimeStatus = "checking" | "supported" | "missing" | "unsupported";
 const compilerRuntimeStatusByFolder = new Map<string, CompilerRuntimeStatus>();
+const semanticBudgetAlertAt = new Map<string, number>();
+const SEMANTIC_BUDGET_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
 const compilerRuntimeDetailsByFolder = new Map<string, { path?: string | undefined; version?: string | undefined }>();
 const compilerValidationByFolder = new Map<string, Promise<boolean>>();
 const compilerValidationGenerationByFolder = new Map<string, number>();
@@ -1692,6 +1692,7 @@ function setStatusBase(icon: string, tooltip: string): void {
   statusOverrideText = undefined;
   statusOverrideTooltip = undefined;
   applyStatusBar();
+  projectViewProvider?.refresh();
 }
 
 function setStatusLanguageSuffix(lang?: string): void {
@@ -1728,7 +1729,6 @@ function setOfflineStatus(reason: string, notify = true): void {
   logOfflineReason(reason);
   if (notify) void showOfflineBanner(reason);
   scheduleOfflineRetry();
-  void vscode.commands.executeCommand("vitte.offline.refresh");
 }
 
 async function setServerOnlineContext(online: boolean): Promise<void> {
@@ -1895,6 +1895,7 @@ function formatProjectDiagnostics(summary: { errors: number; warnings: number; i
 }
 
 function refreshStatusContext(): void {
+  projectViewProvider?.refresh();
   const folder = activeStatusFolder();
   if (!folder) {
     statusCompilerText = "";
@@ -2072,7 +2073,7 @@ async function showStartupCommandPrompt(context: vscode.ExtensionContext): Promi
     await vscode.commands.executeCommand(selection.command);
   }
 }
-export async function activate(context: vscode.ExtensionContext): Promise<ExtensionApi | undefined> {
+export function activate(context: vscode.ExtensionContext): ExtensionApi | undefined {
   registerVitteFormatting(context);
   extensionShuttingDown = false;
   activationStartedAt = Date.now();
@@ -2163,7 +2164,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   context.subscriptions.push(
     vscode.commands.registerCommand('vitte.openPlayground', () => PlaygroundPanel.createOrShow(context)),
     vscode.commands.registerCommand("vitte.openCommandCenter", () =>
-      vscode.commands.executeCommand("vitteCommandCenter.focus")),
+      vscode.commands.executeCommand("vitteProject.focus")),
     vscode.commands.registerCommand("vitte.debugActivationStatus", async () => {
       const ext =
         vscode.extensions.getExtension("vitte-lang.vitte-lang")
@@ -2413,7 +2414,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       }
       try {
         const stats = await client.sendRequest<ServerMetricEntry[]>("vitte/metrics");
-        if (!stats || stats.length === 0) {
+        const cacheStats = await client.sendRequest<ServerCacheMetrics>("vitte/cacheMetrics").catch(() => undefined);
+        if ((!stats || stats.length === 0) && !cacheStats) {
           void vscode.window.showInformationMessage("Vitte: no metrics available yet.");
           obsLog("command.showServerMetrics.empty", "info", undefined, requestId);
           return;
@@ -2424,14 +2426,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
           const avg = entry.averageMs.toFixed(2);
           const last = entry.lastMs.toFixed(2);
           const max = entry.maxMs.toFixed(2);
+          const p50 = typeof entry.p50Ms === "number" ? entry.p50Ms.toFixed(2) : null;
           const p99 = typeof entry.p99Ms === "number" ? entry.p99Ms.toFixed(2) : null;
           const when = entry.lastAt ? new Date(entry.lastAt).toLocaleTimeString() : "n/a";
           const countInfo = typeof entry.lastCount === "number" ? ` n=${entry.lastCount}` : "";
           const errInfo = entry.errorCount ? ` errors=${entry.errorCount}` : "";
+          const p50Info = p50 ? ` p50=${p50}ms` : "";
           const p99Info = p99 ? ` p99=${p99}ms` : "";
           const lastErr = entry.lastError ? ` lastErr="${entry.lastError}"` : "";
           output.appendLine(
-            `  ${entry.name.padEnd(18)} avg=${avg}ms last=${last}ms max=${max}ms${p99Info} count=${entry.count}${countInfo}${errInfo} last=${when} uri=${entry.lastUri}${lastErr}`
+            `  ${entry.name.padEnd(18)} avg=${avg}ms last=${last}ms max=${max}ms${p50Info}${p99Info} count=${entry.count}${countInfo}${errInfo} last=${when} uri=${entry.lastUri}${lastErr}`
+          );
+        }
+        const sourceCache = cacheStats?.workspaceSource;
+        if (sourceCache) {
+          const hitRate = (sourceCache.hitRate * 100).toFixed(1);
+          const retainedMiB = sourceCache.weight / (1024 * 1024);
+          const budgetMiB = sourceCache.maxWeight / (1024 * 1024);
+          output.appendLine(
+            `  ${"source cache".padEnd(18)} hit=${hitRate}% hits=${sourceCache.hits} misses=${sourceCache.misses} entries=${sourceCache.entries} evictions=${sourceCache.evictions} memory≈${retainedMiB.toFixed(1)}/${budgetMiB.toFixed(0)}MiB`,
+          );
+        }
+        const semanticCache = cacheStats?.compilerSemantic;
+        if (semanticCache) {
+          const snapshotHitRate = semanticCache.snapshots.hits + semanticCache.snapshots.misses > 0
+            ? (semanticCache.snapshots.hits / (semanticCache.snapshots.hits + semanticCache.snapshots.misses) * 100).toFixed(1)
+            : "0.0";
+          const queryHitRate = semanticCache.queries.hits + semanticCache.queries.misses > 0
+            ? (semanticCache.queries.hits / (semanticCache.queries.hits + semanticCache.queries.misses) * 100).toFixed(1)
+            : "0.0";
+          const snapshotMiB = semanticCache.snapshots.weight / (1024 * 1024);
+          const queryMiB = semanticCache.queries.weight / (1024 * 1024);
+          output.appendLine(
+            `  ${"semantic cache".padEnd(18)} snapshots=${snapshotHitRate}%/${snapshotMiB.toFixed(1)}MiB; queries=${queryHitRate}%/${queryMiB.toFixed(1)}MiB; compiler starts snapshot=${semanticCache.processStarts.snapshots} query=${semanticCache.processStarts.queries} probe=${semanticCache.processStarts.supportProbes}`,
           );
         }
         output.show(true);
@@ -2451,7 +2478,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       try {
         await client.sendRequest("vitte/metrics.reset");
         void vscode.window.showInformationMessage("Vitte: metrics reset.");
-        void vscode.commands.executeCommand("vitte.metrics.refresh");
+        void vscode.commands.executeCommand("vitte.showServerMetrics");
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         void vscode.window.showErrorMessage(`Vitte: unable to reset metrics (${message})`);
@@ -2464,6 +2491,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       }
       try {
         const stats = await client.sendRequest<ServerMetricEntry[]>("vitte/metrics");
+        const cacheMetrics = await client.sendRequest<ServerCacheMetrics>("vitte/cacheMetrics").catch(() => undefined);
         const by = new Map(stats.map((s) => [s.name, s]));
         const mem = process.memoryUsage();
         const payload = {
@@ -2471,8 +2499,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
           activationMs: Date.now() - activationStartedAt,
           rssMB: Number((mem.rss / (1024 * 1024)).toFixed(2)),
           completionP95Ms: by.get("completion")?.p95Ms ?? null,
+          completionP50Ms: by.get("completion")?.p50Ms ?? null,
           hoverP95Ms: by.get("hover")?.p95Ms ?? null,
+          hoverP50Ms: by.get("hover")?.p50Ms ?? null,
           renameP95Ms: by.get("rename")?.p95Ms ?? null,
+          cacheMetrics: cacheMetrics ?? null,
           metrics: stats,
         };
         const dir = diagnosticsExportDir();
@@ -2512,9 +2543,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
         if (!dir) return;
         await fs.promises.mkdir(dir, { recursive: true });
         let metrics: ServerMetricEntry[] | undefined;
+        let cacheMetrics: ServerCacheMetrics | undefined;
         if (client?.state === ClientState.Running) {
           try {
             metrics = await client.sendRequest<ServerMetricEntry[]>("vitte/metrics");
+            cacheMetrics = await client.sendRequest<ServerCacheMetrics>("vitte/cacheMetrics");
           } catch {
             // ignore metrics fetch errors during export
           }
@@ -2529,6 +2562,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
           diagnosticHelp: diagnosticHelpObservabilitySnapshot(),
           events: [...obsHistory],
           metrics: metrics ?? null,
+          cacheMetrics: cacheMetrics ?? null,
         };
         const file = path.join(dir, "observability-session.json");
         await fs.promises.writeFile(file, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
@@ -2635,10 +2669,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       updateSuggestionEngineModeSuffix();
       void vscode.window.showInformationMessage("Vitte switched to local-only mode.");
     }),
-    vscode.commands.registerCommand("vitte.suggestions.resetLearning", async () => {
+    vscode.commands.registerCommand("vitte.suggestions.resetLearning", () => {
       resetSuggestionLearningState();
       resetSuggestionRuntimeState();
-      await vscode.commands.executeCommand("vitte.metrics.refresh");
       void vscode.window.showInformationMessage("Vitte suggestions: local learning state reset.");
     }),
     vscode.commands.registerCommand("vitte.suggestions.exportDiagnostics", async () => {
@@ -3001,31 +3034,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
         files: preview.details,
       });
     }),
-    vscode.commands.registerCommand("vitte.applyEditSample", async () => {
-      const editor = vscode.window.activeTextEditor; if (!editor) return;
-      const edit = new vscode.WorkspaceEdit();
-      edit.insert(editor.document.uri, new vscode.Position(0, 0), "// Edited by Vitte sample\n");
-      await vscode.workspace.applyEdit(edit);
-    }),
-    vscode.commands.registerCommand("vitte.progressSample", async () => {
-      await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: "Vitte: Running task" }, async (p) => {
-        p.report({ message: "Step 1/3" }); await sleep(250);
-        p.report({ message: "Step 2/3" }); await sleep(250);
-        p.report({ message: "Step 3/3" }); await sleep(250);
-      });
-    }),
-    vscode.commands.registerCommand("vitte.showInfo", async () => {
-      const cfg = vscode.workspace.getConfiguration("vitte");
-      const trace = cfg.get<string>("trace.server", "off");
-      const offline = cfg.get<boolean>("server.offline", false);
-      const offlinePermanent = cfg.get<boolean>("server.offlinePermanent", false);
-      const offlineMsg = offlinePermanent ? " (offline permanent)" : (offline ? " (offline)" : "");
-      await vscode.window.showInformationMessage(`Vitte LSP — trace: ${trace}${offlineMsg}`);
-    }),
     vscode.commands.registerCommand("vitte.offline.explain", async () => {
       const uri = vscode.Uri.file(path.join(context.extensionPath, "media", "offline.md"));
       await vscode.commands.executeCommand("vscode.open", uri);
-      void vscode.commands.executeCommand("vitte.offline.openLog");
+      void vscode.commands.executeCommand("vitte.showServerLog");
     }),
     vscode.commands.registerCommand("vitte.offline.copyReport", async () => {
       const report = await readOfflineReport();
@@ -3216,33 +3228,40 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     }
   }));
 
-  // Register contributed views independently so a view-specific failure does
-  // not prevent language services and the remaining views from activating.
-  safeRegisterView("vitteDiagnostics", () => registerDiagnosticsView(context));
-  // safeRegisterView("vitteModules", () => registerModuleExplorerView(context));
-  // safeRegisterView("vitteMetrics", () => registerMetricsView(context, () => client, getStreamingCompletionStats));
-  safeRegisterView("vittePackageProblems", () => registerPackageProblemsView(context));
-  safeRegisterView("vitteModuleGraph", () => registerModuleGraphView(context));
-  safeRegisterView("vitteTopSyntaxErrors", () => registerTopSyntaxErrorsView(context));
-  safeRegisterView("vitteCommandCenter", () => registerCommandCenterView(
-    context,
-    () => client,
-    () => Array.from(compilerRuntimeDetailsByFolder.values()).some((details) => Boolean(details.path)),
-  ));
-  // Register fallbacks only after providers have registered their real commands.
-  await ensureBaselineContributedCommands(context);
-  // safeRegisterView("vitteOffline", () => registerOfflineView(
-  //   context,
-  //   () => offlineReason,
-  //   () => output,
-  //   () => formatOfflineSince(),
-  //   () => {
-  //     const summary = summarizeWorkspaceDiagnostics();
-  //     const total = summary.errors + summary.warnings + summary.info + summary.hints;
-  //     if (total === 0) return "No local diagnostics";
-  //     return `${summary.errors} errors, ${summary.warnings} warnings`;
-  //   }
-  // ));
+  // Keep diagnostic commands available while VS Code's built-in Problems
+  // panel handles diagnostic navigation and display.
+  safeRegisterView("diagnostic commands", () => registerDiagnosticsView(context, { tree: false }));
+  safeRegisterView("vitteProject", () => {
+    projectViewProvider = registerProjectView(context, (folder) => {
+      const key = folder.uri.toString();
+      const state = client?.state;
+      const server = state === ClientState.Running
+        ? uiText("Ready", "Prêt")
+        : state === ClientState.Starting
+          ? uiText("Starting", "Démarrage")
+          : uiText("Stopped", "Arrêté");
+      const details = compilerRuntimeDetailsByFolder.get(key);
+      const runtimeStatus = compilerRuntimeStatusByFolder.get(key);
+      const compiler = runtimeStatus === "checking"
+        ? uiText("Checking", "Vérification")
+        : runtimeStatus === "supported"
+          ? details?.version
+            ? `Vitte ${details.version}`
+            : uiText("CLI ready", "CLI prêt")
+          : runtimeStatus === "unsupported"
+            ? uiText("Unverified", "Non vérifié")
+            : runtimeStatus === "missing"
+              ? uiText("Not found", "Introuvable")
+              : uiText("Not checked", "Non vérifié");
+      return {
+        server,
+        serverReady: state === ClientState.Running,
+        compiler,
+        compilerVerified: runtimeStatus === "supported",
+        ...(details?.path ? { compilerPath: details.path } : {}),
+      };
+    });
+  });
   context.subscriptions.push(vscode.languages.onDidChangeDiagnostics(() => refreshDiagnosticsStatus()));
   context.subscriptions.push(vscode.workspace.onDidSaveTextDocument((doc) => {
     scheduleLiveSyntaxDiagnostics(doc, "save");
@@ -3521,13 +3540,15 @@ async function validateCompilerRuntime(scopeUri?: vscode.Uri): Promise<boolean> 
     if (message && message !== lastCompilerWarningByFolder.get(key)) {
       lastCompilerWarningByFolder.set(key, message);
       output.appendLine(`[toolchain] ${redactLogText(message)}`);
-      const selection = await vscode.window.showWarningMessage(
+    const selection = await vscode.window.showWarningMessage(
         `${message} The language server remains available for non-compiler editor features.`,
         "Select Compiler",
+      "Install Vitte",
         "Open Settings",
         "Show Capabilities",
       );
       if (selection === "Select Compiler") await vscode.commands.executeCommand("vitte.selectRuntime", selectedFolder.uri.toString());
+    else if (selection === "Install Vitte") await vscode.commands.executeCommand("vitte.openInstallationGuide");
       else if (selection === "Open Settings") await vscode.commands.executeCommand("workbench.action.openSettings", "@ext:vitte-lang.vitte-lang vitte.compiler.path");
       else if (selection === "Show Capabilities") await vscode.commands.executeCommand("vitte.showCapabilities");
     }
@@ -4146,7 +4167,6 @@ function shouldRestartForConfigChange(e: vscode.ConfigurationChangeEvent): boole
 function startHealthChecks(context: vscode.ExtensionContext): void {
   if (extensionShuttingDown) return;
   if (healthCheckTimer) clearInterval(healthCheckTimer);
-  let lastBudgetAlert = 0;
   healthCheckTimer = setInterval(() => {
     void (async () => {
       if (extensionShuttingDown) return;
@@ -4167,10 +4187,17 @@ function startHealthChecks(context: vscode.ExtensionContext): void {
             references: cfg.get<number>("semanticBudget.referencesP95Ms", 1200),
           };
           const over = collectSemanticBudgetBreaches(metrics, budgets);
-          if (over.length > 0 && Date.now() - lastBudgetAlert > 120000) {
-            lastBudgetAlert = Date.now();
-            void vscode.window.showWarningMessage(`Vitte semantic budget exceeded: ${over.join(" | ")}`);
-            obsLog("health.semanticBudget.exceeded", "warn", { over: over.join(" | ") });
+          const now = Date.now();
+          const newlyExceeded = over.filter((entry) => {
+            const name = entry.slice(0, entry.indexOf(" "));
+            const lastAlertAt = semanticBudgetAlertAt.get(name) ?? 0;
+            if (now - lastAlertAt < SEMANTIC_BUDGET_ALERT_COOLDOWN_MS) return false;
+            semanticBudgetAlertAt.set(name, now);
+            return true;
+          });
+          if (newlyExceeded.length > 0) {
+            void vscode.window.showWarningMessage(`Vitte semantic budget exceeded: ${newlyExceeded.join(" | ")}`);
+            obsLog("health.semanticBudget.exceeded", "warn", { over: newlyExceeded.join(" | ") });
           }
         } catch {
           // ignore budget telemetry errors
@@ -4399,16 +4426,15 @@ function showOfflineNoop(action: string): void {
   void vscode.window.showWarningMessage(
     `Vitte: ${action} unavailable while offline — ${reason}`,
     "Explain Offline",
-    "Open Offline View",
+    "Open Project",
     "Copy Offline Report",
   ).then(async (pick) => {
     if (pick === "Explain Offline") {
       await vscode.commands.executeCommand("vitte.offline.explain");
       return;
     }
-    if (pick === "Open Offline View") {
-      await vscode.commands.executeCommand("workbench.view.extension.vitte-sidebar");
-      await vscode.commands.executeCommand("vitte.offline.refresh");
+    if (pick === "Open Project") {
+      await vscode.commands.executeCommand("vitteProject.focus");
       return;
     }
     if (pick === "Copy Offline Report") {
@@ -4437,43 +4463,6 @@ function ensureTestingWorkspaceFolder(context: vscode.ExtensionContext): void {
     output.appendLine(`[test.workspace] injected=${String(ok)} uri=${uri.fsPath}`);
   } catch (err) {
     output.appendLine(`[test.workspace] inject failed: ${String(err)}`);
-  }
-}
-
-async function ensureBaselineContributedCommands(context: vscode.ExtensionContext): Promise<void> {
-  const required = readContributedVitteCommands(context);
-  const existing = new Set(await vscode.commands.getCommands(true));
-  for (const command of required) {
-    if (existing.has(command)) continue;
-    context.subscriptions.push(vscode.commands.registerCommand(command, () => undefined));
-    output.appendLine(`[command.fallback] registered missing command: ${command}`);
-  }
-}
-
-function readContributedVitteCommands(context: vscode.ExtensionContext): string[] {
-  try {
-    const raw = fs.readFileSync(context.asAbsolutePath("package.json"), "utf8");
-    const pkg = JSON.parse(raw) as { contributes?: { commands?: { command?: unknown }[] } };
-    return (pkg.contributes?.commands ?? [])
-      .map((entry) => entry.command)
-      .filter((command): command is string => typeof command === "string" && command.startsWith("vitte."))
-      .sort((a, b) => a.localeCompare(b));
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    output.appendLine(`[command.fallback] package scan failed: ${message}`);
-    return [
-      "vitte.diagnostics.refresh",
-      "vitte.diagnostics.open",
-      "vitte.diagnostics.copy",
-      "vitte.diagnostics.explain",
-      "vitte.diagnostics.copyExplainCommand",
-      "vitte.diagnostics.openDoc",
-      "vitte.packageProblems.refresh",
-      "vitte.packageProblems.open",
-      "vitte.topSyntaxErrors.refresh",
-      "vitte.topSyntaxErrors.setCodeFilter",
-      "vitte.topSyntaxErrors.clearCodeFilter",
-    ];
   }
 }
 
@@ -5209,12 +5198,19 @@ async function runLiveSyntaxDiagnosticsNow(doc: vscode.TextDocument, seq: number
     }
     try {
       const parsed: unknown = JSON.parse(payload);
+      const diagnosticEnvelope = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed as { diagnostics?: unknown }
+        : undefined;
+      const rawDiagnosticList = Array.isArray(parsed) ? parsed : diagnosticEnvelope?.diagnostics;
+      if (!Array.isArray(rawDiagnosticList)) {
+        storeCompilerSuggestions(doc.uri.toString(), []);
+        syntaxLintCollection.set(doc.uri, []);
+        output.appendLine(`[syntax.live] ignored compiler response without a diagnostics array for ${path.basename(doc.uri.fsPath)}.`);
+        obsLog("diagnostics.payload.invalid", "warn", { reason: "missing_diagnostics_array" });
+        return;
+      }
       const diagSchemaSignature = normalizeDiagSchemaSignature(parsed);
-      const parsedDiagnostics = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray((parsed as { diagnostics?: unknown[] } | null)?.diagnostics)
-          ? (parsed as { diagnostics: unknown[] }).diagnostics
-          : [];
+      const parsedDiagnostics: unknown[] = rawDiagnosticList;
       if (diagSchemaSignature !== lastDiagSchemaSignature) {
         lastDiagSchemaSignature = diagSchemaSignature;
         obsLog("diagnostics.diagSchema.signature", "info", {
@@ -5226,6 +5222,15 @@ async function runLiveSyntaxDiagnosticsNow(doc: vscode.TextDocument, seq: number
       const incoming = snapshotPath
         ? remapSnapshotDiagnostics(normalized, snapshotPath, doc.uri.fsPath)
         : normalized;
+      if (incoming.length < parsedDiagnostics.length) {
+        const rejectedCount = parsedDiagnostics.length - incoming.length;
+        output.appendLine(`[syntax.live] ignored ${rejectedCount} compiler diagnostic entr${rejectedCount === 1 ? "y" : "ies"} that could not be mapped to ${path.basename(doc.uri.fsPath)}.`);
+        obsLog("diagnostics.payload.filtered", "warn", {
+          received: parsedDiagnostics.length,
+          accepted: incoming.length,
+          rejected: rejectedCount,
+        });
+      }
       const diagnostics: vscode.Diagnostic[] = [];
       const strictSeen = new Set<string>();
       const firstErrorLine = new Set<number>();

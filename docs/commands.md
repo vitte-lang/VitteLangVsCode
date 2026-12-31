@@ -6,9 +6,11 @@ Open the Command Palette with `Ctrl/Cmd+Shift+P` and search for `Vitte`. The com
 
 | Command | Behavior |
 | --- | --- |
-| **Vitte: Command Center** | Focus the Vitte Command Center view container. |
+| **Vitte: Project** | Focus the native Vitte Project tree. The Activity Bar view shows language-server/compiler state and lazily browsable source folders. |
+| **Vitte: Refresh Project** | Refresh the Project tree after workspace files or toolchain settings change. |
 | **Vitte: Select Compiler** | Set the compiler executable for the selected workspace folder. |
 | **Vitte: Detect Toolchain** | Report compiler, formatter and language-server candidates for the selected folder. |
+| **Vitte: Installation Guide** | Choose the host's installation instructions or select a compiler already installed on the computer. macOS offers Homebrew and MacPorts; Linux shows Homebrew and APT publication status; other hosts open the overview. A missing or unverified compiler warning links here. |
 | **Vitte: Detect Project** | Show the nearest recognized `vitte.toml` project root. |
 | **Vitte: Select Build Target** | Set or clear the target forwarded to the CLI. The compiler backend may reject unsupported targets. |
 | **Vitte: Check** | Check the active source file or selected project using the current CLI workflow. |
@@ -33,13 +35,12 @@ Compiler-backed commands require a trusted workspace. Arguments are passed witho
 | --- | --- |
 | **Vitte: Restart Language Server** | Restart the selected language-server client. |
 | **Vitte: Show Capabilities** | Show tested features, evidence and known limits from the versioned capability matrix. |
-| **Vitte: Show Server Log** / **Vitte: Show Server Metrics** | Open the language-server output or current server metrics. Verbose traces can contain document content. |
-| **Vitte: Refresh Diagnostics** | Re-run the configured diagnostic workflow for the active Vitte file. |
+| **Vitte: Show Server Log** / **Vitte: Show Server Metrics** | Open the language-server output or current request latencies, cache use and compiler process counts. Verbose traces can contain document content. |
+| **Vitte: Refresh Diagnostics** | Open VS Code's built-in Problems panel and refresh Vitte diagnostic navigation. |
 | **Vitte: Explain This Diagnostic** | Request compiler help when available and show a local explanation fallback. |
 | **Vitte: Export Diagnostics Snapshot** | Write a diagnostic snapshot for review. Inspect paths and source excerpts before sharing. |
 | **Vitte: Export Diagnostics Explain Bundle** | Export diagnostic explanation data for local troubleshooting. |
 | **Vitte: Go To First Error In File** | Move the cursor to the earliest error diagnostic in the active file. |
-| **Vitte: Refresh Top Syntax Errors** | Refresh the diagnostic summary view. |
 | **Vitte: Rename Symbol** | Preview a source-derived rename and refuse edits when the workspace scan or symbol resolution is ambiguous. |
 | **Vitte: Format Document** | Delegate full-document formatting to `vitte-fmt` when the selected toolchain provides it. Format-on-type is not enabled. |
 | **Vitte: Organize Imports (Unavailable)** / **Vitte: Fix All (Unavailable)** | Explicit unavailable actions. Import rewriting and broad fixes are not offered without a verified compiler contract. |

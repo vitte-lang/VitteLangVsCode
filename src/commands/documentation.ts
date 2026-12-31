@@ -69,14 +69,35 @@ export function registerDocumentationCommands(context: vscode.ExtensionContext):
       }
     }),
     vscode.commands.registerCommand("vitte.openInstallationGuide", async () => {
-      const preferredId = process.platform === "darwin" ? "homebrew" : "overview";
-      const guide = INSTALLATION_DOCS.find((page) => page.id === preferredId);
-      if (!guide) {
-        void vscode.window.showErrorMessage("The Vitte installation guide is missing from the documentation index.");
+      const guideIds = process.platform === "darwin"
+        ? ["homebrew", "macports", "overview"]
+        : process.platform === "linux"
+          ? ["homebrew", "apt", "overview"]
+          : ["overview"];
+      const hostEntries = entries.filter((entry) => guideIds.includes(entry.id));
+      const selection = await vscode.window.showQuickPick(
+        [
+          ...hostEntries,
+          {
+            label: "Select an installed compiler…",
+            description: "Choose a Vitte executable already on this computer",
+            id: "select-compiler",
+          },
+        ],
+        {
+          title: process.platform === "darwin" ? "Install Vitte for macOS" : process.platform === "win32" ? "Set up Vitte for Windows" : "Install Vitte for Linux",
+          placeHolder: "Choose an installation guide or select an existing compiler",
+          matchOnDescription: true,
+        },
+      );
+      if (!selection) return;
+      if (selection.id === "select-compiler") {
+        await vscode.commands.executeCommand("vitte.selectRuntime");
         return;
       }
-      const opened = await vscode.env.openExternal(vscode.Uri.parse(guide.url));
-      if (!opened) void vscode.window.showErrorMessage(`Could not open ${guide.url}`);
+      if (!("url" in selection)) return;
+      const opened = await vscode.env.openExternal(vscode.Uri.parse(selection.url));
+      if (!opened) void vscode.window.showErrorMessage(`Could not open ${selection.url}`);
     }),
   );
 }

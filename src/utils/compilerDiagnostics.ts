@@ -60,7 +60,39 @@ function string(value: unknown): string | undefined {
 }
 
 function number(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
+}
+
+const MAX_COMPILER_DIAGNOSTICS = 4096;
+const MAX_DIAGNOSTIC_COORDINATE = 1_000_000;
+
+function normalizedLineRange(
+  lines: readonly string[],
+  startLine: unknown,
+  startCharacter: unknown,
+  endLine: unknown,
+  endCharacter: unknown,
+  clampToText: boolean,
+): CompilerLabel['lineRange'] {
+  const values = [startLine, startCharacter, endLine, endCharacter];
+  if (!values.every(value => number(value) !== undefined && number(value)! >= 0 && number(value)! <= MAX_DIAGNOSTIC_COORDINATE)) return undefined;
+  const normalize = (line: number, character: number): [number, number] => {
+    if (!clampToText) return [line, character];
+    const boundedLine = Math.min(line, Math.max(0, lines.length - 1));
+    return [boundedLine, Math.min(character, (lines[boundedLine] ?? '').length)];
+  };
+  const [safeStartLine, safeStartCharacter] = normalize(startLine as number, startCharacter as number);
+  let [safeEndLine, safeEndCharacter] = normalize(endLine as number, endCharacter as number);
+  if (safeEndLine < safeStartLine || (safeEndLine === safeStartLine && safeEndCharacter < safeStartCharacter)) {
+    safeEndLine = safeStartLine;
+    safeEndCharacter = safeStartCharacter;
+  }
+  return {
+    startLine: safeStartLine,
+    startCharacter: safeStartCharacter,
+    endLine: safeEndLine,
+    endCharacter: safeEndCharacter,
+  };
 }
 
 function uriToPath(source: string, cwd: string): string {
@@ -155,9 +187,9 @@ function helpFrom(item: JsonRecord, data: JsonRecord): string | undefined {
   return help.length > 0 ? Array.from(new Set(help)).join('\n') : undefined;
 }
 
-function labelsFrom(item: JsonRecord, data: JsonRecord, text: string, bytes: Buffer, fallbackSource: string, cwd: string): CompilerLabel[] {
+function labelsFrom(item: JsonRecord, data: JsonRecord, text: string, lines: readonly string[], bytes: Buffer, fallbackSource: string, cwd: string): CompilerLabel[] {
   const rawLabels = Array.isArray(item.labels) ? item.labels : Array.isArray(data.labels) ? data.labels : [];
-  return rawLabels.flatMap((raw): CompilerLabel[] => {
+  return rawLabels.slice(0, 256).flatMap((raw): CompilerLabel[] => {
     const label = record(raw);
     const rawSpan = record(label.span ?? label);
     const source = string(rawSpan.source) ?? string(rawSpan.uri) ?? fallbackSource;
@@ -171,15 +203,14 @@ function labelsFrom(item: JsonRecord, data: JsonRecord, text: string, bytes: Buf
     const range = record(rawSpan.range);
     const rangeStart = record(range.start);
     const rangeEnd = record(range.end);
-    const lineRange = number(rangeStart.line) !== undefined && number(rangeStart.character) !== undefined
-        && number(rangeEnd.line) !== undefined && number(rangeEnd.character) !== undefined
-      ? {
-          startLine: number(rangeStart.line)!,
-          startCharacter: number(rangeStart.character)!,
-          endLine: number(rangeEnd.line)!,
-          endCharacter: number(rangeEnd.character)!,
-        }
-      : undefined;
+    const lineRange = normalizedLineRange(
+      lines,
+      rangeStart.line,
+      rangeStart.character,
+      rangeEnd.line,
+      rangeEnd.character,
+      sameFile,
+    );
     return span && message ? [{
       ...span,
       style: string(label.style),
@@ -190,14 +221,14 @@ function labelsFrom(item: JsonRecord, data: JsonRecord, text: string, bytes: Buf
   });
 }
 
-function relatedFrom(item: JsonRecord, data: JsonRecord, text: string, bytes: Buffer, fallbackSource: string, cwd: string): CompilerRelatedLocation[] {
+function relatedFrom(item: JsonRecord, data: JsonRecord, text: string, lines: readonly string[], bytes: Buffer, fallbackSource: string, cwd: string): CompilerRelatedLocation[] {
   const result: CompilerRelatedLocation[] = [];
   const rawRelated = Array.isArray(item.relatedInformation)
     ? item.relatedInformation
     : Array.isArray(item.related_locations)
       ? item.related_locations
       : Array.isArray(data.related_locations) ? data.related_locations : [];
-  for (const raw of rawRelated) {
+  for (const raw of rawRelated.slice(0, 256)) {
     const related = record(raw);
     const location = record(related.location);
     const lspRange = record(location.range);
@@ -213,19 +244,21 @@ function relatedFrom(item: JsonRecord, data: JsonRecord, text: string, bytes: Bu
       ? { source, start: byteStart, end: byteEnd }
       : spanOffsets(rawSpan, text, bytes, source);
     const message = string(related.message) ?? string(related.label);
-    if (message && number(lspStart.line) !== undefined && number(lspStart.character) !== undefined
-        && number(lspEnd.line) !== undefined && number(lspEnd.character) !== undefined) {
+    const lineRange = normalizedLineRange(
+      lines,
+      lspStart.line,
+      lspStart.character,
+      lspEnd.line,
+      lspEnd.character,
+      sameFile,
+    );
+    if (message && lineRange) {
       result.push({
         source: lspSource ?? fallbackSource,
         start: span?.start ?? 0,
         end: span?.end ?? 0,
         message,
-        lineRange: {
-          startLine: number(lspStart.line)!,
-          startCharacter: number(lspStart.character)!,
-          endLine: number(lspEnd.line)!,
-          endCharacter: number(lspEnd.character)!,
-        },
+        lineRange,
       });
     } else if (span && message) {
       result.push({
@@ -239,7 +272,7 @@ function relatedFrom(item: JsonRecord, data: JsonRecord, text: string, bytes: Bu
   // Secondary compiler labels carry the same useful source context when an LSP
   // server did not also produce standard `relatedInformation` entries.
   if (rawRelated.length === 0) {
-    result.push(...labelsFrom(item, data, text, bytes, fallbackSource, cwd)
+    result.push(...labelsFrom(item, data, text, lines, bytes, fallbackSource, cwd)
       .filter(label => label.style !== 'primary')
       .map(({ style: _style, ...label }) => label));
   }
@@ -248,7 +281,7 @@ function relatedFrom(item: JsonRecord, data: JsonRecord, text: string, bytes: Bu
 
 function suggestionsFrom(item: JsonRecord, data: JsonRecord, text: string, bytes: Buffer, fallbackSource: string): CompilerSuggestion[] {
   const rawSuggestions = Array.isArray(item.suggestions) ? item.suggestions : Array.isArray(data.suggestions) ? data.suggestions : [];
-  return rawSuggestions.flatMap((raw): CompilerSuggestion[] => {
+  return rawSuggestions.slice(0, 256).flatMap((raw): CompilerSuggestion[] => {
     const suggestion = record(raw);
     const span = spanOffsets(suggestion.span ?? suggestion, text, bytes,
       string(suggestion.source) ?? fallbackSource);
@@ -276,10 +309,11 @@ export function normalizeCompilerDiagnostics(payload: unknown, text: string, fil
   const diagnostics = Array.isArray(payload) ? payload : envelope.diagnostics;
   if (!Array.isArray(diagnostics)) return [];
   const bytes = Buffer.from(text, 'utf8');
+  const sourceLines = text.split(/\r\n|\r|\n/);
   const fallbackSource = file;
   const result: CompilerDiagnostic[] = [];
 
-  for (const raw of diagnostics) {
+  for (const raw of diagnostics.slice(0, MAX_COMPILER_DIAGNOSTICS)) {
     const item = record(raw);
     const data = record(item.data);
     const position = record(data.position ?? item.position ?? item.location);
@@ -290,7 +324,6 @@ export function normalizeCompilerDiagnostics(payload: unknown, text: string, fil
       && (number(position.end_byte) ?? number(position.endByte)) !== undefined;
     let explicitSpan = spanOffsets(position, text, bytes, fallbackSource)
       ?? spanOffsets(item, text, bytes, fallbackSource);
-    const sourceLines = text.split(/\r\n|\r|\n/);
     const sourceLineCount = sourceLines.length;
     const startLine = number(position.startLine) ?? number(position.start_line);
     const endLine = number(position.endLine) ?? number(position.end_line);
@@ -335,7 +368,7 @@ export function normalizeCompilerDiagnostics(payload: unknown, text: string, fil
       if (!byteDelta || !sourceMatches(entry.source, file, cwd)) return entry;
       return { ...entry, start: entry.start + byteDelta, end: entry.end + byteDelta };
     });
-    const labels = shiftSameFile(labelsFrom(item, data, text, bytes, source ?? fallbackSource, cwd));
+    const labels = shiftSameFile(labelsFrom(item, data, text, sourceLines, bytes, source ?? fallbackSource, cwd));
     result.push({
       start,
       end,
@@ -348,7 +381,7 @@ export function normalizeCompilerDiagnostics(payload: unknown, text: string, fil
       title: string(item.title) ?? string(item.message),
       help: helpFrom(item, data),
       labels: labels.map(label => ({ ...label, source: label.source && sourceMatches(label.source, file, cwd) ? file : label.source })),
-      related: shiftSameFile(relatedFrom(item, data, text, bytes, source ?? fallbackSource, cwd)),
+      related: shiftSameFile(relatedFrom(item, data, text, sourceLines, bytes, source ?? fallbackSource, cwd)),
       suggestions: shiftSameFile(suggestionsFrom(item, data, text, bytes, source ?? fallbackSource))
         .map(suggestion => ({ ...suggestion, source: suggestion.source && sourceMatches(suggestion.source, file, cwd) ? file : suggestion.source })),
       expected: string(data.expected) ?? string(record(item.context).expected),

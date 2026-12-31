@@ -38,26 +38,8 @@
     "views": {
       "vitte-sidebar": [
         {
-          "id": "vitteCommandCenter",
-          "name": "Command Center",
-          "type": "webview"
-        },
-        {
-          "id": "vitteDiagnostics",
-          "name": "Diagnostics"
-        },
-        {
-          "id": "vitteTopSyntaxErrors",
-          "name": "Top Syntax Errors"
-        },
-        {
-          "id": "vittePackageProblems",
-          "name": "Problems by Package"
-        },
-        {
-          "id": "vitteModuleGraph",
-          "name": "Module Graph",
-          "type": "webview"
+          "id": "vitteProject",
+          "name": "Project"
         }
       ]
     },
@@ -110,6 +92,15 @@
                 "type": "boolean",
                 "default": false,
                 "description": "Explicit opt-in to an experimental, platform-limited DAP workflow. It is not part of the supported debugging surface; use Vitte: Build and Vitte: Run for verified workflows."
+              },
+              "debugInfo": {
+                "type": "string",
+                "enum": [
+                  "lines",
+                  "full"
+                ],
+                "default": "lines",
+                "description": "Native debug information level. Full requests -g for function, scalar parameter, and local-variable metadata when the selected compiler supports it."
               },
               "target": {
                 "type": "string",
@@ -239,10 +230,6 @@
         "title": "Vitte: Show Capabilities"
       },
       {
-        "command": "vitte.metrics.refresh",
-        "title": "Vitte: Refresh Metrics View"
-      },
-      {
         "command": "vitte.showCommandMenu",
         "title": "Vitte: Show Command Menu"
       },
@@ -353,20 +340,9 @@
         "title": "Vitte: Rename Symbol"
       },
       {
-        "command": "vitte.applyEditSample",
-        "title": "Vitte: Apply Sample Edit"
-      },
-      {
-        "command": "vitte.progressSample",
-        "title": "Vitte: Progress Sample"
-      },
-      {
-        "command": "vitte.showInfo",
-        "title": "Vitte: Show Info"
-      },
-      {
         "command": "vitte.diagnostics.refresh",
-        "title": "Vitte: Refresh Diagnostics"
+        "title": "Vitte: Refresh Diagnostics",
+        "icon": "$(issues)"
       },
       {
         "command": "vitte.diagnostics.refreshHelpCache",
@@ -406,25 +382,6 @@
         "command": "vitte.diagnostics.goToFirstErrorInFile",
         "title": "Vitte: Go To First Error In File",
         "category": "Vitte"
-      },
-      {
-        "command": "vitte.topSyntaxErrors.refresh",
-        "title": "Vitte: Refresh Top Syntax Errors",
-        "category": "Vitte"
-      },
-      {
-        "command": "vitte.topSyntaxErrors.setCodeFilter",
-        "title": "Vitte: Set Top Syntax Errors Filter",
-        "category": "Vitte"
-      },
-      {
-        "command": "vitte.topSyntaxErrors.clearCodeFilter",
-        "title": "Vitte: Clear Top Syntax Errors Filter",
-        "category": "Vitte"
-      },
-      {
-        "command": "vitte.modules.refresh",
-        "title": "Vitte: Refresh Structure"
       },
       {
         "command": "vitte.openPlayground",
@@ -527,16 +484,6 @@
         "category": "Vitte"
       },
       {
-        "command": "vitte.offline.openLog",
-        "title": "Vitte: Open Offline Log",
-        "category": "Vitte"
-      },
-      {
-        "command": "vitte.offline.refresh",
-        "title": "Vitte: Refresh Offline View",
-        "category": "Vitte"
-      },
-      {
         "command": "vitte.offline.copyReport",
         "title": "Vitte: Copy Offline Report",
         "category": "Vitte"
@@ -582,26 +529,6 @@
         "category": "Vitte"
       },
       {
-        "command": "vitte.packageProblems.refresh",
-        "title": "Vitte: Refresh Problems by Package",
-        "category": "Vitte"
-      },
-      {
-        "command": "vitte.packageProblems.open",
-        "title": "Vitte: Open Package Problems",
-        "category": "Vitte"
-      },
-      {
-        "command": "vitte.moduleGraph.refresh",
-        "title": "Vitte: Refresh Module Graph",
-        "category": "Vitte"
-      },
-      {
-        "command": "vitte.moduleGraph.openModule",
-        "title": "Vitte: Open Module from Graph",
-        "category": "Vitte"
-      },
-      {
         "command": "vitte.benchExtensionCi",
         "title": "Vitte: Bench Extension CI",
         "category": "Vitte"
@@ -612,11 +539,6 @@
         "category": "Vitte"
       },
       {
-        "command": "vitte.fixCategoryPreview",
-        "title": "Vitte: Fix Category Preview",
-        "category": "Vitte"
-      },
-      {
         "command": "vitte.exportPerfSession",
         "title": "Vitte: Export Perf Session",
         "category": "Vitte"
@@ -624,11 +546,6 @@
       {
         "command": "vitte.observability.export",
         "title": "Vitte: Export Observability Session",
-        "category": "Vitte"
-      },
-      {
-        "command": "vitte.commandCenter.refresh",
-        "title": "Vitte: Refresh Command Center",
         "category": "Vitte"
       },
       {
@@ -710,84 +627,33 @@
       {
         "command": "vitte.searchOfflineDocs",
         "title": "Vitte: Search Offline Docs"
+      },
+      {
+        "command": "vitte.project.refresh",
+        "title": "Vitte: Refresh Project",
+        "category": "Vitte",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "vitte.project.open",
+        "title": "Vitte: Project",
+        "category": "Vitte",
+        "icon": "$(folder-opened)"
       }
     ],
     "menus": {
-      "view/item/context": [
-        {
-          "command": "vitte.diagnostics.open",
-          "when": "view == vitteDiagnostics && viewItem == vitteDiagnostic",
-          "group": "navigation"
-        },
-        {
-          "command": "vitte.diagnostics.explain",
-          "when": "(view == vitteDiagnostics && viewItem == vitteDiagnostic) || (view == vitteTopSyntaxErrors && viewItem == vitteTopSyntaxFile)",
-          "group": "inline@1"
-        },
-        {
-          "command": "vitte.diagnostics.openDoc",
-          "when": "(view == vitteDiagnostics && viewItem == vitteDiagnostic) || (view == vitteTopSyntaxErrors && viewItem == vitteTopSyntaxFile)",
-          "group": "inline@2"
-        }
-      ],
       "view/title": [
         {
-          "command": "vitte.diagnostics.refresh",
-          "when": "view == vitteDiagnostics",
-          "group": "navigation@1"
-        },
-        {
-          "command": "vitte.diagnostics.exportSnapshot",
-          "when": "view == vitteDiagnostics",
-          "group": "navigation@2"
-        },
-        {
-          "command": "vitte.topSyntaxErrors.refresh",
-          "when": "view == vitteTopSyntaxErrors",
-          "group": "navigation@1"
-        },
-        {
-          "command": "vitte.topSyntaxErrors.setCodeFilter",
-          "when": "view == vitteTopSyntaxErrors",
-          "group": "navigation@2"
-        },
-        {
-          "command": "vitte.topSyntaxErrors.clearCodeFilter",
-          "when": "view == vitteTopSyntaxErrors",
-          "group": "navigation@3"
-        },
-        {
-          "command": "vitte.modules.refresh",
-          "when": "view == vitteModules && vitte.serverOnline",
-          "group": "navigation@1"
-        },
-        {
-          "command": "vitte.metrics.refresh",
-          "when": "view == vitteMetrics && vitte.serverOnline",
-          "group": "navigation@1"
-        },
-        {
-          "command": "vitte.packageProblems.refresh",
-          "when": "view == vittePackageProblems",
-          "group": "navigation@1"
-        },
-        {
-          "command": "vitte.moduleGraph.refresh",
-          "when": "view == vitteModuleGraph",
-          "group": "navigation@1"
-        },
-        {
-          "command": "vitte.commandCenter.refresh",
-          "when": "view == vitteCommandCenter",
-          "group": "navigation@1"
-        },
-        {
-          "command": "vitte.offline.refresh",
-          "when": "view == vitteOffline",
+          "command": "vitte.project.refresh",
+          "when": "view == vitteProject",
           "group": "navigation@1"
         }
       ],
       "commandPalette": [
+        {
+          "command": "vitte.diagnostics.refresh",
+          "when": "workspaceFolderCount > 0"
+        },
         {
           "command": "vitte.openPlayground",
           "when": "workspaceFolderCount > 0"
@@ -810,14 +676,6 @@
         },
         {
           "command": "vitte.diagnostics.refreshHelpCache",
-          "when": "workspaceFolderCount > 0"
-        },
-        {
-          "command": "vitte.topSyntaxErrors.setCodeFilter",
-          "when": "workspaceFolderCount > 0"
-        },
-        {
-          "command": "vitte.topSyntaxErrors.clearCodeFilter",
           "when": "workspaceFolderCount > 0"
         },
         {
@@ -985,10 +843,19 @@
           "command": "vitte.goOffline"
         },
         {
-          "command": "vitte.offline.openLog"
+          "command": "vitte.offline.copyReport"
         },
         {
-          "command": "vitte.offline.copyReport"
+          "command": "vitte.project.open",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vitte.openCommandCenter",
+          "when": "false"
+        },
+        {
+          "command": "vitte.project.refresh",
+          "when": "view == vitteProject"
         }
       ]
     },
@@ -1001,7 +868,7 @@
           {
             "id": "vitte.quickstart.toolchain",
             "title": "Detect the Vitte toolchain",
-            "description": "Use [Vitte: Detect Toolchain](command:vitte.detectToolchain) to auto-discover the CLI binaries or configure them manually.",
+            "description": "Use [Vitte: Detect Toolchain](command:vitte.detectToolchain) to check the compiler, formatter and language server. If the compiler is missing or its version is not supported, open [Vitte: Installation Guide](command:vitte.openInstallationGuide) for this host or select an installed executable.",
             "media": {
               "image": "media/icons/vitte-logo.svg",
               "altText": "Vitte"
@@ -1213,10 +1080,10 @@
         },
         "vitte.workspaceScan.maxFiles": {
           "type": "number",
-          "default": 4096,
+          "default": 100000,
           "minimum": 64,
           "maximum": 100000,
-          "description": "Maximum Vitte files considered by workspace symbols, references and rename.",
+          "description": "Maximum source files kept in the progressive workspace inventory. Source loading still obeys per-file, total-byte and elapsed-time limits.",
           "scope": "resource"
         },
         "vitte.workspaceScan.maxFileSizeMB": {
@@ -1245,10 +1112,10 @@
         },
         "vitte.workspaceScan.maxDirectories": {
           "type": "number",
-          "default": 16384,
+          "default": 250000,
           "minimum": 256,
           "maximum": 250000,
-          "description": "Maximum directories traversed per scan; indexing applies this bound to each workspace root.",
+          "description": "Maximum directories kept in the progressive workspace inventory; indexing continues in background batches and reports when this cap makes results partial.",
           "scope": "resource"
         },
         "vitte.requestTimeouts.documentSymbols": {
@@ -2167,16 +2034,6 @@
           "description": "Dynamic throttle multiplier when budget is exceeded.",
           "scope": "resource"
         },
-        "vitte.diagnostics.displayMode": {
-          "type": "string",
-          "enum": [
-            "compact",
-            "detailed"
-          ],
-          "default": "compact",
-          "description": "Display mode for the Vitte Diagnostics view.",
-          "scope": "resource"
-        },
         "vitte.diagnostics.helpSource": {
           "type": "string",
           "enum": [
@@ -2194,16 +2051,6 @@
           "minimum": 100,
           "maximum": 5000,
           "description": "Timeout in milliseconds for external diagnostic help resolution via vitte --explain.",
-          "scope": "resource"
-        },
-        "vitte.topSyntaxErrors.displayMode": {
-          "type": "string",
-          "enum": [
-            "compact",
-            "detailed"
-          ],
-          "default": "compact",
-          "description": "Display mode for the Top Syntax Errors view.",
           "scope": "resource"
         },
         "vitte.syntax.liveDiagnostics": {
@@ -2343,12 +2190,6 @@
           "type": "boolean",
           "default": false,
           "description": "Enable incremental build when supported.",
-          "scope": "resource"
-        },
-        "vitte.build.distributed": {
-          "type": "boolean",
-          "default": false,
-          "description": "Enable distributed build when supported.",
           "scope": "resource"
         },
         "vitte.lint.maxLineLength": {
@@ -2498,7 +2339,7 @@
             "fr"
           ],
           "default": "en",
-          "description": "Language for the status item, status/project/compiler/target pickers, module view and diagnostic summaries. Other command titles, project messages and compiler/server text may remain in English.",
+          "description": "Language for the status item, status/project/compiler/target pickers, Project tree and diagnostic summaries. Other command titles, project messages and compiler/server text may remain in English.",
           "scope": "window"
         },
         "vitte.notifications.showStartupCommands": {
@@ -2654,6 +2495,7 @@
     "prepack": "npm run build",
     "vscode:prepublish": "npm run build",
     "test:perf-gate": "npm run build && node ./out/test/runTest.js --grep \"Performance Gate\"",
+    "test:workspace-scale": "node ./scripts/test-workspace-scale.cjs",
     "test:node20": "npx -y -p node@20 -p npm@10 npm test",
     "ci:release-gate": "node ./scripts/release-gate.mjs",
     "clean": "rimraf out server/out server/tsconfig.tsbuildinfo dist",

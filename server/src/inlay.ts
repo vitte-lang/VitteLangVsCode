@@ -4,7 +4,7 @@ import type { TextDocument } from "vscode-languageserver-textdocument";
 import { maskNonCode, scanLexical } from "./lexical.js";
 import { sourceIndex } from "./sourceSymbols.js";
 import { importedCompletionModel, type CompletionEnvironment } from "./moduleResolver.js";
-import { provideSignatureHelp } from "./signatureHelp.js";
+import { normalizeSignatureHelp, provideSignatureHelp } from "./signatureHelp.js";
 
 export interface InlayHintPrefs {
   parameterHints: boolean;
@@ -104,10 +104,15 @@ function addUniqueParameterHints(
     if (!firstSegment) continue;
     const firstStart = findArgumentStart(text, spans, firstSegment.start, firstSegment.end);
     if (/^[A-Za-z_]\w*\s*=/.test(code.slice(firstStart, firstSegment.end))) continue;
-    const help = provideSignatureHelp(doc, doc.positionAt(firstStart), importedSymbols);
-    if (help?.signatures.length !== 1 || help.activeParameter === undefined) continue;
+    const help = normalizeSignatureHelp(provideSignatureHelp(doc, doc.positionAt(firstStart), importedSymbols));
+    if (
+      !help ||
+      !Array.isArray(help.signatures) ||
+      help.signatures.length !== 1 ||
+      help.activeParameter === undefined
+    ) continue;
     const signature = help.signatures[0];
-    if (!signature) continue;
+    if (!signature || typeof signature.label !== "string") continue;
     for (let segmentIndex = firstIndex; segmentIndex < segments.length; segmentIndex++) {
       const segment = segments[segmentIndex];
       if (!segment) continue;
@@ -117,9 +122,22 @@ function addUniqueParameterHints(
       const parameterIndex = help.activeParameter + segmentIndex - firstIndex;
       const parameter = signature.parameters?.[parameterIndex];
       if (!parameter) continue;
-      const parameterLabel = typeof parameter.label === "string"
-        ? parameter.label
-        : signature.label.slice(parameter.label[0], parameter.label[1]);
+      let parameterLabel: string;
+      if (typeof parameter.label === "string") {
+        parameterLabel = parameter.label;
+      } else if (
+        Array.isArray(parameter.label) &&
+        parameter.label.length === 2 &&
+        Number.isInteger(parameter.label[0]) &&
+        Number.isInteger(parameter.label[1]) &&
+        parameter.label[0] >= 0 &&
+        parameter.label[1] >= parameter.label[0] &&
+        parameter.label[1] <= signature.label.length
+      ) {
+        parameterLabel = signature.label.slice(parameter.label[0], parameter.label[1]);
+      } else {
+        continue;
+      }
       const name = parameterLabel.replace(/^(?:mut|in|out)\s+/, "").split(/\s*:/, 1)[0]?.trim();
       if (!name || !/^[A-Za-z_]\w*$/.test(name)) continue;
       hints.push({

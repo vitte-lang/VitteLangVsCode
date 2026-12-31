@@ -1,5 +1,6 @@
 import { MarkupKind } from "vscode-languageserver/node";
 import type {
+  MarkupContent,
   ParameterInformation,
   Position,
   SignatureHelp,
@@ -10,6 +11,112 @@ import { maskNonCode } from "./lexical.js";
 import { parseCompletionModel, type ProcedureParameter, type ProcedureSymbol } from "./completionModel.js";
 import { importedCompletionModel, readModuleExports, type ImportedCompletionSymbol, type CompletionEnvironment } from "./moduleResolver.js";
 import { COMPILER_BUILTINS } from "./callableFacts.js";
+import { requestPersistentCompiler } from "./compilerSemantic.js";
+
+let signatureHelpTrace: ((message: string) => void) | undefined;
+let lastSignatureHelpTraceAt = 0;
+
+export function setSignatureHelpTrace(trace: (message: string) => void): void {
+  signatureHelpTrace = trace;
+}
+
+export function normalizeSignatureHelp(value: unknown): SignatureHelp | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value) || !Array.isArray(value.signatures) || value.signatures.length === 0 || value.signatures.length > 128) {
+    traceInvalidSignatureHelp();
+    return undefined;
+  }
+  const signatures: SignatureInformation[] = [];
+  for (const rawSignature of value.signatures) {
+    if (!isRecord(rawSignature) || typeof rawSignature.label !== "string" || rawSignature.label.length === 0) {
+      traceInvalidSignatureHelp();
+      return undefined;
+    }
+    if (rawSignature.parameters !== undefined && !Array.isArray(rawSignature.parameters)) {
+      traceInvalidSignatureHelp();
+      return undefined;
+    }
+    const rawParameters = rawSignature.parameters ?? [];
+    if (!Array.isArray(rawParameters)) {
+      traceInvalidSignatureHelp();
+      return undefined;
+    }
+    if (rawParameters.length > 256) {
+      traceInvalidSignatureHelp();
+      return undefined;
+    }
+    const parameters: ParameterInformation[] = [];
+    for (const rawParameter of rawParameters) {
+      if (!isRecord(rawParameter)) {
+        traceInvalidSignatureHelp();
+        return undefined;
+      }
+      let label: ParameterInformation["label"];
+      if (typeof rawParameter.label === "string") {
+        label = rawParameter.label;
+      } else if (Array.isArray(rawParameter.label)
+        && rawParameter.label.length === 2
+        && Number.isSafeInteger(rawParameter.label[0])
+        && Number.isSafeInteger(rawParameter.label[1])
+        && (rawParameter.label[0] as number) >= 0
+        && (rawParameter.label[1] as number) >= (rawParameter.label[0] as number)
+        && (rawParameter.label[1] as number) <= rawSignature.label.length) {
+        label = [rawParameter.label[0] as number, rawParameter.label[1] as number];
+      } else {
+        traceInvalidSignatureHelp();
+        return undefined;
+      }
+      const parameter: ParameterInformation = { label };
+      const documentation = normalizeDocumentation(rawParameter.documentation);
+      if (documentation) parameter.documentation = documentation;
+      parameters.push(parameter);
+    }
+    const signature: SignatureInformation = { label: rawSignature.label, parameters };
+    const documentation = normalizeDocumentation(rawSignature.documentation);
+    if (documentation) signature.documentation = documentation;
+    signatures.push(signature);
+  }
+
+  const activeSignature = Number.isSafeInteger(value.activeSignature)
+    && (value.activeSignature as number) >= 0
+    && (value.activeSignature as number) < signatures.length
+    ? value.activeSignature as number
+    : 0;
+  if (value.activeSignature !== undefined && activeSignature !== value.activeSignature) traceInvalidSignatureHelp();
+  const activeParameter = Number.isSafeInteger(value.activeParameter)
+    && (value.activeParameter as number) >= 0
+    && (value.activeParameter as number) < (signatures[activeSignature]?.parameters?.length ?? 0)
+    ? value.activeParameter as number
+    : undefined;
+  if (value.activeParameter !== undefined && activeParameter !== value.activeParameter) traceInvalidSignatureHelp();
+  return {
+    signatures,
+    activeSignature,
+    ...(activeParameter === undefined ? {} : { activeParameter }),
+  };
+}
+
+function traceInvalidSignatureHelp(): void {
+  const now = Date.now();
+  if (now - lastSignatureHelpTraceAt < 10_000) return;
+  lastSignatureHelpTraceAt = now;
+  signatureHelpTrace?.("[signature help] ignored malformed signature or parameter data.");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizeDocumentation(value: unknown): string | MarkupContent | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return value;
+  if (!isRecord(value) || typeof value.value !== "string"
+    || (value.kind !== MarkupKind.Markdown && value.kind !== MarkupKind.PlainText)) {
+    traceInvalidSignatureHelp();
+    return undefined;
+  }
+  return { kind: value.kind, value: value.value };
+}
 
 export function provideSignatureHelp(
   doc: TextDocument,
@@ -20,7 +127,7 @@ export function provideSignatureHelp(
   const cursor = doc.offsetAt(position);
   const code = maskNonCode(text);
   const constructorHelp = formInitializerHelp(doc, code, cursor, importedSymbols);
-  if (constructorHelp) return constructorHelp;
+  if (constructorHelp) return normalizeSignatureHelp(constructorHelp);
 
   const model = parseCompletionModel(doc, cursor);
   for (const openParen of findActiveCallParens(code, cursor)) {
@@ -78,7 +185,7 @@ export function provideSignatureHelp(
     const activeSignature = firstCompatible >= 0 ? firstCompatible : 0;
     const activeParameters = signatures[activeSignature]?.parameters ?? [];
     const active = activeParameters.length > 0 ? Math.min(activeParameter, activeParameters.length - 1) : undefined;
-    return { signatures, activeSignature, ...(active !== undefined ? { activeParameter: active } : {}) };
+    return normalizeSignatureHelp({ signatures, activeSignature, ...(active !== undefined ? { activeParameter: active } : {}) });
   }
   return undefined;
 }
@@ -87,7 +194,16 @@ export async function provideSignatureHelpWithImports(
   doc: TextDocument,
   position: Position,
   environment: CompletionEnvironment,
+  token?: import("vscode-languageserver/node").CancellationToken,
 ): Promise<SignatureHelp | undefined> {
+  const persistent = await requestPersistentCompiler<SignatureHelp | null>(
+    doc,
+    environment,
+    "textDocument/signatureHelp",
+    { textDocument: { uri: doc.uri }, position },
+    token,
+  );
+  if (persistent) return persistent.status === "ready" ? normalizeSignatureHelp(persistent.value) : undefined;
   const imports = await importedCompletionModel(doc, environment);
   const direct = provideSignatureHelp(doc, position, imports.symbols);
   if (direct) return direct;

@@ -265,21 +265,32 @@ function parseTestResult(stdout: string, testId: string): {
   output?: { text?: string };
 } | undefined {
   try {
-    const value = JSON.parse(stdout) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(stdout);
+    if (!isRecord(parsed)) return undefined;
+    const value = parsed;
     if (value.schema !== "vitte.test-results" || value.schemaVersion !== 1 || !Array.isArray(value.results)) return undefined;
-    const result = value.results.find((candidate) => Boolean(candidate) && typeof candidate === "object"
-      && (candidate as Record<string, unknown>).id === testId) as Record<string, unknown> | undefined;
-    if (!result || typeof result.state !== "string") return undefined;
-    const output = result.output && typeof result.output === "object" ? result.output as { text?: unknown } : undefined;
+    const results: unknown[] = value.results;
+    const result = results.find((candidate): candidate is Record<string, unknown> =>
+      isRecord(candidate) && candidate.id === testId,
+    );
+    if (!result || (result.state !== "passed" && result.state !== "failed")) return undefined;
+    const output = isRecord(result.output) ? result.output : undefined;
+    const durationMs = typeof result.durationMs === "number" && Number.isFinite(result.durationMs) && result.durationMs >= 0
+      ? Math.min(result.durationMs, 86_400_000)
+      : undefined;
     return {
       state: result.state,
-      ...(typeof result.message === "string" ? { message: result.message } : {}),
-      ...(typeof result.durationMs === "number" ? { durationMs: result.durationMs } : {}),
-      ...(output && typeof output.text === "string" ? { output: { text: output.text } } : {}),
+      ...(typeof result.message === "string" ? { message: result.message.slice(0, 16_384) } : {}),
+      ...(durationMs === undefined ? {} : { durationMs }),
+      ...(output && typeof output.text === "string" ? { output: { text: output.text.slice(0, 65_536) } } : {}),
     };
   } catch {
     return undefined;
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function invokeCli(

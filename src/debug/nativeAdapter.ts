@@ -38,6 +38,7 @@ interface LaunchArguments extends JsonObject {
   cwd?: unknown;
   env?: unknown;
   compilerArgs?: unknown;
+  debugInfo?: unknown;
   target?: unknown;
   stopOnEntry?: unknown;
   sourceMaps?: unknown;
@@ -465,7 +466,8 @@ async function compileProgram(program: string, cwd: string, env: NodeJS.ProcessE
   const compilerArgs = Array.isArray(launch.compilerArgs)
     ? launch.compilerArgs.filter((argument): argument is string => typeof argument === 'string')
     : [];
-  const args = ['build', '-g1', '--output', target];
+  const debugFlag = launch.debugInfo === 'full' ? '-g' : '-g1';
+  const args = ['build', debugFlag, '--output', target];
   if (typeof launch.target === 'string' && launch.target.trim()) args.push(`--target=${launch.target.trim()}`);
   args.push(...compilerArgs, program);
   await new Promise<void>((resolve, reject) => {

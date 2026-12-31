@@ -30,7 +30,7 @@ import { resolveAliasType, resolveSourceSymbol, sourceIndex, visibleBindingsAt }
 import { COMPILER_BUILTINS } from "./callableFacts.js";
 import { keywordDocumentationMarkdown } from "./keywordDocs.js";
 import { importedCompletionModel, readModuleExports, type CompletionEnvironment, type ImportedCompletionSymbol } from "./moduleResolver.js";
-import { readCompilerSemanticQuery, readCompilerSemanticSnapshot, type CompilerSemanticSymbol } from "./compilerSemantic.js";
+import { readCompilerSemanticQuery, readCompilerSemanticSnapshot, requestPersistentCompiler, type CompilerSemanticSymbol } from "./compilerSemantic.js";
 import { sourceTokenAt } from "./sourceSymbols.js";
 
 /* ------------------------------ Legend stable ----------------------------- */
@@ -93,6 +93,8 @@ export function getSemanticTokensLegend(): SemanticTokensLegend {
 
 /* --------------------------------- Hover ---------------------------------- */
 
+const MAX_HOVER_SOURCE_INDEX_BYTES = 256 * 1024;
+
 export function provideHover(doc: TextDocument, position: Position, importedSymbols: readonly ImportedCompletionSymbol[] = []): Hover | null {
   if (lexicalContextAt(doc.getText(), doc.offsetAt(position)) !== "code") return null;
   const w = wordAt(doc, position);
@@ -101,20 +103,55 @@ export function provideHover(doc: TextDocument, position: Position, importedSymb
   if (resolved) return hoverForSourceSymbol(resolved);
   const imported = importedSymbols.find((symbol) => symbol.name === w);
   if (imported) return hoverForImportedSymbol(imported);
-  const keywordDocumentation = keywordDocumentationMarkdown(w);
-  if (keywordDocumentation) return hoverMarkdown(keywordDocumentation);
-  if (PRIMITIVE_TYPE_SET.has(w)) {
-    return { contents: { kind: MarkupKind.Markdown, value: `**${w}** — Type primitif.` } };
-  }
-  if (BOOL_LITERAL_SET.has(w)) {
-    return { contents: { kind: MarkupKind.Markdown, value: `**${w}** — Littéral booléen.` } };
-  }
-  if (NIL_LITERAL_SET.has(w)) {
-    return { contents: { kind: MarkupKind.Markdown, value: `**${w}** — Littéral nul.` } };
-  }
-  const builtin = COMPILER_BUILTINS.find((candidate) => candidate.name === w);
-  if (builtin) return hoverMarkdown(`**proc ${builtin.name}(${builtin.parameters.join(", ")}) -> ${builtin.returnType}**\n\n${builtin.documentation}\n\nCompiler intrinsic; Vitte does not provide a navigable source definition for this symbol.`);
+  const knownHover = hoverForKnownWord(w);
+  if (knownHover) return knownHover;
   return hoverMarkdown(`**${w}**\n\nType ou déclaration indisponible : aucune information sémantique fiable n’est fournie par le frontend actif pour cet identifiant.`);
+}
+
+export function provideHoverFallback(doc: TextDocument, position: Position): Hover | null {
+  try {
+    const text = doc.getText();
+    if (Buffer.byteLength(text, "utf8") > MAX_HOVER_SOURCE_INDEX_BYTES) return null;
+    if (lexicalContextAt(text, doc.offsetAt(position)) !== "code") return null;
+    const word = wordAt(doc, position);
+    if (!word) return null;
+    const knownHover = hoverForKnownWord(word);
+    if (knownHover) return knownHover;
+    return provideHover(doc, position);
+  } catch {
+    return null;
+  }
+}
+
+export function provideHoverImmediate(doc: TextDocument, position: Position): Hover | null {
+  try {
+    const text = doc.getText();
+    if (Buffer.byteLength(text, "utf8") > MAX_HOVER_SOURCE_INDEX_BYTES) return null;
+    if (lexicalContextAt(text, doc.offsetAt(position)) !== "code") return null;
+    const word = wordAt(doc, position);
+    if (!word) return null;
+    const knownHover = hoverForKnownWord(word);
+    return knownHover ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function hoverForKnownWord(word: string): Hover | undefined {
+  const keywordDocumentation = keywordDocumentationMarkdown(word);
+  if (keywordDocumentation) return hoverMarkdown(keywordDocumentation);
+  if (PRIMITIVE_TYPE_SET.has(word)) {
+    return { contents: { kind: MarkupKind.Markdown, value: `**${word}** — Type primitif.` } };
+  }
+  if (BOOL_LITERAL_SET.has(word)) {
+    return { contents: { kind: MarkupKind.Markdown, value: `**${word}** — Littéral booléen.` } };
+  }
+  if (NIL_LITERAL_SET.has(word)) {
+    return { contents: { kind: MarkupKind.Markdown, value: `**${word}** — Littéral nul.` } };
+  }
+  const builtin = COMPILER_BUILTINS.find((candidate) => candidate.name === word);
+  if (builtin) return hoverMarkdown(`**proc ${builtin.name}(${builtin.parameters.join(", ")}) -> ${builtin.returnType}**\n\n${builtin.documentation}\n\nCompiler intrinsic; Vitte does not provide a navigable source definition for this symbol.`);
+  return undefined;
 }
 
 export async function provideHoverWithImports(
@@ -123,45 +160,78 @@ export async function provideHoverWithImports(
   environment: CompletionEnvironment,
   token?: CancellationToken,
 ): Promise<Hover | null> {
-  if (lexicalContextAt(doc.getText(), doc.offsetAt(position)) !== "code") return null;
+  const text = doc.getText();
+  if (lexicalContextAt(text, doc.offsetAt(position)) !== "code") return null;
+  const persistent = await requestPersistentCompiler<Hover | null>(
+    doc,
+    environment,
+    "textDocument/hover",
+    { textDocument: { uri: doc.uri }, position },
+    token,
+  );
+  if (persistent) return persistent.status === "ready" ? persistent.value ?? null : null;
   const span = wordAt(doc, position);
   if (!span) return null;
-  const semanticQuery = await readCompilerSemanticQuery(doc, environment, position, token);
-  if (token?.isCancellationRequested) return null;
-  if (semanticQuery?.symbol) {
-    const imported = await importedHoverTarget(doc, environment, semanticQuery.symbol);
-    if (imported) return hoverForImportedSymbol(imported, semanticQuery.call?.type);
-    return hoverForCompilerSymbol(semanticQuery.symbol, semanticQuery.call?.type);
+
+  const knownHover = hoverForKnownWord(span);
+  if (knownHover) return knownHover;
+
+  const canIndexSource = Buffer.byteLength(text, "utf8") <= MAX_HOVER_SOURCE_INDEX_BYTES;
+  const index = canIndexSource ? sourceIndex(doc) : undefined;
+  const resolvedSource = index ? resolveSourceSymbol(doc, position, index)?.symbol : undefined;
+  if (resolvedSource && (resolvedSource.role !== "binding" || resolvedSource.type)) {
+    return hoverForSourceSymbol(resolvedSource);
   }
-  const imports = await importedCompletionModel(doc, environment);
-  const index = sourceIndex(doc);
-  const resolvedSource = resolveSourceSymbol(doc, position, index)?.symbol;
-  if (resolvedSource || /\.[A-Za-z_\w]*$/.test(maskNonCode(doc.getText().slice(0, doc.offsetAt(position))))) {
-    const snapshot = await readCompilerSemanticSnapshot(doc, environment, doc.getText());
+
+  const offset = doc.offsetAt(position);
+  const prefix = maskNonCode(text.slice(0, offset));
+  const memberPrefix = /([A-Za-z_]\w*)\s*\.\s*$/.exec(prefix);
+  let memberReceiverName: string | undefined;
+  let resolvedMemberType: string | undefined;
+  if (memberPrefix?.[1] && index) {
+    const receiver = visibleBindingsAt(index.symbols, memberPrefix[1], offset)[0];
+    memberReceiverName = receiver?.type?.match(/[A-Za-z_]\w*/)?.[0];
+    resolvedMemberType = resolveAliasType(index.model.types, memberReceiverName) ?? memberReceiverName;
+    const localField = index.symbols.find((symbol) =>
+      symbol.role === "field" && symbol.ownerType === resolvedMemberType && symbol.name === span);
+    if (localField) return hoverForSourceSymbol(localField);
+  }
+  if (resolvedSource || (memberPrefix && index)) {
+    const snapshot = await readCompilerSemanticSnapshot(doc, environment, text, token);
+    if (token?.isCancellationRequested) return null;
     const semanticHover = compilerHoverAt(doc, position, span, resolvedSource, snapshot);
     if (semanticHover) return semanticHover;
   }
-  const offset = doc.offsetAt(position);
-  const prefix = maskNonCode(doc.getText().slice(0, offset));
-  const memberPrefix = /([A-Za-z_]\w*)\s*\.\s*$/.exec(prefix);
-  if (memberPrefix?.[1]) {
-    const receiver = visibleBindingsAt(index.symbols, memberPrefix[1], offset)[0];
-    const receiverName = receiver?.type?.match(/[A-Za-z_]\w*/)?.[0];
-    const resolvedType = resolveAliasType(index.model.types, receiverName) ?? receiverName;
-    const localField = index.symbols.find((symbol) => symbol.role === "field" && symbol.ownerType === resolvedType && symbol.name === span);
-    if (localField) return hoverForSourceSymbol(localField);
-    const importedType = imports.symbols.find((symbol) => symbol.name === receiverName && symbol.type);
+
+  const imports = canIndexSource
+    ? await awaitWithCancellation(importedCompletionModel(doc, environment), token)
+    : { symbols: [], modules: [] };
+  if (!imports) return null;
+  if (token?.isCancellationRequested) return null;
+  const importedSymbol = imports.symbols.find((symbol) => symbol.name === span);
+  if (importedSymbol && !resolvedSource) return hoverForImportedSymbol(importedSymbol);
+
+  const semanticQuery = await readCompilerSemanticQuery(doc, environment, position, token);
+  if (token?.isCancellationRequested) return null;
+  if (semanticQuery?.symbol) {
+    const imported = importedHoverTarget(doc, environment, semanticQuery.symbol, imports.symbols);
+    if (imported) return hoverForImportedSymbol(imported, semanticQuery.call?.type);
+    return hoverForCompilerSymbol(semanticQuery.symbol, semanticQuery.call?.type);
+  }
+  if (!index) return provideHoverFallback(doc, position);
+  if (memberPrefix?.[1] && index) {
+    const importedType = imports.symbols.find((symbol) => symbol.name === memberReceiverName && symbol.type);
     const field = importedType?.type?.fields.find((candidate) => candidate.name === span);
     if (importedType?.type && field) {
       const sections = [`**${field.name}: ${field.type}**`, `Champ public de \`${importedType.name}\` dans \`${importedType.modulePath}\`.`];
       if (field.documentation) sections.push(field.documentation);
       return hoverMarkdown(sections.join("\n\n"));
     }
-    const importedMethod = imports.symbols.find((symbol) => symbol.name === span && symbol.procedure?.ownerType === resolvedType);
+    const importedMethod = imports.symbols.find((symbol) => symbol.name === span && symbol.procedure?.ownerType === resolvedMemberType);
     if (importedMethod) return hoverForImportedSymbol(importedMethod);
   }
   const qualifiedPrefix = /([A-Za-z_]\w*)\s*::\s*$/.exec(prefix);
-  if (qualifiedPrefix?.[1]) {
+  if (qualifiedPrefix?.[1] && index) {
     const localVariant = index.symbols.find((symbol) => symbol.role === "variant" && symbol.ownerType === qualifiedPrefix[1] && symbol.name === span);
     if (localVariant) return hoverForSourceSymbol(localVariant);
     const importedType = imports.symbols.find((symbol) => symbol.name === qualifiedPrefix[1] && symbol.type);
@@ -173,8 +243,10 @@ export async function provideHoverWithImports(
       return hoverMarkdown(sections.join("\n\n"));
     }
   }
-  const imported = imports.symbols.find((symbol) => symbol.name === span);
-  if (imported) return hoverForImportedSymbol(imported);
+  if (!resolvedSource) {
+    const imported = imports.symbols.find((symbol) => symbol.name === span);
+    if (imported) return hoverForImportedSymbol(imported);
+  }
   const module = imports.modules.find((candidate) => candidate.alias === span);
   if (module) return hoverMarkdown(`**module ${module.alias}**\n\nChemin : \`${module.modulePath}\`\n\n${module.uri ? `Fichier : \`${module.uri}\`` : "Le fichier du module n’a pas été résolu."}`);
   const code = maskNonCode(doc.getText());
@@ -183,11 +255,34 @@ export async function provideHoverWithImports(
   const linePrefix = code.slice(lineStart, cursorOffset);
   const path = /\b(?:use|pull)\s+([A-Za-z_]\w*(?:(?:::|\/)[A-Za-z_]\w*)*)/.exec(linePrefix)?.[1];
   if (path?.split(/::|\//).includes(span)) {
-    const moduleExports = await readModuleExports(path, doc.uri, environment);
+    const moduleExports = await awaitWithCancellation(readModuleExports(path, doc.uri, environment), token);
+    if (!moduleExports) return null;
     if (moduleExports.moduleUri) return hoverMarkdown(`**module ${span}**\n\nChemin : \`${path}\`\n\nFichier : \`${moduleExports.moduleUri}\``);
     return hoverMarkdown(`**${span}**\n\nModule indisponible : le fichier correspondant n’a pas été trouvé dans les racines configurées.`);
   }
-  return provideHover(doc, position, imports.symbols);
+  return provideHoverFallback(doc, position);
+}
+
+function awaitWithCancellation<T>(promise: Promise<T>, token?: CancellationToken): Promise<T | undefined> {
+  if (!token) return promise;
+  if (token.isCancellationRequested) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    let settled = false;
+    const subscription: { current?: { dispose(): void } } = {};
+    const finish = (value: T | undefined): void => {
+      if (settled) return;
+      settled = true;
+      subscription.current?.dispose();
+      resolve(token.isCancellationRequested ? undefined : value);
+    };
+    subscription.current = token.onCancellationRequested(() => finish(undefined));
+    if (settled) subscription.current?.dispose();
+    if (token.isCancellationRequested) {
+      finish(undefined);
+      return;
+    }
+    void promise.then(finish, () => finish(undefined));
+  });
 }
 
 function compilerHoverAt(
@@ -320,15 +415,15 @@ function hoverForImportedSymbol(
   return hoverMarkdown(sections.join("\n\n"));
 }
 
-async function importedHoverTarget(
+function importedHoverTarget(
   doc: TextDocument,
   environment: CompletionEnvironment,
   symbol: CompilerSemanticSymbol,
-): Promise<ImportedCompletionSymbol | undefined> {
+  importedSymbols: readonly ImportedCompletionSymbol[],
+): ImportedCompletionSymbol | undefined {
   const compilerPath = canonicalSemanticPath(symbol.location?.path, doc, environment);
   if (!compilerPath) return undefined;
-  const imported = await importedCompletionModel(doc, environment);
-  const matches = imported.symbols.filter((candidate) => {
+  const matches = importedSymbols.filter((candidate) => {
     if (!candidate.procedure || candidate.name !== symbol.name || !candidate.location) return false;
     try {
       return canonicalPath(fileURLToPath(candidate.location.uri)) === compilerPath;

@@ -351,13 +351,15 @@ class DiagnosticsTreeDataProvider implements vscode.TreeDataProvider<TreeNode>, 
   }
 }
 
-export function registerDiagnosticsView(context: vscode.ExtensionContext): DiagnosticsView {
+export function registerDiagnosticsView(context: vscode.ExtensionContext, options: { tree?: boolean } = {}): DiagnosticsView {
   const provider = new DiagnosticsTreeDataProvider();
   let tree: vscode.TreeView<TreeNode> | undefined;
-  try {
-    tree = vscode.window.createTreeView<TreeNode>("vitteDiagnostics", { treeDataProvider: provider });
-  } catch {
-    // Keep diagnostics commands available if VS Code cannot create the contributed view.
+  if (options.tree !== false) {
+    try {
+      tree = vscode.window.createTreeView<TreeNode>("vitteDiagnostics", { treeDataProvider: provider });
+    } catch {
+      // Keep diagnostics commands available if VS Code cannot create the contributed view.
+    }
   }
 
   const updateMessage = () => {
@@ -367,6 +369,7 @@ export function registerDiagnosticsView(context: vscode.ExtensionContext): Diagn
   };
 
   const refresh = () => {
+    if (!tree) return;
     provider.refresh();
     updateMessage();
   };
@@ -375,16 +378,27 @@ export function registerDiagnosticsView(context: vscode.ExtensionContext): Diagn
     provider.refreshDebounced();
   };
 
-  context.subscriptions.push(provider.onDidChangeTreeData(updateMessage));
-  refresh();
+  context.subscriptions.push(provider);
+  if (tree) {
+    context.subscriptions.push(
+      provider.onDidChangeTreeData(updateMessage),
+      vscode.languages.onDidChangeDiagnostics(refreshDebounced),
+      vscode.workspace.onDidCloseTextDocument(refreshDebounced),
+      vscode.workspace.onDidOpenTextDocument(refreshDebounced),
+      vscode.workspace.onDidSaveTextDocument(refreshDebounced),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (!e.affectsConfiguration("vitte.diagnostics") && !e.affectsConfiguration("vitte.lang")) return;
+        refresh();
+      }),
+    );
+    refresh();
+  }
 
   context.subscriptions.push(
-    provider,
-    vscode.languages.onDidChangeDiagnostics(refreshDebounced),
-    vscode.workspace.onDidCloseTextDocument(refreshDebounced),
-    vscode.workspace.onDidOpenTextDocument(refreshDebounced),
-    vscode.workspace.onDidSaveTextDocument(refreshDebounced),
-    vscode.commands.registerCommand("vitte.diagnostics.refresh", refresh),
+    vscode.commands.registerCommand("vitte.diagnostics.refresh", async () => {
+      refresh();
+      await vscode.commands.executeCommand("workbench.actions.view.problems");
+    }),
     vscode.commands.registerCommand("vitte.diagnostics.open", async (arg?: unknown) => {
       const entry = toAggregatedDiagnostic(arg);
       if (!entry) return;
@@ -449,16 +463,12 @@ export function registerDiagnosticsView(context: vscode.ExtensionContext): Diagn
       }
       await vscode.env.openExternal(vscode.Uri.parse(docUrl));
     }),
-    vscode.workspace.onDidChangeConfiguration((e) => {
-      if (!e.affectsConfiguration("vitte.diagnostics") && !e.affectsConfiguration("vitte.lang")) return;
-      refresh();
-    }),
   );
   if (tree) {
     context.subscriptions.push(tree);
   }
 
-  vscode.window.onDidChangeActiveTextEditor(refresh, undefined, context.subscriptions);
+  if (tree) vscode.window.onDidChangeActiveTextEditor(refresh, undefined, context.subscriptions);
 
   return { provider, tree, refresh };
 }

@@ -165,6 +165,7 @@ async function main() {
     const commandTitles = new Map(asArray(pkg.contributes?.commands).map((command) => [command.command, command.title]));
     for (const [id, title] of [
       ["vitte.openCommandCenter", "Vitte: Command Center"],
+      ["vitte.project.open", "Vitte: Project"],
       ["vitte.selectRuntime", "Vitte: Select Compiler"],
     ]) {
       if (commandTitles.get(id) !== title) errors.push(`Command "${id}" must retain the title "${title}".`);
@@ -182,8 +183,12 @@ async function main() {
     errors.push('The "vitte-sidebar" Activity Bar view container is missing.');
   }
   const contributedViewIds = new Set(Object.values(pkg.contributes?.views ?? {}).flatMap((views) => asArray(views).map((view) => view.id)));
-  for (const id of ["vitteCommandCenter", "vitteDiagnostics", "vitteTopSyntaxErrors", "vittePackageProblems", "vitteModuleGraph"]) {
+  for (const id of ["vitteProject"]) {
     if (!contributedViewIds.has(id)) errors.push(`The active view "${id}" is not contributed in package.json.`);
+  }
+  const projectSidebarViews = asArray(pkg.contributes?.views?.["vitte-sidebar"]);
+  if (projectSidebarViews.length !== 1 || projectSidebarViews[0]?.id !== "vitteProject" || projectSidebarViews[0]?.type === "webview") {
+    errors.push('The Vitte Activity Bar must expose one native "Project" tree view.');
   }
   const grammarLanguages = new Set(asArray(pkg.contributes?.grammars).map((grammar) => grammar.language));
   const snippetLanguages = new Set(asArray(pkg.contributes?.snippets).map((snippet) => snippet.language));

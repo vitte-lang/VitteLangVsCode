@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { test, before } = require('node:test');
+const { test, before, after } = require('node:test');
 const { TextDocument } = require('vscode-languageserver-textdocument');
 const { CompletionItemKind, Location, Range, SymbolKind } = require('vscode-languageserver/node');
 const { Registry } = require('vscode-textmate');
@@ -38,6 +38,7 @@ const { provideHover, provideHoverWithImports } = require('../server/out/src/sem
 const { provideInlayHints } = require('../server/out/src/inlay');
 const { provideFoldingRanges, provideSelectionRanges } = require('../server/out/src/documentFeatures');
 const { provideDocumentLinks } = require('../server/out/src/documentLinks');
+const { stopPersistentCompilerSessions } = require('../server/out/src/persistentCompiler');
 const { resolveVitteProjectScope, resolveProjectPath } = require('../server/out/src/projectScope');
 const { isCapabilityAdvertised } = require('../server/out/src/intellisenseCapabilities');
 const root = path.resolve(__dirname, '..');
@@ -65,6 +66,10 @@ const nativeSemanticQueryAvailable = (() => {
   }
 })();
 const doc = (text) => TextDocument.create('file:///vitte-editor-test.vit', 'vit', 1, text);
+
+after(async () => {
+  await stopPersistentCompilerSessions();
+});
 
 test('multi-root LSP project scopes select the containing folder and its own CLI config', (t) => {
   const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'vitte-project-scope-'));
@@ -730,15 +735,15 @@ test('versioned capability matrix records evidence and gates advertised behavior
     bytes: matrix.runtimeControls.limits.workspaceScanBytes,
     fileBytes: matrix.runtimeControls.limits.workspaceScanFileBytes,
     milliseconds: matrix.runtimeControls.limits.workspaceScanMilliseconds,
-  }, { files: 4096, bytes: 256 * 1024 * 1024, fileBytes: 8 * 1024 * 1024, milliseconds: 10000 });
+  }, { files: 100000, bytes: 256 * 1024 * 1024, fileBytes: 8 * 1024 * 1024, milliseconds: 10000 });
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const configProperties = manifest.contributes.configuration.properties;
-  assert.equal(configProperties['vitte.workspaceScan.maxFiles'].default, 4096);
+  assert.equal(configProperties['vitte.workspaceScan.maxFiles'].default, 100000);
   assert.equal(configProperties['vitte.workspaceScan.maxFiles'].maximum, 100000);
   assert.equal(configProperties['vitte.workspaceScan.maxFileSizeMB'].default, 8);
   assert.equal(configProperties['vitte.workspaceScan.maxTotalSizeMB'].default, 256);
   assert.equal(configProperties['vitte.workspaceScan.maxDurationMs'].default, 10000);
-  assert.equal(configProperties['vitte.workspaceScan.maxDirectories'].default, 16384);
+  assert.equal(configProperties['vitte.workspaceScan.maxDirectories'].default, 250000);
   for (const feature of matrix.editorFeatures) {
     assert.ok(feature.id && feature.label && feature.status && feature.description, JSON.stringify(feature));
     if (feature.advertised) {
@@ -757,6 +762,10 @@ test('versioned capability matrix records evidence and gates advertised behavior
   for (const group of [matrix.compilerFrontends, matrix.cliCommands, matrix.platforms]) {
     for (const entry of group) assert.ok(entry.evidence?.length, `${entry.id} has no evidence`);
   }
+  const compilerSemanticApi = matrix.compilerFrontends.find(feature => feature.id === 'editor-semantic-api');
+  assert.equal(compilerSemanticApi.status, 'partial', 'snapshot-backed persistent LSP requests are implemented');
+  assert.match(compilerSemanticApi.description, /persistent stdio server/i);
+  assert.match(compilerSemanticApi.limitation, /complete compiler semantic pass/i);
   assert.ok(matrix.followUps.length > 0);
   assert.ok(matrix.followUps.every(item => item.status === 'planned' && /^CAP-[A-Z]+-\d+$/.test(item.id)));
   assert.equal(matrix.versions.compilerEvidence, '1.0_12.2026_4');
@@ -868,12 +877,39 @@ test('bundled server serves editor features, navigation and workspace symbols ov
   const workspace = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'vitte-lsp-workspace-')));
   const workspaceUri = require('node:url').pathToFileURL(workspace).toString();
   fs.writeFileSync(path.join(workspace, 'workspace-indexed.vit'), 'proc workspaceOnly()\n    return\n');
-  const child = spawn(process.execPath, [path.join(root, 'server/out/src/server.js'), '--stdio'], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
+  const serverEnvironment = { ...process.env };
+  if (nativeSemanticCompiler) {
+    serverEnvironment.PATH = `${path.dirname(nativeSemanticCompiler)}${path.delimiter}${serverEnvironment.PATH ?? ''}`;
+  }
+  const child = spawn(process.execPath, [path.join(root, 'server/out/src/server.js'), '--stdio'], { cwd: root, env: serverEnvironment, stdio: ['pipe', 'pipe', 'pipe'] });
   const connection = createMessageConnection(new StreamMessageReader(child.stdout), new StreamMessageWriter(child.stdin));
+  let shutdownSent = false;
+  let exitSent = false;
   connection.onRequest('client/registerCapability', () => undefined);
   connection.onRequest('client/unregisterCapability', () => undefined);
   connection.onRequest('window/workDoneProgress/create', () => undefined);
-  t.after(() => { connection.dispose(); child.kill(); });
+  t.after(async () => {
+    if (!shutdownSent) {
+      try {
+        await Promise.race([
+          connection.sendRequest('shutdown'),
+          new Promise(resolve => setTimeout(resolve, 1500)),
+        ]);
+      } catch { /* The failed request may already have closed the server. */ }
+    }
+    if (!exitSent) {
+      try { connection.sendNotification('exit'); } catch { /* Shutdown is best effort after an assertion failure. */ }
+    }
+    connection.dispose();
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 1500))]);
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill();
+        await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 1000))]);
+      }
+    }
+  });
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
   child.stderr.resume();
   connection.listen();
@@ -900,7 +936,13 @@ test('bundled server serves editor features, navigation and workspace symbols ov
   const text = 'proc editorTarget(value: i32) -> i32\n    return value\nproc main()\n    ret';
   await connection.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: 'vit', version: 1, text } });
   const completions = await connection.sendRequest('textDocument/completion', { textDocument: { uri }, position: { line: 3, character: 7 } });
-  assert.ok((Array.isArray(completions) ? completions : completions.items).some(item => item.label === 'return'));
+  assert.ok((Array.isArray(completions) ? completions : completions.items).some(item => item.label === 'return'),
+    `incomplete return keyword was not offered: ${JSON.stringify(completions)}`);
+  const validText = 'proc editorTarget(value: i32) -> i32\n    return value\nproc main()\n    return';
+  await connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri, version: 2 },
+    contentChanges: [{ text: validText }],
+  });
   const tokens = await connection.sendRequest('textDocument/semanticTokens/full', { textDocument: { uri } });
   assert.ok(tokens.data.length > 0);
   const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } });
@@ -989,5 +1031,7 @@ test('bundled server serves editor features, navigation and workspace symbols ov
   });
   assert.ok(selection[0]?.parent, 'selection ranges include enclosing syntax scopes');
   await connection.sendRequest('shutdown');
+  shutdownSent = true;
   await connection.sendNotification('exit');
+  exitSent = true;
 });

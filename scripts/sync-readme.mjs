@@ -62,9 +62,10 @@ const commandDescriptions = {
   "vitte.showServerLog": "Open the Vitte Language Server output channel.",
   "vitte.showServerMetrics": "Display request, latency, and resource metrics reported by the language server.",
   "vitte.showCapabilities": "Display the versioned feature, compiler, and platform evidence matrix.",
-  "vitte.metrics.refresh": "Refresh the extension metrics view.",
   "vitte.showCommandMenu": "Open the curated Vitte command picker.",
-  "vitte.openCommandCenter": "Focus the Vitte Command Center view container.",
+  "vitte.openCommandCenter": "Compatibility alias that focuses the native Vitte Project view.",
+  "vitte.project.open": "Open the native Vitte Project tree with server/compiler status and lazy source browsing.",
+  "vitte.project.refresh": "Refresh the native Project tree after workspace files or toolchain settings change.",
   "vitte.suggestions.loadNextPage": "Ask the language server for the next page of completion candidates in the focused editor.",
   "vitte.inline.nextSuggestion": "Cycle the experimental inline suggestion for the active Vitte source position.",
   "vitte.inline.nextEdit": "Request another experimental inline edit for the active Vitte document.",
@@ -87,10 +88,7 @@ const commandDescriptions = {
   "vitte.organizeImports": "Request compiler-backed unused-import removal and safe import sorting when metadata is available.",
   "vitte.fixAll": "Apply compatible, non-overlapping safe fixes returned by registered code-action providers.",
   "vitte.renameSymbol": "Preview and apply a source rename when the provider can validate the affected references.",
-  "vitte.applyEditSample": "Run a development sample that applies an editor text edit.",
-  "vitte.progressSample": "Run a development sample that displays VS Code progress UI.",
-  "vitte.showInfo": "Show the extension’s informational sample message.",
-  "vitte.diagnostics.refresh": "Refresh compiler diagnostics for the active Vitte document.",
+  "vitte.diagnostics.refresh": "Open VS Code's built-in Problems panel and refresh Vitte diagnostic navigation.",
   "vitte.diagnostics.refreshHelpCache": "Clear cached diagnostic explanations and request them again when needed.",
   "vitte.diagnostics.exportSnapshot": "Export a local JSON snapshot of workspace diagnostics and their summaries.",
   "vitte.diagnostics.exportExplainBundle": "Export diagnostic explanation data for local troubleshooting.",
@@ -99,10 +97,6 @@ const commandDescriptions = {
   "vitte.diagnostics.copyExplainCommand": "Copy the CLI command for explaining a selected diagnostic code.",
   "vitte.diagnostics.openDoc": "Open the documentation target associated with a diagnostic.",
   "vitte.diagnostics.goToFirstErrorInFile": "Move the active editor to its first error diagnostic.",
-  "vitte.topSyntaxErrors.refresh": "Refresh the Top Syntax Errors view from current diagnostics.",
-  "vitte.topSyntaxErrors.setCodeFilter": "Set a diagnostic-code filter for the Top Syntax Errors view.",
-  "vitte.topSyntaxErrors.clearCodeFilter": "Clear the diagnostic-code filter from the Top Syntax Errors view.",
-  "vitte.modules.refresh": "Refresh the Vitte source structure view.",
   "vitte.openPlayground": "Open the extension’s local Vitte playground webview.",
   "vitte.debugActivationStatus": "Show extension and language-server activation details for troubleshooting.",
   "vitte.detectToolchain": "Discover compiler, formatter, and language-server executables for the active workspace folder.",
@@ -123,8 +117,6 @@ const commandDescriptions = {
   "vitte.telemetry.toggle": "Enable or disable optional local telemetry.",
   "vitte.metrics.reset": "Reset extension-local metrics counters.",
   "vitte.pingServer": "Send a health request to the active language server.",
-  "vitte.offline.openLog": "Open the language-server startup and offline diagnostic log.",
-  "vitte.offline.refresh": "Refresh the Vitte offline-status view.",
   "vitte.offline.copyReport": "Copy the sanitized offline status report to the clipboard.",
   "vitte.offline.explain": "Explain why language-server services are offline and show recovery actions.",
   "vitte.goOffline": "Stop language-server startup and switch the extension to offline mode.",
@@ -134,16 +126,10 @@ const commandDescriptions = {
   "vitte.newPackage": "Create a Vitte package scaffold in the selected workspace.",
   "vitte.generateWorkspaceConfig": "Generate VS Code workspace settings and tasks without replacing the Vitte project manifest.",
   "vitte.doctor": "Inspect local toolchain and project setup and report actionable checks.",
-  "vitte.packageProblems.refresh": "Refresh the package-problems view from current workspace diagnostics.",
-  "vitte.packageProblems.open": "Open a selected package-problem source location.",
-  "vitte.moduleGraph.refresh": "Rebuild the Vitte import/module graph for the current project scope.",
-  "vitte.moduleGraph.openModule": "Open a source module selected in the module graph.",
   "vitte.benchExtensionCi": "Measure extension-host completion, hover, definition, activation, and memory for a local fixture or open document.",
   "vitte.doctor.runTool": "Run a selected configured Vitte diagnostic tool.",
-  "vitte.fixCategoryPreview": "Preview fixes for one selected diagnostic category without applying an unreviewed bulk edit.",
   "vitte.exportPerfSession": "Export a local extension performance report for inspection.",
   "vitte.observability.export": "Export local extension lifecycle, diagnostics, and language-server observability data.",
-  "vitte.commandCenter.refresh": "Refresh the Vitte Command Center webview.",
   "vitte.enterprise.strict.apply": "Apply the optional enterprise strict-mode settings to the current workspace.",
   "vitte.enterprise.publishGate": "Run the local enterprise publication policy checks.",
   "vitte.perf.baseline.update": "Update the configured local extension performance baseline.",
@@ -158,7 +144,7 @@ const commandDescriptions = {
   "vitte.crashForensics.bundle": "Create a local diagnostic bundle for crash investigation; review it for source and path data before sharing.",
   "vitte.selectRuntime": "Select the Vitte compiler executable for the active workspace folder.",
   "vitte.clearRuntimeCache": "Clear cached Vitte toolchain discovery results.",
-  "vitte.openInstallationGuide": "Open the installation guide for this host; Linux opens the overview because public APT distribution is not yet available.",
+  "vitte.openInstallationGuide": "Choose the installation guide for this host or select an already installed Vitte compiler.",
   "vitte.searchOnlineDocs": "Search and open the official online Vitte installation guides.",
   "vitte.searchOfflineDocs": "Search the versioned installation guides bundled with the extension for offline use.",
 };
@@ -171,6 +157,7 @@ function availability(command) {
     notes.push(when
       .replaceAll("workspaceFolderCount > 0", "an open workspace")
       .replaceAll("editorTextFocus", "a focused editor")
+      .replaceAll("view == vitteProject", "the Vitte Project view")
       .replaceAll("config.vitte.experimental.commands", "`vitte.experimental.commands = true`"));
   } else {
     notes.push("Command Palette; action-specific context may be required.");
@@ -187,12 +174,13 @@ function availability(command) {
   return notes.join(" ");
 }
 
-const commandRows = manifest.contributes.commands.map((item) => {
+const visibleCommands = manifest.contributes.commands.filter((item) => commandPalette.get(item.command) !== "false");
+const commandRows = visibleCommands.map((item) => {
   const summary = item.title.replace(/^Vitte(?: Debug)?:\s*/, "");
   const description = commandDescriptions[item.command] ?? `${summary}.`;
   return `| \`${cell(item.command)}\` | ${cell(item.title)} | ${cell(description)} | ${cell(availability(item))} |`;
 }).join("\n");
-const undocumentedCommands = manifest.contributes.commands.map((item) => item.command).filter((id) => !commandDescriptions[id]);
+const undocumentedCommands = visibleCommands.map((item) => item.command).filter((id) => !commandDescriptions[id]);
 if (undocumentedCommands.length > 0) {
   throw new Error(`Add an explicit README description for contributed command(s): ${undocumentedCommands.join(", ")}`);
 }

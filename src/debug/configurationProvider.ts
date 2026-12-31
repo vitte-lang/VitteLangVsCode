@@ -12,6 +12,7 @@ interface VitteDebugSettings {
   adapterTransport?: 'stdio' | 'tcp';
   args?: string[];
   compilerArgs?: string[];
+  debugInfo?: 'lines' | 'full';
   target?: string;
   cwd?: string;
   host?: string;
@@ -221,6 +222,12 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
       : project.debug?.nativeBackend
         ?? settings.get<boolean>('debug.nativeBackend', false);
     const nativeBackend = request === 'launch' && configuredNativeBackend;
+    const configuredDebugInfo = configRecord.debugInfo ?? project.debug?.debugInfo;
+    if (configuredDebugInfo !== undefined
+      && configuredDebugInfo !== 'lines' && configuredDebugInfo !== 'full') {
+      void vscode.window.showErrorMessage('Vitte debugInfo must be "lines" or "full".');
+      return undefined;
+    }
     const explicitAdapter = typeof configRecord.adapter === 'string' && configRecord.adapter.trim().length > 0
       ? configRecord.adapter
       : undefined;
@@ -242,6 +249,7 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
         : request === 'attach' ? 'Vitte: Attach' : 'Vitte: Launch',
       adapter,
       nativeBackend,
+      debugInfo: configuredDebugInfo ?? 'lines',
       adapterTransport: configuredTransport,
       adapterArgs: coerceArgs(configRecord.adapterArgs)
         ?? coerceArgs(project.debug?.adapterArgs)

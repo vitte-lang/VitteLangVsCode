@@ -4,11 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type { CompilerDiagnostic } from "../../utils/compilerDiagnostics";
 import { AiInlinePipeline } from "../../utils/aiInlinePipeline";
-import { diagnosticsDirectoryForUri, summarizeDiagnosticsByDirectory } from "../../utils/diagnostics";
-import { isCommandCenterCommand, renderCommandCenterHtml } from "../../providers/commandCenterView";
-import { renderModuleGraphHtml } from "../../providers/moduleGraphView";
 import { renderPlaygroundHtml } from "../../providers/playgroundPanel";
-import { renderSuggestionsHtml } from "../../providers/suggestionsView";
 import { INSTALLATION_DOCS, OFFLINE_DOCS_VERSION } from "../../commands/documentation";
 
 const EXTENSION_ID = "vitte-lang.vitte-lang";
@@ -99,51 +95,7 @@ suite("Vitte extension", () => {
     assert.equal(testApi.capabilities.compilerSuggestionsTestHook, true);
   });
 
-  test("Webviews expose keyboard, screen-reader, and high-contrast semantics", () => {
-    const commandCenter = renderCommandCenterHtml(
-      { errors: 1, warnings: 2, info: 0, hints: 0 },
-      [{ dir: "src/été <core>", errors: 1, warnings: 2 }],
-      [{ name: "module.vit", averageMs: 2.5 }],
-    );
-    assert.match(commandCenter, /<main aria-labelledby=/);
-    assert.match(commandCenter, /role="status" aria-live="polite"/);
-    assert.match(commandCenter, /<button type="button"/);
-    assert.match(commandCenter, /:focus-visible/);
-    assert.match(commandCenter, /forced-colors:active/);
-    assert.ok(commandCenter.includes("src/été &lt;core&gt;"), "Workspace paths must be safely rendered as text.");
-    assert.match(commandCenter, /default-src 'none'/, "The Command Center webview must restrict resource loading.");
-    const installCommandCenter = renderCommandCenterHtml(
-      { errors: 0, warnings: 0, info: 0, hints: 0 },
-      [],
-      [],
-      true,
-    );
-    assert.match(installCommandCenter, /No Vitte compiler detected/);
-    assert.match(installCommandCenter, /data-cmd="vitte\.openInstallationGuide"/);
-    const commandCenterNonce = /script-src 'nonce-([^']+)'/.exec(commandCenter);
-    assert.ok(commandCenterNonce, "The Command Center script must use a CSP nonce.");
-    assert.ok(commandCenter.includes(`<script nonce="${commandCenterNonce[1]}">`));
-    assert.ok(commandCenter.includes(`<style nonce="${commandCenterNonce[1]}">`));
-    assert.equal(isCommandCenterCommand("vitte.doctor"), true);
-    assert.equal(isCommandCenterCommand("vitte.searchOnlineDocs"), true);
-    assert.equal(isCommandCenterCommand("vitte.searchOfflineDocs"), true);
-    assert.equal(isCommandCenterCommand("workbench.action.reloadWindow"), false, "Webview messages must not invoke arbitrary VS Code commands.");
-
-    const graph = renderModuleGraphHtml({
-      nodes: [{ id: "root/src/été.vit", file: "root/src/été.vit", errors: 2 }],
-      edges: [],
-      focus: "root/src/été.vit",
-    });
-    assert.match(graph, /Browse modules by keyboard/);
-    assert.match(graph, /<summary>/);
-    assert.match(graph, /aria-label="Modules in this workspace"/);
-    assert.match(graph, /data-open-module/);
-    assert.match(graph, /aria-live="polite"/);
-    assert.match(graph, /forced-colors:active/);
-    assert.match(graph, /const MAX_GRAPH_NODES = 180;/, "Large workspaces must keep the graph layout bounded.");
-    assert.match(graph, /const MAX_GRAPH_EDGES = 1800;/, "Large workspaces must keep graph edge rendering bounded.");
-    assert.match(graph, /narrow the path filter to see more/, "The graph must explain when its visible node set is capped.");
-
+  test("Playground webview exposes accessible keyboard and high-contrast semantics", () => {
     const playground = renderPlaygroundHtml("proc main()", "test-nonce", "vscode-resource:");
     assert.match(playground, /<label for="code">/);
     assert.match(playground, /aria-describedby="playground-help"/);
@@ -151,19 +103,12 @@ suite("Vitte extension", () => {
     assert.match(playground, /:focus-visible/);
     assert.match(playground, /forced-colors:active/);
 
-    const converter = renderSuggestionsHtml({ cInput: "", outputVitte: "proc main()", history: [], cFlavor: "cpp" }, "Converter");
-    assert.match(converter, /<label for="c-input">/);
-    assert.match(converter, /<label for="c-flavor">/);
-    assert.match(converter, /aria-labelledby="output-title" aria-live="polite"/);
-    assert.match(converter, /aria-label="Conversion history"/);
-    assert.match(converter, /:focus-visible/);
-    assert.match(converter, /forced-colors:active/);
   });
 
   test("Cloud suggestion redacts secrets from both cursor and RAG request fields", async () => {
     const secret = "ghp_1234567890abcdefghijklmnopqrstuv";
     const document = await vscode.workspace.openTextDocument({
-      language: "vit",
+      language: "plaintext",
       content: `mut credential: String = "${secret}"`,
     });
     let payload: { left?: string; context?: string } | undefined;
@@ -224,8 +169,6 @@ suite("Vitte extension", () => {
       "vitte.diagnostics.exportExplainBundle",
       "vitte.diagnostics.openDoc",
       "vitte.diagnostics.goToFirstErrorInFile",
-      "vitte.topSyntaxErrors.setCodeFilter",
-      "vitte.topSyntaxErrors.clearCodeFilter",
       "vitte.codelens.openRefs",
       "vitte.openInstallationGuide",
       "vitte.searchOnlineDocs",
@@ -256,13 +199,8 @@ suite("Vitte extension", () => {
   test("Smoke E2E: commandes critiques exécutables sans crash", async () => {
     const critical = [
       "vitte.openCommandCenter",
-      "vitte.moduleGraph.refresh",
-      "vitte.commandCenter.refresh",
-      "vitte.packageProblems.refresh",
-      "vitte.offline.refresh",
       "vitte.offline.copyReport",
       "vitte.diagnostics.refresh",
-      "vitte.topSyntaxErrors.refresh",
     ];
 
     const available = await getRegisteredCommands();
@@ -276,64 +214,21 @@ suite("Vitte extension", () => {
     }
   });
 
-  test("Package Problems opens a diagnostic from its workspace-qualified group", async () => {
-    const workspace = vscode.workspace.workspaceFolders?.[0];
-    assert.ok(workspace, "Le test exige un workspace VS Code");
-    const dir = `.vitte-sidebar-test-${Date.now().toString(36)}`;
-    const testDir = path.join(workspace.uri.fsPath, dir);
-    const filePath = path.join(testDir, "problem.vit");
-    fs.mkdirSync(testDir, { recursive: true });
-    fs.writeFileSync(filePath, "proc main()\n    return\n", "utf8");
-    const uri = vscode.Uri.file(filePath);
-    const collection = vscode.languages.createDiagnosticCollection("vitte-sidebar-test");
-    const diagnostic = new vscode.Diagnostic(
-      new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 4)),
-      "Sidebar package navigation test",
-      vscode.DiagnosticSeverity.Error,
-    );
-    diagnostic.source = "vitte";
-    diagnostic.code = "E0001";
-    collection.set(uri, [diagnostic]);
-
-    try {
-      assert.equal(diagnosticsDirectoryForUri(uri), `${workspace.name}/${dir}`);
-      assert.ok(
-        summarizeDiagnosticsByDirectory().some((summary) => summary.dir === `${workspace.name}/${dir}`),
-        "The Problems by Package summary should contain the test file group.",
-      );
-      await vscode.commands.executeCommand("vitte.packageProblems.refresh");
-      await withTimeout(
-        vscode.commands.executeCommand("vitte.packageProblems.open", `${workspace.name}/${dir}`),
-        4000,
-        "Open package diagnostic",
-      );
-      assert.equal(
-        vscode.window.activeTextEditor?.document.uri.fsPath,
-        filePath,
-        "Selecting a package group should open one of its diagnostics.",
-      );
-    } finally {
-      collection.dispose();
-      if (vscode.window.activeTextEditor?.document.uri.toString() === uri.toString()) {
-        await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
-      }
-      fs.rmSync(testDir, { recursive: true, force: true });
-      await vscode.commands.executeCommand("vitte.packageProblems.refresh");
-    }
-  });
-
-  test("Sidebar diagnostic actions stay available while the language server is offline", () => {
+  test("Diagnostic navigation stays available while the language server is offline", () => {
     const ext = extension;
     assert.ok(ext, "Extension non initialisée");
     const manifest = JSON.parse(fs.readFileSync(path.join(ext.extensionPath, "package.json"), "utf8")) as {
-      contributes?: { menus?: { "view/title"?: { command?: string; when?: string }[] } };
+      contributes?: { menus?: { commandPalette?: { command?: string; when?: string }[] } };
     };
-    const titleActions = manifest.contributes?.menus?.["view/title"] ?? [];
-    const relevant = titleActions.filter((entry) =>
-      entry.command?.startsWith("vitte.diagnostics.") === true ||
-      entry.command?.startsWith("vitte.topSyntaxErrors.") === true,
+    const paletteActions = manifest.contributes?.menus?.commandPalette ?? [];
+    const relevant = paletteActions.filter((entry) =>
+      entry.command === "vitte.diagnostics.refresh" || entry.command === "vitte.diagnostics.goToFirstErrorInFile",
     );
-    assert.ok(relevant.length > 0, "Sidebar diagnostic actions must be contributed.");
+    assert.deepEqual(
+      relevant.map((entry) => entry.command).sort(),
+      ["vitte.diagnostics.goToFirstErrorInFile", "vitte.diagnostics.refresh"],
+      "Diagnostic refresh and navigation must be available from the Command Palette.",
+    );
     assert.ok(
       relevant.every((entry) => !entry.when?.includes("vitte.serverOnline")),
       "Local diagnostic navigation and refresh actions must not disappear when the language server is offline.",
@@ -358,12 +253,19 @@ suite("Vitte extension", () => {
 
   test("LSP E2E: completion, symboles, définition, références et renommage", async function () {
     this.timeout(45000);
-    const workspace = vscode.workspace.workspaceFolders?.[0];
+    const configuredRoot = process.env.VITTE_HOST_TEST_FOLDER;
+    const workspace = configuredRoot
+      ? vscode.workspace.getWorkspaceFolder(vscode.Uri.file(configuredRoot))
+      : vscode.workspace.workspaceFolders?.[0];
     assert.ok(workspace, "Le test d’intégration exige un workspace VS Code");
 
-    const filePath = path.join(
+    const completionPath = path.join(
       workspace.uri.fsPath,
-      `vitte-lsp-capabilities-${Date.now().toString(36)}.vit`,
+      `vitte-lsp-completion-${Date.now().toString(36)}.vit`,
+    );
+    const semanticPath = path.join(
+      workspace.uri.fsPath,
+      `vitte-lsp-semantics-${Date.now().toString(36)}.vit`,
     );
     const source = [
       "proc nested(left: i32, right: i32) -> i32",
@@ -378,15 +280,17 @@ suite("Vitte extension", () => {
       "pro",
     ].join("\n");
 
-    fs.writeFileSync(filePath, source, "utf8");
+    fs.writeFileSync(completionPath, source, "utf8");
+    const semanticSource = source.split("\n").slice(0, -1).join("\n");
+    fs.writeFileSync(semanticPath, semanticSource, "utf8");
     try {
-      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
-      await vscode.window.showTextDocument(document, { preview: false });
+      const completionDocument = await vscode.workspace.openTextDocument(vscode.Uri.file(completionPath));
+      await vscode.window.showTextDocument(completionDocument, { preview: false });
 
       const completion = await withTimeout(
         vscode.commands.executeCommand<vscode.CompletionList>(
           "vscode.executeCompletionItemProvider",
-          document.uri,
+          completionDocument.uri,
           new vscode.Position(9, 3),
         ),
         8000,
@@ -396,6 +300,24 @@ suite("Vitte extension", () => {
         completion?.items.some((item) => item.label === "proc"),
         "La complétion du mot-clé proc doit être disponible",
       );
+      await withTimeout(
+        vscode.commands.executeCommand("workbench.action.closeActiveEditor"),
+        3000,
+        "close completion fixture editor",
+      );
+
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(semanticPath));
+      await vscode.window.showTextDocument(document, { preview: false });
+
+      let symbols: vscode.DocumentSymbol[] | undefined;
+      await waitUntil(async () => {
+        symbols = await withTimeout(
+          vscode.commands.executeCommand<vscode.DocumentSymbol[]>("vscode.executeDocumentSymbolProvider", document.uri),
+          8000,
+          "Vitte document symbols",
+        );
+        return symbols?.some((symbol) => symbol.name === "vitteEditorTarget") ?? false;
+      }, 8000, 100, "the compiler's document symbols");
 
       const callLine = source.split("\n")[7] ?? "";
       let signatureHelp: vscode.SignatureHelp | undefined;
@@ -426,7 +348,7 @@ suite("Vitte extension", () => {
           vscode.commands.executeCommand<vscode.SignatureHelp>(
             "vscode.executeSignatureHelpProvider",
             document.uri,
-              new vscode.Position(7, callLine.indexOf("nested(") + "nested(1, ".length),
+            new vscode.Position(7, callLine.indexOf("nested(") + "nested(1, ".length),
           ),
           8000,
           "Vitte nested-call signature help",
@@ -436,14 +358,6 @@ suite("Vitte extension", () => {
       assert.equal(nestedSignatureHelp?.activeParameter, 1);
       assert.match(nestedSignatureHelp?.signatures[0]?.label ?? "", /nested\(left: i32, right: i32\) -> i32/);
 
-      const symbols = await withTimeout(
-        vscode.commands.executeCommand<vscode.DocumentSymbol[]>(
-          "vscode.executeDocumentSymbolProvider",
-          document.uri,
-        ),
-        8000,
-        "Vitte document symbols",
-      );
       const flattenSymbols = (items: readonly vscode.DocumentSymbol[]): vscode.DocumentSymbol[] =>
         items.flatMap((symbol) => [symbol, ...flattenSymbols(symbol.children)]);
       const allSymbols = flattenSymbols(symbols ?? []);
@@ -539,7 +453,8 @@ suite("Vitte extension", () => {
           "close LSP test editor",
         );
       } finally {
-        fs.unlinkSync(filePath);
+        fs.unlinkSync(completionPath);
+        fs.unlinkSync(semanticPath);
       }
     }
   });

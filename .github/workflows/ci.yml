@@ -29,11 +29,11 @@ jobs:
           ref: main
           path: vitte-source
 
-      - name: Install validated QBE for compiler integration tests
+      - name: Install LLVM for compiler integration tests
         run: sudo bash vitte-source/installer/linux/dependencies.sh --install --prefix "$RUNNER_TEMP/vitte-dependencies" --yes
 
-      - name: Select validated QBE
-        run: echo "QBE=$(command -v qbe)" >> "$GITHUB_ENV"
+      - name: Select validated LLVM toolchain
+        run: echo "LLVM_CONFIG=$(python3 vitte-source/scripts/llvm_toolchain.py --select)" >> "$GITHUB_ENV"
 
       - name: Build compiler and formatter used by alignment tests
         run: |

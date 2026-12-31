@@ -23,22 +23,26 @@ export interface TestDiscovery {
 
 export function parseTestDiscovery(stdout: string, root: string): TestDiscovery | undefined {
   try {
-    const value = JSON.parse(stdout) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(stdout);
+    if (!isRecord(parsed)) return undefined;
+    const value = parsed;
     if (value.schema !== "vitte.test-discovery" || value.schemaVersion !== 1 || typeof value.root !== "string"
-      || typeof value.complete !== "boolean" || !Array.isArray(value.tests)) return undefined;
+      || typeof value.complete !== "boolean" || !Array.isArray(value.tests) || value.tests.length > 10_000) return undefined;
     const responseRoot = fileUriPath(value.root);
     if (!responseRoot || comparablePath(responseRoot) !== comparablePath(root)) return undefined;
     const tests = value.tests.filter((candidate): candidate is TestDescriptor => {
-      if (!candidate || typeof candidate !== "object") return false;
-      const item = candidate as Record<string, unknown>;
-      const location = item.location as Record<string, unknown> | undefined;
-      return typeof item.id === "string" && item.id.length > 0
-        && typeof item.name === "string" && item.name.length > 0
+      if (!isRecord(candidate)) return false;
+      const item = candidate;
+      const location = isRecord(item.location) ? item.location : undefined;
+      return typeof item.id === "string" && item.id.length > 0 && item.id.length <= 4096
+        && typeof item.name === "string" && item.name.length > 0 && item.name.length <= 4096
         && typeof item.uri === "string"
         && (item.fileId === undefined || typeof item.fileId === "string")
         && (item.entry === undefined || typeof item.entry === "string")
         && Boolean(location) && typeof location?.uri === "string"
-        && Number.isInteger(location?.line) && Number.isInteger(location?.character)
+        && Number.isSafeInteger(location?.line) && (location?.line as number) >= 0
+        && Number.isSafeInteger(location?.character) && (location?.character as number) >= 0
+        && (location?.line as number) <= 1_000_000 && (location?.character as number) <= 1_000_000
         && location?.uri === item.uri;
     });
     if (tests.length !== value.tests.length) return undefined;
@@ -46,6 +50,10 @@ export function parseTestDiscovery(stdout: string, root: string): TestDiscovery 
   } catch {
     return undefined;
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function testDescriptorSourcePath(root: string, descriptor: TestDescriptor): string | undefined {

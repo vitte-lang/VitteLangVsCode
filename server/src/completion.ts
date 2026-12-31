@@ -20,7 +20,7 @@ import {
   PRIMITIVE_TYPES,
 } from "./languageFacts.js";
 import { parseCompletionModel, type ProcedureSymbol, type TypeSymbol } from "./completionModel.js";
-import { compilerMembersForBinding, compilerMembersForType, readCompilerSemanticQuery, readCompilerSemanticSnapshot, sanitizeMemberCompletionSource } from "./compilerSemantic.js";
+import { compilerMembersForBinding, compilerMembersForType, readCompilerSemanticQuery, readCompilerSemanticSnapshot, requestPersistentCompiler, sanitizeMemberCompletionSource } from "./compilerSemantic.js";
 import { COMPILER_BUILTINS } from "./callableFacts.js";
 import { getKeywordDocumentation, keywordDocumentationMarkdown } from "./keywordDocs.js";
 import {
@@ -118,6 +118,28 @@ export async function provideCompletions(
     }));
   }
 
+  const persistent = await requestPersistentCompiler<CompletionItem[] | { items: CompletionItem[] } | null>(
+    doc,
+    environment,
+    "textDocument/completion",
+    { textDocument: { uri: doc.uri }, position },
+    token,
+  );
+  if (persistent) {
+    if (token?.isCancellationRequested) return [];
+    if (persistent.status === "ready") {
+      const value = persistent.value;
+      const items = Array.isArray(value) ? value : value?.items ?? [];
+      if (items.length > 0) return items.slice(0, completionSettings.maxItems);
+    }
+    // An incomplete document can have no checked completion result yet. Keep
+    // the compiler authoritative for semantic items, but still offer lexical
+    // language keywords while the user is finishing a token such as `ret`.
+    if (completionSite(getLinePrefix(doc, position)).context === "code") {
+      return keywordOnlyFallback(doc, position);
+    }
+  }
+
   const linePrefix = getLinePrefix(doc, position);
   const site = completionSite(linePrefix);
   const model = parseCompletionModel(doc, offset);
@@ -145,7 +167,7 @@ export async function provideCompletions(
         );
         if (!compilerResolved && binding && !token?.isCancellationRequested) {
           const declarationPosition = doc.positionAt(binding.start);
-          const snapshot = await readCompilerSemanticSnapshot(doc, environment, sanitizedSource);
+          const snapshot = await readCompilerSemanticSnapshot(doc, environment, sanitizedSource, token);
           compilerResolved = compilerMembersForBinding(snapshot, binding.name, declarationPosition.line, indexedReceiver);
         }
       }
@@ -339,6 +361,29 @@ function completionSite(linePrefix: string): CompletionSite {
   if (member?.[1]) return { context: "member", receiver: member[1] };
   if (isTypePosition(linePrefix)) return { context: "type" };
   return { context: "code" };
+}
+
+function keywordOnlyFallback(doc: TextDocument, position: Position): CompletionItem[] {
+  const text = doc.getText();
+  if (lexicalContextAt(text, doc.offsetAt(position)) !== "code") return [];
+  if (completionSite(getLinePrefix(doc, position)).context !== "code") return [];
+  const current = currentToken(doc, position);
+  return KEYWORDS
+    .filter((keyword) => fuzzyScore(keyword, current.token) > 0)
+    .map((keyword) => {
+      const keywordDoc = getKeywordDocumentation(keyword);
+      return {
+        label: keyword,
+        kind: CompletionItemKind.Keyword,
+        detail: keywordDoc?.summary ?? "Mot-clé du langage",
+        documentation: md(keywordDocumentationMarkdown(keyword) ?? "Mot-clé Vitte " + keyword + "."),
+        sortText: tier(0, keyword),
+        filterText: keyword,
+        textEdit: edit(current.range, keyword),
+        commitCharacters: SAFE_COMMIT_CHARS,
+      };
+    })
+    .slice(0, completionSettings.maxItems);
 }
 
 function largeFileCompletions(token: string, range: Range, typePosition: boolean): CompletionItem[] {

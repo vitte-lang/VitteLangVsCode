@@ -1,7 +1,7 @@
 {
   "schema": "vitte-capabilities@1",
-  "matrixVersion": "1.0.27",
-  "updated": "2026-12-27",
+  "matrixVersion": "1.0.29",
+  "updated": "2026-12-28",
   "versions": {
     "extension": "2.3.11",
     "languageServer": "2.3.11",
@@ -21,11 +21,11 @@
       "status": "partial",
       "advertised": false,
       "provider": "VS Code extension",
-      "description": "The status item reports language-server readiness, active compiler verification and project diagnostics. Native quick picks expose compiler, project and target workflows. Theme colors and static status indicators follow VS Code theme and reduced-motion preferences; no Vitte keybindings override editor shortcuts.",
-      "limitation": "English and French cover the status item, project/compiler/target pickers, module view and diagnostic summaries/views. Other legacy strings, command titles and compiler/server messages may remain untranslated. Automated checks cover webview labels, keyboard-operable controls, visible focus and forced-colors styles; manual screen-reader and host high-contrast validation is still required, so the broader UX capability is not advertised as complete.",
+      "description": "The Activity Bar exposes one native Project TreeView with language-server/compiler status and lazy source-folder browsing. Diagnostics use VS Code's built-in Problems panel; build and run actions remain in the Command Palette and editor/status menus.",
+      "limitation": "English and French cover the status item, project/compiler/target pickers and Project tree labels. Other legacy strings, command titles and compiler/server messages may remain untranslated. Manual keyboard-only, screen-reader and host high-contrast checks are still required, so the broader UX capability is not advertised as complete.",
       "evidence": [
-        "src/test/suite/extension.test.ts: custom webview semantics, keyboard controls, focus styling and forced-colors styling",
-        "test/vsix-smoke/index.js: packaged webview bundle markers and installed multi-root Unicode workspace"
+        "package.json: one native Project TreeView in the Vitte Activity Bar",
+        "src/providers/projectView.ts: on-demand directory reads, bounded folder depth and status items"
       ],
       "followUp": "CAP-UX-001"
     },
@@ -151,13 +151,13 @@
       "advertised": true,
       "setting": "hover",
       "provider": "Vitte language server",
-      "description": "When the selected compiler advertises `--editor-query`, a cursor query supplies resolved identifier and field types, callable signatures, and enclosing call/member/index result types in valid current source. Source-derived declarations, documentation, builtins and unresolved-symbol explanations remain as fallback.",
-      "limitation": "The compiler evidence release 1.0_12.2026_4 provides cursor queries. The compiler performs a full semantic pass per uncached query. Invalid or incomplete documents continue to use source-derived information. Vitte does not currently define overloaded procedures.",
+      "description": "Hover checks known words and source/import declarations first, then reuses a checked compiler document snapshot across cursor positions for resolvable local bindings and members. When a snapshot cannot resolve the current symbol, `--editor-query` can supply checked identifier, field, callable and enclosing expression types. Identical concurrent queries share work, and recent cursor results are cached.",
+      "limitation": "The compiler evidence release 1.0_12.2026_4 provides snapshots and cursor queries. A cache miss still runs a full semantic pass: one snapshot is reused for matching document contents, while each uncached cursor query is position-specific. Invalid or incomplete documents continue to use source-derived information. Vitte does not currently define overloaded procedures.",
       "evidence": [
         "test/language.test.cjs: source hover resolves current procedure, struct, field and binding declarations",
         "test/language.test.cjs: hover explains builtins, keywords and unresolved user symbols",
         "server/src/semantic.ts: hover maps the cursor symbol to its checked declaration and compiler type",
-        "server/src/compilerSemantic.ts and server/src/semantic.ts: hover queries the resolved symbol at the current cursor and cancels obsolete compiler processes"
+        "server/src/compilerSemantic.ts and server/src/semantic.ts: hover reuses document snapshots across positions, coalesces identical cursor queries and cancels obsolete compiler processes"
       ]
     },
     {
@@ -489,15 +489,16 @@
   "compilerFrontends": [
     {
       "id": "native-c-frontend",
-      "label": "Native C frontend and QBE backend",
+      "label": "Native C frontend and LLVM backend",
       "status": "partial",
-      "description": "The current compiler uses its C lexer, parser, semantic checker and QBE backend. Exact syntax is defined by syntax/grammar.ebnf; support remains bounded by the current implementation and tests.",
+      "description": "The native compiler now builds through LLVM. Its C lexer, parser and semantic checker remain the language frontend; LLVM lowering currently covers a scalar and structured-control-flow slice and returns explicit unsupported diagnostics for aggregates and other incomplete areas. Exact syntax is defined by syntax/grammar.ebnf.",
       "evidence": [
         "syntax/grammar.ebnf",
         "src/lex.c",
         "src/parse.c",
         "src/check.c",
-        "src/qbe.c",
+        "src/llvm_backend.c",
+        "src/llvm_driver.c",
         "CLI_SYSTEM.md"
       ]
     },
@@ -514,12 +515,14 @@
     },
     {
       "id": "editor-semantic-api",
-      "label": "Compiler editor semantic query API",
-      "status": "unavailable",
-      "description": "The native compiler server does not expose a general source-symbol, type, overload or workspace-reference query API. The bundled extension server therefore reports its source-derived subset separately.",
+      "label": "Compiler editor semantic API",
+      "status": "partial",
+      "description": "The compiler exposes versioned semantic snapshots and one-position CLI queries. Its persistent stdio server keeps a checked semantic snapshot for each open document revision and serves supported LSP symbol/type requests, including vitte/typeInformation, without re-running analysis for each cursor request. The extension routes supported semantic requests to this persistent session.",
+      "limitation": "A document open or changed revision still runs one complete compiler semantic pass. The server has no general vitte/semanticQuery endpoint, no persistent incremental parser/type-checker state across revisions, and no exhaustive reverse-reference graph for every closed workspace file. The extension uses the one-position CLI query only as a capability-detected compatibility fallback.",
       "evidence": [
-        "LSP_SYSTEM.md: native C language-server capability scope",
-        "server/src/capability-matrix.json: tested source-derived editor features"
+        "server/src/persistentCompiler.ts: one versioned stdio compiler session serves supported semantic requests",
+        "server/src/compilerSemantic.ts: compatibility cursor-query fallback is capability-detected, cached and cancellable",
+        "test/language.test.cjs: bundled server serves editor features, navigation and workspace symbols over stdio LSP"
       ]
     }
   ],
@@ -538,7 +541,7 @@
       "id": "build",
       "label": "vitte build",
       "status": "partial",
-      "description": "Builds source programs through the QBE and host C toolchain. Debug output is selected with -g1; --output selects one executable path.",
+      "description": "Builds source programs through LLVM object generation and the host C linker. Debug output is selected with -g1; --output selects one executable path. The current LLVM lowering slice does not yet cover the full language and runtime.",
       "evidence": [
         "CLI_SYSTEM.md: build options",
         "test/project.test.cjs: new project config and source pass the actual Vitte compiler"
@@ -641,7 +644,7 @@
       "id": "emit-ir",
       "label": "vitte emit-ir",
       "status": "partial",
-      "description": "Emits QBE intermediate representation for supported programs and targets.",
+      "description": "Emits verified LLVM IR for programs accepted by the current backend lowering slice; --emit-ir remains a compatibility alias.",
       "evidence": [
         "CLI_SYSTEM.md: emit-ir command"
       ]
@@ -786,20 +789,20 @@
   ],
   "runtimeControls": {
     "status": "partial",
-    "description": "The LSP rejects results after the requested document version or workspace configuration changes, stops workspace scans when cancelled, bounds request queues and workspace scans, and verifies persisted index entries against current disk content. Open buffers take precedence over disk snapshots. Compiler-backed live diagnostics cancel the prior per-document process and discard late output.",
+    "description": "The LSP rejects stale request results, bounds request queues and source loading, and keeps one progressive workspace file inventory updated from file notifications. Open buffers take precedence over disk snapshots. Large-project queries report partial inventory or source-budget results instead of presenting them as complete. Compiler-backed live diagnostics cancel the prior per-document process and discard late output.",
     "limits": {
       "queuedLspRequests": 64,
-      "indexedDocuments": 4096,
-      "workspaceScanFiles": 4096,
+      "indexedDocuments": 100000,
+      "workspaceScanFiles": 100000,
       "workspaceScanBytes": 268435456,
       "workspaceScanMilliseconds": 10000,
       "workspaceScanFileBytes": 8388608,
-      "referenceScanFiles": 4096,
+      "referenceScanFiles": 100000,
       "referenceScanBytes": 268435456,
       "referenceScanMilliseconds": 10000,
       "referenceScanFileBytes": 8388608,
-      "renameWorkspaceFiles": 4096,
-      "renameWorkspaceDirectories": 16384,
+      "renameWorkspaceFiles": 100000,
+      "renameWorkspaceDirectories": 250000,
       "renameWorkspaceBytes": 268435456,
       "renameWorkspaceMilliseconds": 10000,
       "indexCacheBytes": 33554432,
@@ -812,6 +815,8 @@
     "platformNotes": "File URIs are decoded with Node URL helpers, paths preserve native case rules (case-folded on Windows), and workspace traversal follows symlinks only when their targets stay inside the configured root. Windows/macOS runtime race coverage remains incomplete.",
     "evidence": [
       "npm run build: TypeScript client and language server compile on the local macOS arm64 host",
+      "test/workspace-file-index.test.cjs: progressive inventory, file change/delete updates, symlink boundary and cap reporting",
+      "npm run test:workspace-scale: synthetic 1,000, 10,000, 50,000 and 100,000-file inventories on local macOS arm64",
       "Automated cancellation, race and cross-platform regression coverage remains open"
     ],
     "followUp": "CAP-LSP-004"
@@ -845,7 +850,7 @@
       "id": "CAP-LSP-002",
       "label": "Add persistent incremental semantic state",
       "status": "planned",
-      "description": "The compiler now provides a cancellable one-position query with call/member/index result types and known references, but it still performs a full semantic pass for every uncached request. Reuse parser/type-checker state across document versions. Vitte currently has no overloaded procedure declarations; do not model source-derived overload candidates as compiler resolutions."
+      "description": "The persistent stdio server already retains one checked semantic snapshot per open document revision and serves supported cursor requests without another analysis pass. A document open or edit still runs a full semantic pass, and the CLI compatibility cursor query is also full-pass per uncached position. Reuse parser/type-checker/HIR state across revisions and broaden compiler-owned reference identities. Vitte currently has no overloaded procedure declarations; do not model source-derived overload candidates as compiler resolutions."
     },
     {
       "id": "CAP-CLI-001",

@@ -3,9 +3,37 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { CancellationTokenSource } from "vscode-languageserver/node";
 import type { CancellationToken, Position } from "vscode-languageserver/node";
 import type { TextDocument } from "vscode-languageserver-textdocument";
 import { getModuleSearchRoots, type CompletionEnvironment } from "./moduleResolver.js";
+import { WeightedLruCache } from "./weightedLruCache.js";
+import {
+  getPersistentCompilerMetrics,
+  closePersistentCompilerDocument,
+  notifyPersistentCompilerWorkspace,
+  requestPersistentCompiler,
+  resetPersistentCompilerMetrics,
+  setPersistentCompilerDiagnosticsHandler,
+  setPersistentCompilerTrace,
+  stopPersistentCompilerSessions,
+  synchronizePersistentCompilerDocument,
+  type CompilerDocumentSync,
+  type PersistentCompilerDiagnostics,
+  type PersistentCompilerResult,
+} from "./persistentCompiler.js";
+
+export {
+  getPersistentCompilerMetrics,
+  closePersistentCompilerDocument,
+  notifyPersistentCompilerWorkspace,
+  requestPersistentCompiler,
+  setPersistentCompilerDiagnosticsHandler,
+  setPersistentCompilerTrace,
+  stopPersistentCompilerSessions,
+  synchronizePersistentCompilerDocument,
+};
+export type { CompilerDocumentSync, PersistentCompilerDiagnostics, PersistentCompilerResult };
 
 export interface CompilerSemanticMember {
   name: string;
@@ -77,26 +105,96 @@ export interface CompilerSemanticSnapshot {
 
 interface SnapshotCacheEntry {
   expiresAt: number;
-  result: Promise<CompilerSemanticSnapshot | undefined>;
+  result: CompilerSemanticSnapshot | undefined;
+  weightBytes: number;
+}
+
+interface SnapshotFlight {
+  readonly cancellation: CancellationTokenSource;
+  promise: Promise<CompilerSemanticSnapshot | undefined>;
+  waiters: number;
+  settled: boolean;
 }
 
 interface QueryCacheEntry {
   expiresAt: number;
-  result: CompilerSemanticQuery;
+  result: CompilerSemanticQuery | undefined;
+  weightBytes: number;
 }
 
-const SNAPSHOT_CACHE = new Map<string, SnapshotCacheEntry>();
-const MAX_SNAPSHOT_CACHE_ENTRIES = 24;
+interface QueryFlight {
+  readonly cancellation: CancellationTokenSource;
+  promise: Promise<CompilerSemanticQuery | undefined>;
+  waiters: number;
+  settled: boolean;
+}
+
+const SNAPSHOT_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+const SNAPSHOT_CACHE = new WeightedLruCache<string, SnapshotCacheEntry>({
+  maxWeight: SNAPSHOT_CACHE_MAX_BYTES,
+  maxEntries: 24,
+  weightOf: (entry) => entry.weightBytes,
+});
 const SNAPSHOT_CACHE_TTL_MS = 4_000;
 const SNAPSHOT_FAILURE_CACHE_TTL_MS = 800;
 const SNAPSHOT_TIMEOUT_MS = 750;
 const SNAPSHOT_MAX_STDOUT_BYTES = 4 * 1024 * 1024;
-const QUERY_CACHE = new Map<string, QueryCacheEntry>();
-const QUERY_CACHE_TTL_MS = 1_000;
-const MAX_QUERY_CACHE_ENTRIES = 24;
+const SNAPSHOT_IN_FLIGHT = new Map<string, SnapshotFlight>();
+const QUERY_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const QUERY_CACHE = new WeightedLruCache<string, QueryCacheEntry>({
+  maxWeight: QUERY_CACHE_MAX_BYTES,
+  maxEntries: 128,
+  weightOf: (entry) => entry.weightBytes,
+});
+const QUERY_CACHE_TTL_MS = 3_000;
+const QUERY_FAILURE_CACHE_TTL_MS = 750;
 const QUERY_TIMEOUT_MS = 750;
+const QUERY_IN_FLIGHT = new Map<string, QueryFlight>();
 const QUERY_SUPPORT_CACHE = new Map<string, Promise<boolean>>();
 const MAX_QUERY_SUPPORT_CACHE_ENTRIES = 16;
+const compilerProcessStarts = { snapshots: 0, queries: 0, supportProbes: 0 };
+let semanticTrace: ((message: string) => void) | undefined;
+const semanticTraceAt = new Map<string, number>();
+
+export function setCompilerSemanticTrace(trace: (message: string) => void): void {
+  semanticTrace = trace;
+}
+
+export function getCompilerSemanticCacheMetrics(): {
+  snapshots: WeightedLruCache<string, SnapshotCacheEntry>["stats"];
+  queries: WeightedLruCache<string, QueryCacheEntry>["stats"];
+  processStarts: { snapshots: number; queries: number; supportProbes: number };
+  maxSnapshotWeight: number;
+  maxQueryWeight: number;
+  persistent: ReturnType<typeof getPersistentCompilerMetrics>;
+} {
+  return {
+    snapshots: SNAPSHOT_CACHE.stats,
+    queries: QUERY_CACHE.stats,
+    processStarts: { ...compilerProcessStarts },
+    maxSnapshotWeight: SNAPSHOT_CACHE_MAX_BYTES,
+    maxQueryWeight: QUERY_CACHE_MAX_BYTES,
+    persistent: getPersistentCompilerMetrics(),
+  };
+}
+
+export function resetCompilerSemanticCacheMetrics(): void {
+  SNAPSHOT_CACHE.resetStats();
+  QUERY_CACHE.resetStats();
+  compilerProcessStarts.snapshots = 0;
+  compilerProcessStarts.queries = 0;
+  compilerProcessStarts.supportProbes = 0;
+  resetPersistentCompilerMetrics();
+}
+
+function traceInvalidCompilerPayload(kind: "snapshot" | "cursor query", reason: "invalid JSON" | "schema mismatch"): void {
+  const key = `${kind}:${reason}`;
+  const now = Date.now();
+  if (now - (semanticTraceAt.get(key) ?? 0) < 10_000) return;
+  semanticTraceAt.set(key, now);
+  while (semanticTraceAt.size > 8) semanticTraceAt.delete(semanticTraceAt.keys().next().value!);
+  semanticTrace?.(`[compiler semantic] ignored ${kind} response: ${reason}`);
+}
 
 export function sanitizeMemberCompletionSource(
   document: TextDocument,
@@ -119,40 +217,86 @@ export async function readCompilerSemanticSnapshot(
   document: TextDocument,
   environment: CompletionEnvironment,
   source: string,
+  token?: CancellationToken,
 ): Promise<CompilerSemanticSnapshot | undefined> {
-  if (source.length > 512 * 1024) return undefined;
+  if (source.length > 512 * 1024 || token?.isCancellationRequested) return undefined;
   const compiler = resolveCompilerExecutable(environment.compilerPath);
   const cwd = resolveCompilerWorkingDirectory(document, environment);
   const env = compilerEnvironment(document, environment, cwd);
   const key = createHash("sha256")
-    .update(compiler).update("\0").update(cwd).update("\0").update(source).update("\0")
+    .update(compilerFingerprint(compiler)).update("\0").update(cwd).update("\0").update(source).update("\0")
+    .update(env.PATH ?? "").update("\0")
     .update(env.VITTE_PATH ?? "")
     .update("\0").update((environment.modulePaths ?? []).join(path.delimiter))
     .digest("hex");
   const cached = SNAPSHOT_CACHE.get(key);
   if (cached && cached.expiresAt > Date.now()) {
-    SNAPSHOT_CACHE.delete(key);
-    SNAPSHOT_CACHE.set(key, cached);
-    return cached.result;
+    return token?.isCancellationRequested ? undefined : cached.result;
   }
   if (cached) SNAPSHOT_CACHE.delete(key);
 
-  const entry: SnapshotCacheEntry = {
-    expiresAt: Date.now() + SNAPSHOT_FAILURE_CACHE_TTL_MS,
-    result: runCompilerSnapshot(compiler, cwd, env, source),
-  };
-  SNAPSHOT_CACHE.set(key, entry);
-  while (SNAPSHOT_CACHE.size > MAX_SNAPSHOT_CACHE_ENTRIES) {
-    const oldest = SNAPSHOT_CACHE.keys().next().value;
-    if (!oldest) break;
-    SNAPSHOT_CACHE.delete(oldest);
+  let flight = SNAPSHOT_IN_FLIGHT.get(key);
+  if (!flight) {
+    const created: SnapshotFlight = {
+      cancellation: new CancellationTokenSource(),
+      promise: Promise.resolve(undefined),
+      waiters: 0,
+      settled: false,
+    };
+    created.promise = runCompilerSnapshot(compiler, cwd, env, source, created.cancellation.token)
+      .then((snapshot) => {
+        if (created.cancellation.token.isCancellationRequested) return undefined;
+        SNAPSHOT_CACHE.set(key, {
+          expiresAt: Date.now() + (snapshot ? SNAPSHOT_CACHE_TTL_MS : SNAPSHOT_FAILURE_CACHE_TTL_MS),
+          result: snapshot,
+          weightBytes: estimatedCacheWeight(snapshot),
+        });
+        return snapshot;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        created.settled = true;
+        if (SNAPSHOT_IN_FLIGHT.get(key) === created) SNAPSHOT_IN_FLIGHT.delete(key);
+        created.cancellation.dispose();
+      });
+    SNAPSHOT_IN_FLIGHT.set(key, created);
+    flight = created;
   }
-  void entry.result.then((snapshot) => {
-    if (SNAPSHOT_CACHE.get(key) === entry) {
-      entry.expiresAt = Date.now() + (snapshot ? SNAPSHOT_CACHE_TTL_MS : SNAPSHOT_FAILURE_CACHE_TTL_MS);
+
+  return waitForSnapshotFlight(key, flight, token);
+}
+
+function waitForSnapshotFlight(
+  key: string,
+  flight: SnapshotFlight,
+  token?: CancellationToken,
+): Promise<CompilerSemanticSnapshot | undefined> {
+  if (token?.isCancellationRequested) return Promise.resolve(undefined);
+  flight.waiters += 1;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const subscription: { current?: { dispose(): void } } = {};
+    const finish = (snapshot: CompilerSemanticSnapshot | undefined): void => {
+      if (settled) return;
+      settled = true;
+      subscription.current?.dispose();
+      flight.waiters = Math.max(0, flight.waiters - 1);
+      if (flight.waiters === 0 && !flight.settled) {
+        if (SNAPSHOT_IN_FLIGHT.get(key) === flight) SNAPSHOT_IN_FLIGHT.delete(key);
+        flight.cancellation.cancel();
+      }
+      resolve(token?.isCancellationRequested ? undefined : snapshot);
+    };
+
+    subscription.current = token?.onCancellationRequested(() => finish(undefined));
+    if (settled) subscription.current?.dispose();
+    if (token?.isCancellationRequested) {
+      finish(undefined);
+      return;
     }
+    void flight.promise.then(finish, () => finish(undefined));
   });
-  return entry.result;
 }
 
 export function compilerMembersForBinding(
@@ -209,7 +353,8 @@ export async function readCompilerSemanticQuery(
   const compiler = resolveCompilerExecutable(environment.compilerPath);
   const cwd = resolveCompilerWorkingDirectory(document, environment);
   const env = compilerEnvironment(document, environment, cwd);
-  if (!await compilerSupportsCursorQueries(compiler, cwd, env) || token?.isCancellationRequested) return undefined;
+  const supportsCursorQueries = await awaitWithCancellation(compilerSupportsCursorQueries(compiler, cwd, env), token);
+  if (!supportsCursorQueries || token?.isCancellationRequested) return undefined;
   let filePath: string | undefined;
   try {
     if (document.uri.startsWith("file:")) filePath = fileURLToPath(document.uri);
@@ -217,32 +362,105 @@ export async function readCompilerSemanticQuery(
     filePath = undefined;
   }
   const character = compilerCharacterAt(document, position);
+  const fingerprint = compilerFingerprint(compiler);
   const key = createHash("sha256")
-    .update(compiler).update("\0").update(cwd).update("\0").update(document.uri).update("\0")
-    .update(source).update("\0").update(env.VITTE_PATH ?? "").update("\0")
+    .update(fingerprint).update("\0").update(cwd).update("\0").update(document.uri).update("\0")
+    .update(source).update("\0")
+    .update(env.PATH ?? "").update("\0")
+    .update(env.VITTE_PATH ?? "").update("\0")
     .update((environment.modulePaths ?? []).join(path.delimiter)).update("\0")
     .update(String(position.line)).update(":").update(String(character))
     .digest("hex");
-  const cached = QUERY_CACHE.get(key);
-  if (cached && cached.expiresAt > Date.now()) {
-    QUERY_CACHE.delete(key);
-    QUERY_CACHE.set(key, cached);
-    return cached.result;
-  }
-  if (cached) QUERY_CACHE.delete(key);
   const args = ["--editor-query", String(position.line), String(character)];
   if (filePath) args.push("--editor-source-path", filePath);
   args.push("-");
-  const query = await runCompilerQuery(compiler, cwd, env, args, source, token);
-  if (query && !token?.isCancellationRequested) {
-    QUERY_CACHE.set(key, { expiresAt: Date.now() + QUERY_CACHE_TTL_MS, result: query });
-    while (QUERY_CACHE.size > MAX_QUERY_CACHE_ENTRIES) {
-      const oldest = QUERY_CACHE.keys().next().value;
-      if (!oldest) break;
-      QUERY_CACHE.delete(oldest);
-    }
+  const cached = QUERY_CACHE.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return token?.isCancellationRequested ? undefined : cached.result;
   }
-  return query;
+  if (cached) QUERY_CACHE.delete(key);
+
+  let flight = QUERY_IN_FLIGHT.get(key);
+  if (!flight) {
+    const created: QueryFlight = {
+      cancellation: new CancellationTokenSource(),
+      promise: Promise.resolve(undefined),
+      waiters: 0,
+      settled: false,
+    };
+    created.promise = runCompilerQuery(compiler, cwd, env, args, source, created.cancellation.token)
+      .then((query) => {
+        if (created.cancellation.token.isCancellationRequested) return undefined;
+        const ttl = query ? QUERY_CACHE_TTL_MS : QUERY_FAILURE_CACHE_TTL_MS;
+        QUERY_CACHE.set(key, { expiresAt: Date.now() + ttl, result: query, weightBytes: estimatedCacheWeight(query) });
+        return query;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        created.settled = true;
+        if (QUERY_IN_FLIGHT.get(key) === created) QUERY_IN_FLIGHT.delete(key);
+        created.cancellation.dispose();
+      });
+    QUERY_IN_FLIGHT.set(key, created);
+    flight = created;
+  }
+
+  return waitForQueryFlight(key, flight, token);
+}
+
+function awaitWithCancellation<T>(promise: Promise<T>, token?: CancellationToken): Promise<T | undefined> {
+  if (!token) return promise;
+  if (token.isCancellationRequested) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    let settled = false;
+    const subscription: { current?: { dispose(): void } } = {};
+    const finish = (value: T | undefined): void => {
+      if (settled) return;
+      settled = true;
+      subscription.current?.dispose();
+      resolve(token.isCancellationRequested ? undefined : value);
+    };
+    subscription.current = token.onCancellationRequested(() => finish(undefined));
+    if (settled) subscription.current?.dispose();
+    if (token.isCancellationRequested) {
+      finish(undefined);
+      return;
+    }
+    void promise.then(finish, () => finish(undefined));
+  });
+}
+
+function waitForQueryFlight(
+  key: string,
+  flight: QueryFlight,
+  token?: CancellationToken,
+): Promise<CompilerSemanticQuery | undefined> {
+  if (token?.isCancellationRequested) return Promise.resolve(undefined);
+  flight.waiters += 1;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const subscription: { current?: { dispose(): void } } = {};
+    const finish = (query: CompilerSemanticQuery | undefined): void => {
+      if (settled) return;
+      settled = true;
+      subscription.current?.dispose();
+      flight.waiters = Math.max(0, flight.waiters - 1);
+      if (flight.waiters === 0 && !flight.settled) {
+        if (QUERY_IN_FLIGHT.get(key) === flight) QUERY_IN_FLIGHT.delete(key);
+        flight.cancellation.cancel();
+      }
+      resolve(token?.isCancellationRequested ? undefined : query);
+    };
+
+    subscription.current = token?.onCancellationRequested(() => finish(undefined));
+    if (settled) subscription.current?.dispose();
+    if (token?.isCancellationRequested) {
+      finish(undefined);
+      return;
+    }
+    void flight.promise.then(finish, () => finish(undefined));
+  });
 }
 
 function compilerSupportsCursorQueries(
@@ -250,13 +468,7 @@ function compilerSupportsCursorQueries(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
-  let fingerprint = compiler;
-  try {
-    const stats = fs.statSync(compiler);
-    fingerprint += `\0${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}`;
-  } catch {
-    // PATH-resolved executables are keyed by their configured command name.
-  }
+  const fingerprint = compilerFingerprint(compiler);
   const cached = QUERY_SUPPORT_CACHE.get(fingerprint);
   if (cached) return cached;
   const result = probeCursorQuerySupport(compiler, cwd, env);
@@ -267,6 +479,16 @@ function compilerSupportsCursorQueries(
     QUERY_SUPPORT_CACHE.delete(oldest);
   }
   return result;
+}
+
+function compilerFingerprint(compiler: string): string {
+  try {
+    const stats = fs.statSync(compiler);
+    return `${compiler}\0${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}`;
+  } catch {
+    // PATH-resolved executable names remain valid cache identities.
+    return compiler;
+  }
 }
 
 function probeCursorQuerySupport(
@@ -287,6 +509,7 @@ function probeCursorQuerySupport(
       resolve(false);
       return;
     }
+    compilerProcessStarts.supportProbes += 1;
     const chunks: Buffer[] = [];
     let outputBytes = 0;
     let settled = false;
@@ -353,6 +576,7 @@ function runCompilerQuery(
       resolve(undefined);
       return;
     }
+    compilerProcessStarts.queries += 1;
 
     const chunks: Buffer[] = [];
     let stdoutBytes = 0;
@@ -393,8 +617,13 @@ function runCompilerQuery(
       }
       try {
         const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        finish(isCompilerSemanticQuery(parsed) ? parsed : undefined);
+        if (isCompilerSemanticQuery(parsed)) finish(parsed);
+        else {
+          traceInvalidCompilerPayload("cursor query", "schema mismatch");
+          finish(undefined);
+        }
       } catch {
+        traceInvalidCompilerPayload("cursor query", "invalid JSON");
         finish(undefined);
       }
     });
@@ -442,6 +671,7 @@ function runCompilerSnapshot(
   cwd: string,
   env: NodeJS.ProcessEnv,
   source: string,
+  token?: CancellationToken,
 ): Promise<CompilerSemanticSnapshot | undefined> {
   return new Promise((resolve) => {
     let child;
@@ -456,20 +686,28 @@ function runCompilerSnapshot(
       resolve(undefined);
       return;
     }
+    compilerProcessStarts.snapshots += 1;
 
     const chunks: Buffer[] = [];
     let stdoutBytes = 0;
     let settled = false;
+    const cancellation: { disposable?: { dispose(): void } } = {};
     const finish = (snapshot: CompilerSemanticSnapshot | undefined): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      cancellation.disposable?.dispose();
       resolve(snapshot);
     };
     const timer = setTimeout(() => {
       child.kill();
       finish(undefined);
     }, SNAPSHOT_TIMEOUT_MS);
+    cancellation.disposable = token?.onCancellationRequested(() => {
+      child.kill();
+      finish(undefined);
+    });
+    if (settled) cancellation.disposable?.dispose();
 
     child.stdout.on("data", (chunk: Buffer | string) => {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -483,14 +721,19 @@ function runCompilerSnapshot(
     });
     child.on("error", () => finish(undefined));
     child.on("close", (code) => {
-      if (code !== 0) {
+      if (code !== 0 || token?.isCancellationRequested) {
         finish(undefined);
         return;
       }
       try {
         const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        finish(isCompilerSemanticSnapshot(parsed) ? parsed : undefined);
+        if (isCompilerSemanticSnapshot(parsed)) finish(parsed);
+        else {
+          traceInvalidCompilerPayload("snapshot", "schema mismatch");
+          finish(undefined);
+        }
       } catch {
+        traceInvalidCompilerPayload("snapshot", "invalid JSON");
         finish(undefined);
       }
     });
@@ -500,36 +743,127 @@ function runCompilerSnapshot(
 }
 
 function isCompilerSemanticSnapshot(value: unknown): value is CompilerSemanticSnapshot {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Record<string, unknown>;
+  if (!isRecord(value)) return false;
+  const candidate = value;
   if (!(candidate.schema === "vitte.semantic-analysis"
     && candidate.schemaVersion === 1
     && candidate.complete === true
     && Array.isArray(candidate.symbols))) return false;
+  if (!candidate.symbols.every(isCompilerSemanticSymbol)) return false;
   if (candidate.imports !== undefined) {
     if (!Array.isArray(candidate.imports)) return false;
-    for (const rawImport of candidate.imports) {
-      if (!rawImport || typeof rawImport !== "object") return false;
-      const item = rawImport as Record<string, unknown>;
-      if (typeof item.modulePath !== "string"
-        || typeof item.resolved !== "boolean"
-        || typeof item.used !== "boolean"
-        || typeof item.ambiguous !== "boolean") return false;
-      if (item.resolvedPath !== null && typeof item.resolvedPath !== "string") return false;
-      if (!item.location || typeof item.location !== "object") return false;
-      const location = item.location as Record<string, unknown>;
-      if (typeof location.line !== "number" || typeof location.character !== "number") return false;
-    }
+    if (!candidate.imports.every(isCompilerSemanticImport)) return false;
   }
   return true;
 }
 
 function isCompilerSemanticQuery(value: unknown): value is CompilerSemanticQuery {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Record<string, unknown>;
+  if (!isRecord(value)) return false;
+  const candidate = value;
   return candidate.schema === "vitte.semantic-query"
     && candidate.schemaVersion === 1
     && candidate.complete === true
-    && typeof candidate.position === "object"
-    && Array.isArray(candidate.references);
+    && isCompilerPosition(candidate.position)
+    && (candidate.symbol === null || isCompilerSemanticSymbol(candidate.symbol))
+    && (candidate.expression === undefined || isCompilerSemanticExpression(candidate.expression))
+    && (candidate.call === undefined || isCompilerSemanticCall(candidate.call))
+    && Array.isArray(candidate.references)
+    && candidate.references.every(isCompilerSemanticReference);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function estimatedCacheWeight(value: unknown): number {
+  if (value === undefined) return 64;
+  try {
+    const serialized = JSON.stringify(value);
+    return Math.max(64, Buffer.byteLength(serialized ?? "", "utf16le"));
+  } catch {
+    return 64;
+  }
+}
+
+function isSafeInteger(value: unknown, minimum = 0): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
+}
+
+function isCompilerPosition(value: unknown): value is { line: number; character: number } {
+  return isRecord(value) && isSafeInteger(value.line) && isSafeInteger(value.character);
+}
+
+function isCompilerLocation(value: unknown): value is NonNullable<CompilerSemanticSymbol["location"]> {
+  return isRecord(value)
+    && (value.path === null || typeof value.path === "string")
+    && isSafeInteger(value.line)
+    && isSafeInteger(value.character);
+}
+
+function isCompilerSemanticSymbol(value: unknown): value is CompilerSemanticSymbol {
+  if (!isRecord(value)
+    || typeof value.name !== "string"
+    || typeof value.kind !== "string") return false;
+  if (value.id !== undefined && !isSafeInteger(value.id)) return false;
+  if (value.qualifiedName !== undefined && typeof value.qualifiedName !== "string") return false;
+  if (value.mutable !== undefined && typeof value.mutable !== "boolean") return false;
+  if (value.exported !== undefined && typeof value.exported !== "boolean") return false;
+  if (value.type !== undefined && value.type !== null && !isCompilerSemanticType(value.type)) return false;
+  return value.location === undefined || value.location === null || isCompilerLocation(value.location);
+}
+
+function isCompilerSemanticType(value: unknown, depth = 0): value is CompilerSemanticType {
+  if (depth > 32 || !isRecord(value)
+    || typeof value.kind !== "string"
+    || typeof value.display !== "string") return false;
+  if (value.members !== undefined) {
+    if (!Array.isArray(value.members) || !value.members.every((member) => {
+      if (!isRecord(member) || typeof member.name !== "string" || typeof member.type !== "string") return false;
+      return (member.offset === undefined || member.offset === null || isSafeInteger(member.offset))
+        && (member.size === undefined || member.size === null || isSafeInteger(member.size));
+    })) return false;
+  }
+  for (const key of ["referent", "element", "underlying"] as const) {
+    const nested = value[key];
+    if (nested !== undefined && nested !== null && !isCompilerSemanticType(nested, depth + 1)) return false;
+  }
+  if (value.function !== undefined) {
+    if (!isRecord(value.function)
+      || typeof value.function.returnType !== "string"
+      || typeof value.function.variadism !== "string"
+      || !Array.isArray(value.function.parameters)
+      || !value.function.parameters.every((parameter) => isRecord(parameter)
+        && (parameter.name === null || typeof parameter.name === "string")
+        && typeof parameter.type === "string")) return false;
+  }
+  return true;
+}
+
+function isCompilerSemanticImport(value: unknown): value is CompilerSemanticImport {
+  if (!isRecord(value)
+    || typeof value.modulePath !== "string"
+    || (value.resolvedPath !== null && typeof value.resolvedPath !== "string")
+    || typeof value.resolved !== "boolean"
+    || typeof value.used !== "boolean"
+    || typeof value.ambiguous !== "boolean") return false;
+  return value.location === null || isCompilerLocation(value.location);
+}
+
+function isCompilerSemanticReference(value: unknown): value is CompilerSemanticReference {
+  return isRecord(value)
+    && (value.path === null || typeof value.path === "string")
+    && isSafeInteger(value.line)
+    && isSafeInteger(value.character)
+    && isSafeInteger(value.length)
+    && typeof value.declaration === "boolean";
+}
+
+function isCompilerSemanticExpression(value: unknown): boolean {
+  return isRecord(value)
+    && (value.kind === "call" || value.kind === "field" || value.kind === "index")
+    && (value.type === null || isCompilerSemanticType(value.type));
+}
+
+function isCompilerSemanticCall(value: unknown): boolean {
+  return isRecord(value) && (value.type === null || isCompilerSemanticType(value.type));
 }

@@ -15,16 +15,6 @@ interface EnterpriseDeps {
   getCrashCount: () => number;
 }
 
-const knownAutoFix: Record<string, "imports" | "style" | "naming" | "contracts"> = {
-  "style.usePath": "imports",
-  "format.tabs": "style",
-  "format.trailingWhitespace": "style",
-  "style.fnName": "naming",
-  "style.varName": "naming",
-  "style.constName": "naming",
-  "style.fieldName": "naming",
-};
-
 function workspaceRoot(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
@@ -386,40 +376,9 @@ async function crashForensicsBundle(deps: EnterpriseDeps): Promise<void> {
   void vscode.window.showInformationMessage(`Crash forensics bundle: ${zipPath}`);
 }
 
-function registerAutoRemediation(context: vscode.ExtensionContext): void {
-  let lastPromptAt = 0;
-  context.subscriptions.push(vscode.languages.onDidChangeDiagnostics(async () => {
-    const strict = getCfg().get<boolean>("enterprise.strict", false);
-    if (!strict) return;
-    const now = Date.now();
-    if (now - lastPromptAt < 45000) return;
-    const active = vscode.window.activeTextEditor;
-    if (!active) return;
-    const diags = vscode.languages.getDiagnostics(active.document.uri);
-    const bucket = new Set<"imports" | "style" | "naming" | "contracts">();
-    for (const d of diags) {
-      const code = sanitizeCodeKey(d.code, "");
-      const cat = knownAutoFix[code];
-      if (cat) bucket.add(cat);
-    }
-    if (bucket.size === 0) return;
-    lastPromptAt = now;
-    const pick = await vscode.window.showInformationMessage(
-      `Auto-remediation available: ${Array.from(bucket).join(", ")}.`,
-      "Preview Fixes",
-      "Later"
-    );
-    if (pick !== "Preview Fixes") return;
-    for (const cat of bucket) {
-      await vscode.commands.executeCommand("vitte.fixCategoryPreview", cat, active.document.uri);
-    }
-  }));
-}
-
 export function registerEnterpriseSuite(context: vscode.ExtensionContext, deps: EnterpriseDeps): void {
   if (vscode.workspace.isTrusted) void applyStrictDefaults();
   context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => { void applyStrictDefaults(); }));
-  registerAutoRemediation(context);
   context.subscriptions.push(
     vscode.commands.registerCommand("vitte.enterprise.strict.apply", async () => applyStrictDefaults()),
     vscode.commands.registerCommand("vitte.enterprise.publishGate", async () => {
