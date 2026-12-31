@@ -96,6 +96,10 @@ import {
   prepareCallHierarchy,
   callHierarchyIncoming,
   callHierarchyOutgoing,
+  prepareCompilerCallHierarchy,
+  compilerCallHierarchyIncoming,
+  compilerCallHierarchyOutgoing,
+  compilerCallHierarchyRootUri,
   prepareTypeHierarchy,
   typeHierarchySupertypes,
   typeHierarchySubtypes,
@@ -113,6 +117,7 @@ import {
   notifyPersistentCompilerWorkspace,
   readCompilerSemanticQuery,
   readCompilerSemanticSnapshot,
+  requestCompilerSemanticSnapshot,
   requestPersistentCompiler,
   resetCompilerSemanticCacheMetrics,
   setPersistentCompilerDiagnosticsHandler,
@@ -1273,7 +1278,7 @@ function withHierarchyBackpressure<T>(
   contextName: string,
   uri: string | undefined,
   token: CancellationToken | undefined,
-  compute: (doc: TextDocument) => T,
+  compute: (doc: TextDocument) => T | Promise<T>,
 ): Promise<T | null> {
   if (contextName.startsWith("callHierarchy") && !isCapabilityAdvertised("call-hierarchy")) return Promise.resolve(null);
   if (contextName.startsWith("typeHierarchy") && !isCapabilityAdvertised("type-hierarchy")) return Promise.resolve(null);
@@ -1767,25 +1772,49 @@ connection.languages.callHierarchy.onPrepare((params: CallHierarchyPrepareParams
     "callHierarchy.prepare",
     params.textDocument.uri,
     token,
-    (doc) => prepareCallHierarchy(doc, params.position, params.textDocument.uri),
+    async (doc) => {
+      const environment = await resolveCompletionEnvironment(doc.uri);
+      const snapshot = await requestCompilerSemanticSnapshot(doc, environment, token);
+      if (snapshot?.schemaVersion === 2) {
+        const prepared = prepareCompilerCallHierarchy(doc, params.position, params.textDocument.uri, snapshot, environment.projectRoot);
+        if (prepared.length > 0) return prepared;
+      }
+      return prepareCallHierarchy(doc, params.position, params.textDocument.uri);
+    },
   );
 });
 
 connection.languages.callHierarchy.onIncomingCalls((params: CallHierarchyIncomingCallsParams, token?: CancellationToken): Promise<CallHierarchyIncomingCall[] | null> => {
+  const compilerRootUri = compilerCallHierarchyRootUri(params.item);
+  const rootUri = compilerRootUri ?? params.item.uri;
   return withHierarchyBackpressure(
     "callHierarchy.incoming",
-    params.item.uri,
+    rootUri,
     token,
-    (doc) => callHierarchyIncoming(doc, params.item),
+    async (doc) => {
+      const environment = await resolveCompletionEnvironment(doc.uri);
+      const snapshot = await requestCompilerSemanticSnapshot(doc, environment, token);
+      return compilerRootUri && snapshot?.schemaVersion === 2
+        ? compilerCallHierarchyIncoming(doc, params.item, snapshot, environment.projectRoot)
+        : callHierarchyIncoming(doc, params.item);
+    },
   );
 });
 
 connection.languages.callHierarchy.onOutgoingCalls((params: CallHierarchyOutgoingCallsParams, token?: CancellationToken): Promise<CallHierarchyOutgoingCall[] | null> => {
+  const compilerRootUri = compilerCallHierarchyRootUri(params.item);
+  const rootUri = compilerRootUri ?? params.item.uri;
   return withHierarchyBackpressure(
     "callHierarchy.outgoing",
-    params.item.uri,
+    rootUri,
     token,
-    (doc) => callHierarchyOutgoing(doc, params.item),
+    async (doc) => {
+      const environment = await resolveCompletionEnvironment(doc.uri);
+      const snapshot = await requestCompilerSemanticSnapshot(doc, environment, token);
+      return compilerRootUri && snapshot?.schemaVersion === 2
+        ? compilerCallHierarchyOutgoing(doc, params.item, snapshot, environment.projectRoot)
+        : callHierarchyOutgoing(doc, params.item);
+    },
   );
 });
 
@@ -2023,8 +2052,10 @@ connection.languages.inlayHint.on(async (params: InlayHintParams, token?: Cancel
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       const prefs = await resolveInlayPrefs(params.textDocument.uri);
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      const snapshot = await requestCompilerSemanticSnapshot(doc, environment, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
       const hints = await withTimeout(
-        provideInlayHints(doc, params.range, prefs, environment),
+        provideInlayHints(doc, params.range, prefs, environment, snapshot),
         timeoutFor("inlayHints")
       );
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
@@ -2040,11 +2071,43 @@ connection.languages.inlayHint.on(async (params: InlayHintParams, token?: Cancel
   }, token);
 });
 
-connection.onCodeLens((params: CodeLensParams): CodeLens[] => {
+connection.onCodeLens(async (params: CodeLensParams, token?: CancellationToken): Promise<CodeLens[]> => {
   if (!isCapabilityAdvertised("code-lens")) return [];
   const doc = documents.get(params.textDocument.uri);
   if (!doc) return [];
   if (tooLarge(doc)) { explainLargeDocument("code lens"); return []; }
+  const requestedVersion = doc.version;
+  try {
+    const environment = await resolveCompletionEnvironment(doc.uri);
+    if (documents.get(doc.uri)?.version !== requestedVersion || token?.isCancellationRequested) return [];
+    const snapshot = await requestCompilerSemanticSnapshot(doc, environment, token);
+    if (documents.get(doc.uri)?.version !== requestedVersion || token?.isCancellationRequested) return [];
+    if (snapshot?.schemaVersion === 2) {
+      const currentPath = path.resolve(fileURLToPath(doc.uri));
+      const compilerLenses = snapshot.symbols.flatMap((symbol): CodeLens[] => {
+        const location = symbol.location;
+        if (!location?.path || (symbol.kind !== "function" && symbol.kind !== "type")) return [];
+        const symbolPath = path.resolve(environment.projectRoot ?? path.dirname(currentPath), location.path);
+        if (process.platform === "win32"
+          ? symbolPath.toLowerCase() !== currentPath.toLowerCase()
+          : symbolPath !== currentPath) return [];
+        const lineText = doc.getText().split(/\r\n|\r|\n/)[location.line] ?? "";
+        const character = lspCharacterFromCompilerColumn(lineText, location.character);
+        const position = Position.create(location.line, character);
+        const lens = CodeLens.create(LspRange.create(position, Position.create(location.line, character + symbol.name.length)));
+        lens.command = {
+          title: "Find references",
+          command: "vitte.codelens.openRefs",
+          arguments: [doc.uri, position],
+        };
+        lens.data = { stableId: symbol.stableId ?? null, functionId: symbol.functionId ?? null, typeId: symbol.typeId ?? null };
+        return [lens];
+      });
+      if (compilerLenses.length > 0) return compilerLenses;
+    }
+  } catch (error) {
+    logErr("codeLens.compilerSnapshot", error);
+  }
   return sourceIndex(doc).symbols
     .filter((symbol) => symbol.role === "procedure" || symbol.role === "type")
     .map((symbol) => {
@@ -2187,7 +2250,17 @@ connection.languages.semanticTokens.onDelta(async (params: SemanticTokensDeltaPa
     if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(params.textDocument.uri, []) };
     if (tooLarge(doc)) { explainLargeDocument("semantic tokens"); return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(params.textDocument.uri, []) }; }
     try {
-      const tokens = await withTimeout(Promise.resolve(createSemanticTokens(doc)), timeoutFor("semanticTokens"));
+      const environment = await resolveCompletionEnvironment(doc.uri);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(doc.uri, []) };
+      const persistent = await requestPersistentCompiler<unknown>(doc, environment,
+        "textDocument/semanticTokens/full", { textDocument: { uri: doc.uri } }, token);
+      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(doc.uri, []) };
+      const compilerTokens = persistent?.status === "ready"
+        ? semanticTokensFromPersistentCompiler(persistent.value)
+        : undefined;
+      const tokens = compilerTokens?.data.length
+        ? compilerTokens
+        : await withTimeout(Promise.resolve(createSemanticTokens(doc)), timeoutFor("semanticTokens"));
       if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(params.textDocument.uri, []) };
       tokens.resultId = rememberSemanticTokens(doc.uri, tokens.data);
       return tokens;

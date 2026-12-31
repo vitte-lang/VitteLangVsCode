@@ -12,7 +12,7 @@ import { RESERVED_WORDS } from "./languageFacts.js";
 
 import type { TextDocument } from "vscode-languageserver-textdocument";
 import * as path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   Location,
   Position,
@@ -40,7 +40,7 @@ import {
   type SourceSymbol,
 } from "./sourceSymbols.js";
 import { importedCompletionModel, readModuleExports, type CompletionEnvironment, type ImportedCompletionSymbol, type ImportedModuleAlias } from "./moduleResolver.js";
-import type { CompilerSemanticQuery, CompilerSemanticSymbol } from "./compilerSemantic.js";
+import type { CompilerSemanticQuery, CompilerSemanticSnapshot, CompilerSemanticSymbol } from "./compilerSemantic.js";
 
 /* -------------------------- Shared lexical mask --------------------------- */
 
@@ -822,6 +822,168 @@ export function prepareCallHierarchy(doc: TextDocument, pos: Position, uri: stri
   return localProcedures(doc)
     .filter((procedure) => procedure.name === name)
     .map((procedure) => callItem(doc, procedure, uri));
+}
+
+export function prepareCompilerCallHierarchy(
+  doc: TextDocument,
+  pos: Position,
+  uri: string,
+  snapshot: CompilerSemanticSnapshot,
+  projectRoot: string | undefined,
+): CallHierarchyItem[] {
+  if (snapshot.schemaVersion !== 2 || !snapshot.occurrences) return [];
+  const offset = doc.offsetAt(pos);
+  const occurrence = snapshot.occurrences.find((candidate) => {
+    if (!candidate.location.path || !sameCompilerPath(doc.uri, candidate.location.path, projectRoot)) return false;
+    const start = compilerOffset(doc, candidate.location.line, candidate.location.character);
+    return start !== undefined && offset >= start && offset <= start + candidate.name.length;
+  });
+  if (!occurrence?.stableId) return [];
+  const symbol = snapshot.symbols.find((candidate) => candidate.stableId === occurrence.stableId && candidate.functionId);
+  if (!symbol?.functionId) return [];
+  const item = compilerCallItem(symbol, uri, projectRoot, doc);
+  return item ? [item] : [];
+}
+
+export function compilerCallHierarchyIncoming(
+  doc: TextDocument,
+  item: CallHierarchyItem,
+  snapshot: CompilerSemanticSnapshot,
+  projectRoot: string | undefined,
+): CallHierarchyIncomingCall[] {
+  const functionId = compilerCallItemFunctionId(item);
+  if (!functionId || snapshot.schemaVersion !== 2 || !snapshot.calls) return [];
+  const byCaller = new Map<string, { from: CallHierarchyItem; fromRanges: Range[] }>();
+  for (const edge of snapshot.calls) {
+    if (edge.calleeId !== functionId) continue;
+    const symbol = snapshot.symbols.find((candidate) => candidate.functionId === edge.callerId);
+    if (!symbol) continue;
+    const from = compilerCallItem(symbol, item.uri, projectRoot, doc);
+    if (!from) continue;
+    let group = byCaller.get(edge.callerId);
+    if (!group) {
+      group = { from, fromRanges: [] };
+      byCaller.set(edge.callerId, group);
+    }
+    const range = compilerCallRange(edge.location.path, edge.location.line, edge.location.character,
+      edge.calleeName, projectRoot, doc);
+    if (range) group.fromRanges.push(range);
+  }
+  return [...byCaller.values()].filter((group) => group.fromRanges.length > 0);
+}
+
+export function compilerCallHierarchyOutgoing(
+  doc: TextDocument,
+  item: CallHierarchyItem,
+  snapshot: CompilerSemanticSnapshot,
+  projectRoot: string | undefined,
+): CallHierarchyOutgoingCall[] {
+  const functionId = compilerCallItemFunctionId(item);
+  if (!functionId || snapshot.schemaVersion !== 2 || !snapshot.calls) return [];
+  const byCallee = new Map<string, { to: CallHierarchyItem; fromRanges: Range[] }>();
+  for (const edge of snapshot.calls) {
+    if (edge.callerId !== functionId) continue;
+    const symbol = snapshot.symbols.find((candidate) => candidate.functionId === edge.calleeId);
+    if (!symbol) continue;
+    const to = compilerCallItem(symbol, item.uri, projectRoot, doc);
+    if (!to) continue;
+    let group = byCallee.get(edge.calleeId);
+    if (!group) {
+      group = { to, fromRanges: [] };
+      byCallee.set(edge.calleeId, group);
+    }
+    const range = compilerCallRange(edge.location.path, edge.location.line, edge.location.character,
+      edge.calleeName, projectRoot, doc);
+    if (range) group.fromRanges.push(range);
+  }
+  return [...byCallee.values()].filter((group) => group.fromRanges.length > 0);
+}
+
+function compilerCallItem(
+  symbol: CompilerSemanticSymbol,
+  fallbackUri: string,
+  projectRoot: string | undefined,
+  doc: TextDocument,
+): CallHierarchyItem | undefined {
+  const location = symbol.location;
+  if (!location || !symbol.functionId) return undefined;
+  const uri = compilerPathUri(location.path, fallbackUri, projectRoot);
+  const character = location.path && sameCompilerPath(doc.uri, location.path, projectRoot)
+    ? lspCharacterFromCompilerColumn(doc, location.line, location.character) : location.character;
+  const start = Position.create(location.line, character);
+  const end = Position.create(location.line, character + symbol.name.length);
+  return {
+    name: symbol.name,
+    kind: SymbolKind.Function,
+    uri,
+    range: Range.create(start, end),
+    selectionRange: Range.create(start, end),
+    data: { functionId: symbol.functionId, stableId: symbol.stableId ?? null, rootUri: doc.uri },
+  };
+}
+
+function compilerCallItemFunctionId(item: CallHierarchyItem): string | undefined {
+  const data = item.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+  const functionId = (data as Record<string, unknown>).functionId;
+  return typeof functionId === "string" && /^function:[0-9a-f]{16}$/.test(functionId)
+    ? functionId : undefined;
+}
+
+export function compilerCallHierarchyRootUri(item: CallHierarchyItem): string | undefined {
+  const data = item.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+  const rootUri = (data as Record<string, unknown>).rootUri;
+  return typeof rootUri === "string" && rootUri.length > 0 ? rootUri : undefined;
+}
+
+function compilerCallRange(
+  sourcePath: string | null,
+  line: number,
+  character: number,
+  name: string,
+  projectRoot: string | undefined,
+  doc: TextDocument,
+): Range | undefined {
+  if (!sourcePath) return undefined;
+  const lspCharacter = sameCompilerPath(doc.uri, sourcePath, projectRoot)
+    ? lspCharacterFromCompilerColumn(doc, line, character) : character;
+  const start = Position.create(line, lspCharacter);
+  return Range.create(start, Position.create(line, lspCharacter + name.length));
+}
+
+function compilerOffset(doc: TextDocument, line: number, column: number): number | undefined {
+  const character = lspCharacterFromCompilerColumn(doc, line, column);
+  if (line < 0 || line >= doc.lineCount) return undefined;
+  return doc.offsetAt(Position.create(line, character));
+}
+
+function lspCharacterFromCompilerColumn(doc: TextDocument, lineNumber: number, targetColumn: number): number {
+  const line = doc.getText().split(/\r\n|\r|\n/)[lineNumber] ?? "";
+  let compilerColumn = 0;
+  let utf16Character = 0;
+  for (const scalar of line) {
+    if (compilerColumn >= targetColumn) break;
+    compilerColumn += scalar === "\t" ? 8 - (compilerColumn % 8) : 1;
+    utf16Character += scalar.length;
+  }
+  return utf16Character;
+}
+
+function compilerPathUri(sourcePath: string | null, fallbackUri: string, projectRoot: string | undefined): string {
+  if (!sourcePath) return fallbackUri;
+  const absolute = path.isAbsolute(sourcePath) ? sourcePath : path.resolve(projectRoot ?? process.cwd(), sourcePath);
+  return pathToFileURL(absolute).toString();
+}
+
+function sameCompilerPath(uri: string, sourcePath: string, projectRoot: string | undefined): boolean {
+  try {
+    const actual = path.resolve(fileURLToPath(uri));
+    const candidate = path.resolve(projectRoot ?? path.dirname(actual), sourcePath);
+    return process.platform === "win32" ? actual.toLowerCase() === candidate.toLowerCase() : actual === candidate;
+  } catch {
+    return false;
+  }
 }
 
 export function callHierarchyIncoming(doc: TextDocument, item: CallHierarchyItem): CallHierarchyIncomingCall[] {

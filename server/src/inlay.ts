@@ -1,10 +1,13 @@
 import { InlayHintKind } from "vscode-languageserver/node";
 import type { InlayHint, Range as LspRange } from "vscode-languageserver/node";
 import type { TextDocument } from "vscode-languageserver-textdocument";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { maskNonCode, scanLexical } from "./lexical.js";
 import { sourceIndex } from "./sourceSymbols.js";
 import { importedCompletionModel, type CompletionEnvironment } from "./moduleResolver.js";
 import { normalizeSignatureHelp, provideSignatureHelp } from "./signatureHelp.js";
+import type { CompilerSemanticSnapshot } from "./compilerSemantic.js";
 
 export interface InlayHintPrefs {
   parameterHints: boolean;
@@ -18,6 +21,7 @@ export async function provideInlayHints(
   range: LspRange,
   prefs: Partial<InlayHintPrefs> | undefined,
   environment: CompletionEnvironment,
+  snapshot?: CompilerSemanticSnapshot | null,
 ): Promise<InlayHint[]> {
   const cfg: InlayHintPrefs = {
     parameterHints: prefs?.parameterHints ?? true,
@@ -31,7 +35,10 @@ export async function provideInlayHints(
   const start = doc.offsetAt(range.start);
   const end = doc.offsetAt(range.end);
   const hints: InlayHint[] = [];
-  if (cfg.typeHints) addLiteralTypeHints(doc, text, code, start, end, hints);
+  if (cfg.typeHints) {
+    if (snapshot?.schemaVersion === 2) addCompilerTypeHints(doc, range, snapshot, environment, hints);
+    else if (snapshot === undefined) addLiteralTypeHints(doc, text, code, start, end, hints);
+  }
   if (cfg.parameterHints) {
     const imports = await importedCompletionModel(doc, environment);
     const parentheses = matchingParentheses(code, lexical.mask);
@@ -40,6 +47,60 @@ export async function provideInlayHints(
   // Return and import alias inference is deliberately omitted: the active
   // frontend does not expose the inferred return/alias model needed to prove it.
   return hints.sort((left, right) => doc.offsetAt(left.position) - doc.offsetAt(right.position)).slice(0, 160);
+}
+
+function addCompilerTypeHints(
+  doc: TextDocument,
+  range: LspRange,
+  snapshot: CompilerSemanticSnapshot,
+  environment: CompletionEnvironment,
+  hints: InlayHint[],
+): void {
+  if (!snapshot.occurrences) return;
+  let documentPath: string;
+  try {
+    documentPath = path.resolve(fileURLToPath(doc.uri));
+  } catch {
+    return;
+  }
+  const baseDirectory = environment.projectRoot ?? path.dirname(documentPath);
+  const start = doc.offsetAt(range.start);
+  const end = doc.offsetAt(range.end);
+  for (const occurrence of snapshot.occurrences) {
+    if (!occurrence.declaration || !["variable", "constant", "global"].includes(occurrence.kind)
+      || !occurrence.type?.display || !occurrence.location.path) continue;
+    const occurrencePath = path.resolve(baseDirectory, occurrence.location.path);
+    if (occurrencePath !== documentPath) continue;
+    const lineStart = doc.offsetAt({ line: occurrence.location.line, character: 0 });
+    const line = doc.getText({
+      start: { line: occurrence.location.line, character: 0 },
+      end: { line: occurrence.location.line + 1, character: 0 },
+    }).replace(/[\r\n]+$/, "");
+    const character = lspCharacterFromCompilerColumn(line, occurrence.location.character) + occurrence.name.length;
+    const position = { line: occurrence.location.line, character };
+    const offset = doc.offsetAt(position);
+    if (offset < start || offset > end) continue;
+    const afterName = doc.getText().slice(offset, Math.min(doc.getText().length, lineStart + line.length));
+    if (!/^\s*=/.test(afterName)) continue;
+    hints.push({
+      position,
+      label: `: ${occurrence.type.display}`,
+      kind: InlayHintKind.Type,
+      paddingLeft: true,
+      data: { stableId: occurrence.stableId, typeId: occurrence.typeId },
+    });
+  }
+}
+
+function lspCharacterFromCompilerColumn(line: string, targetColumn: number): number {
+  let compilerColumn = 0;
+  let utf16Character = 0;
+  for (const scalar of line) {
+    if (compilerColumn >= targetColumn) break;
+    compilerColumn += scalar === "\t" ? 8 - (compilerColumn % 8) : 1;
+    utf16Character += scalar.length;
+  }
+  return utf16Character;
 }
 
 function addLiteralTypeHints(

@@ -58,6 +58,9 @@ export interface CompilerSemanticType {
 
 export interface CompilerSemanticSymbol {
   id?: number;
+  stableId?: string | null;
+  typeId?: string | null;
+  functionId?: string | null;
   name: string;
   qualifiedName?: string;
   kind: string;
@@ -65,6 +68,34 @@ export interface CompilerSemanticSymbol {
   exported?: boolean;
   type?: CompilerSemanticType | null;
   location?: { path: string | null; line: number; character: number } | null;
+}
+
+export interface CompilerSemanticLocation {
+  path: string | null;
+  line: number;
+  character: number;
+}
+
+export interface CompilerSemanticOccurrence {
+  name: string;
+  kind: string;
+  symbolId: number | null;
+  stableId?: string | null;
+  typeId?: string | null;
+  definition: CompilerSemanticLocation;
+  location: CompilerSemanticLocation;
+  length: number;
+  declaration: boolean;
+  type: CompilerSemanticType | null;
+}
+
+export interface CompilerSemanticCallEdge {
+  callerId: string;
+  calleeId: string;
+  targetSymbolId: string;
+  calleeName: string;
+  length: number;
+  location: CompilerSemanticLocation;
 }
 
 export interface CompilerSemanticReference {
@@ -97,10 +128,12 @@ export interface CompilerSemanticImport {
 
 export interface CompilerSemanticSnapshot {
   schema: "vitte.semantic-analysis";
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   complete: true;
   symbols: CompilerSemanticSymbol[];
   imports?: CompilerSemanticImport[];
+  occurrences?: CompilerSemanticOccurrence[];
+  calls?: CompilerSemanticCallEdge[];
 }
 
 interface SnapshotCacheEntry {
@@ -225,6 +258,7 @@ export async function readCompilerSemanticSnapshot(
   const env = compilerEnvironment(document, environment, cwd);
   const key = createHash("sha256")
     .update(compilerFingerprint(compiler)).update("\0").update(cwd).update("\0").update(source).update("\0")
+    .update(document.uri).update("\0")
     .update(env.PATH ?? "").update("\0")
     .update(env.VITTE_PATH ?? "")
     .update("\0").update((environment.modulePaths ?? []).join(path.delimiter))
@@ -243,7 +277,13 @@ export async function readCompilerSemanticSnapshot(
       waiters: 0,
       settled: false,
     };
-    created.promise = runCompilerSnapshot(compiler, cwd, env, source, created.cancellation.token)
+    let sourcePath: string | undefined;
+    try {
+      if (document.uri.startsWith("file:")) sourcePath = fileURLToPath(document.uri);
+    } catch {
+      sourcePath = undefined;
+    }
+    created.promise = runCompilerSnapshot(compiler, cwd, env, source, created.cancellation.token, sourcePath)
       .then((snapshot) => {
         if (created.cancellation.token.isCancellationRequested) return undefined;
         SNAPSHOT_CACHE.set(key, {
@@ -264,6 +304,21 @@ export async function readCompilerSemanticSnapshot(
   }
 
   return waitForSnapshotFlight(key, flight, token);
+}
+
+export async function requestCompilerSemanticSnapshot(
+  document: TextDocument,
+  environment: CompletionEnvironment,
+  token?: CancellationToken,
+): Promise<CompilerSemanticSnapshot | null | undefined> {
+  const persistent = await requestPersistentCompiler<unknown>(document, environment,
+    "vitte/semanticSnapshot", { textDocument: { uri: document.uri } }, token);
+  if (persistent) {
+    return persistent.status === "ready"
+      ? parseCompilerSemanticSnapshot(persistent.value) ?? null
+      : null;
+  }
+  return readCompilerSemanticSnapshot(document, environment, document.getText(), token);
 }
 
 function waitForSnapshotFlight(
@@ -672,11 +727,15 @@ function runCompilerSnapshot(
   env: NodeJS.ProcessEnv,
   source: string,
   token?: CancellationToken,
+  sourcePath?: string,
 ): Promise<CompilerSemanticSnapshot | undefined> {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(compiler, ["--editor-json", "-"], {
+      const args = ["--editor-json"];
+      if (sourcePath) args.push("--editor-source-path", sourcePath);
+      args.push("-");
+      child = spawn(compiler, args, {
         cwd,
         env,
         windowsHide: true,
@@ -742,19 +801,36 @@ function runCompilerSnapshot(
   });
 }
 
-function isCompilerSemanticSnapshot(value: unknown): value is CompilerSemanticSnapshot {
-  if (!isRecord(value)) return false;
+export function parseCompilerSemanticSnapshot(value: unknown): CompilerSemanticSnapshot | undefined {
+  if (!isRecord(value)) return undefined;
   const candidate = value;
   if (!(candidate.schema === "vitte.semantic-analysis"
-    && candidate.schemaVersion === 1
+    && (candidate.schemaVersion === 1 || candidate.schemaVersion === 2)
     && candidate.complete === true
-    && Array.isArray(candidate.symbols))) return false;
-  if (!candidate.symbols.every(isCompilerSemanticSymbol)) return false;
+    && Array.isArray(candidate.symbols))) return undefined;
+  if (!candidate.symbols.every(isCompilerSemanticSymbol)) return undefined;
+  if (candidate.schemaVersion === 2 && !candidate.symbols.every((symbol) =>
+    isRecord(symbol) && symbol.stableId !== undefined && symbol.typeId !== undefined && symbol.functionId !== undefined)) return undefined;
   if (candidate.imports !== undefined) {
-    if (!Array.isArray(candidate.imports)) return false;
-    if (!candidate.imports.every(isCompilerSemanticImport)) return false;
+    if (!Array.isArray(candidate.imports)) return undefined;
+    if (!candidate.imports.every(isCompilerSemanticImport)) return undefined;
   }
-  return true;
+  if (candidate.schemaVersion === 2) {
+    if (!Array.isArray(candidate.occurrences) || !candidate.occurrences.every(isCompilerSemanticOccurrence)
+      || !candidate.occurrences.every((occurrence) => isRecord(occurrence)
+        && occurrence.stableId !== undefined && occurrence.typeId !== undefined)
+      || !Array.isArray(candidate.calls) || !candidate.calls.every(isCompilerSemanticCallEdge)) return undefined;
+  } else {
+    if (candidate.occurrences !== undefined
+      && (!Array.isArray(candidate.occurrences) || !candidate.occurrences.every(isCompilerSemanticOccurrence))) return undefined;
+    if (candidate.calls !== undefined
+      && (!Array.isArray(candidate.calls) || !candidate.calls.every(isCompilerSemanticCallEdge))) return undefined;
+  }
+  return candidate as unknown as CompilerSemanticSnapshot;
+}
+
+function isCompilerSemanticSnapshot(value: unknown): value is CompilerSemanticSnapshot {
+  return parseCompilerSemanticSnapshot(value) !== undefined;
 }
 
 function isCompilerSemanticQuery(value: unknown): value is CompilerSemanticQuery {
@@ -805,11 +881,45 @@ function isCompilerSemanticSymbol(value: unknown): value is CompilerSemanticSymb
     || typeof value.name !== "string"
     || typeof value.kind !== "string") return false;
   if (value.id !== undefined && !isSafeInteger(value.id)) return false;
+  if (value.stableId !== undefined
+    && !isStableSemanticId(value.stableId, value.kind === "field" ? "field" : "symbol")) return false;
+  if (value.typeId !== undefined && !isStableSemanticId(value.typeId, "type")) return false;
+  if (value.functionId !== undefined && !isStableSemanticId(value.functionId, "function")) return false;
   if (value.qualifiedName !== undefined && typeof value.qualifiedName !== "string") return false;
   if (value.mutable !== undefined && typeof value.mutable !== "boolean") return false;
   if (value.exported !== undefined && typeof value.exported !== "boolean") return false;
   if (value.type !== undefined && value.type !== null && !isCompilerSemanticType(value.type)) return false;
   return value.location === undefined || value.location === null || isCompilerLocation(value.location);
+}
+
+function isStableSemanticId(value: unknown, domain?: "symbol" | "type" | "function" | "field"): boolean {
+  return value === null || (typeof value === "string"
+    && /^(?:symbol|type|function|field):[0-9a-f]{16}$/.test(value)
+    && (!domain || value.startsWith(`${domain}:`)));
+}
+
+function isCompilerSemanticOccurrence(value: unknown): value is CompilerSemanticOccurrence {
+  return isRecord(value)
+    && typeof value.name === "string" && value.name.length > 0
+    && typeof value.kind === "string"
+    && (value.symbolId === null || isSafeInteger(value.symbolId))
+    && (value.stableId === undefined || isStableSemanticId(value.stableId))
+    && (value.typeId === undefined || isStableSemanticId(value.typeId, "type"))
+    && isCompilerLocation(value.definition)
+    && isCompilerLocation(value.location)
+    && isSafeInteger(value.length, 1)
+    && typeof value.declaration === "boolean"
+    && (value.type === null || isCompilerSemanticType(value.type));
+}
+
+function isCompilerSemanticCallEdge(value: unknown): value is CompilerSemanticCallEdge {
+  return isRecord(value)
+    && typeof value.callerId === "string" && /^function:[0-9a-f]{16}$/.test(value.callerId)
+    && typeof value.calleeId === "string" && /^function:[0-9a-f]{16}$/.test(value.calleeId)
+    && typeof value.targetSymbolId === "string" && /^symbol:[0-9a-f]{16}$/.test(value.targetSymbolId)
+    && typeof value.calleeName === "string" && value.calleeName.length > 0
+    && isSafeInteger(value.length, 1)
+    && isCompilerLocation(value.location);
 }
 
 function isCompilerSemanticType(value: unknown, depth = 0): value is CompilerSemanticType {

@@ -56,6 +56,7 @@ const PERSISTENT_METHODS = [
   "textDocument/definition", "textDocument/typeDefinition", "textDocument/references",
   "textDocument/prepareRename", "textDocument/rename", "textDocument/documentSymbol",
   "workspace/symbol", "textDocument/semanticTokens/full",
+  "vitte/semanticSnapshot",
 ] as const;
 
 const sessions = new Map<string, PersistentCompilerSession>();
@@ -172,6 +173,7 @@ function methodPriority(method: string): number {
   if (method === "textDocument/references" || method === "textDocument/rename") return 60;
   if (method === "textDocument/documentSymbol" || method === "workspace/symbol") return 30;
   if (method.startsWith("textDocument/semanticTokens")) return 20;
+  if (method === "vitte/semanticSnapshot") return 25;
   return 10;
 }
 
@@ -246,6 +248,13 @@ function isWorkspaceEdit(value: unknown): boolean {
 }
 
 function validResponse(method: string, value: unknown): boolean {
+  if (method === "vitte/semanticSnapshot") {
+    if (value === null || !isRecord(value) || value.schema !== "vitte.semantic-analysis"
+      || (value.schemaVersion !== 1 && value.schemaVersion !== 2) || value.complete !== true
+      || !Array.isArray(value.symbols)) return false;
+    if (value.schemaVersion === 2 && (!Array.isArray(value.occurrences) || !Array.isArray(value.calls))) return false;
+    return true;
+  }
   if (method === "textDocument/hover") {
     return value === null || (isRecord(value) && isMarkup(value.contents));
   }
@@ -321,6 +330,7 @@ class PersistentCompilerSession {
   private readonly pending = new Map<string, QueuedRequest>();
   private readonly openDocuments = new Map<string, OpenDocument>();
   private capabilities: Record<string, unknown> = {};
+  private customCapabilities = new Set<string>();
   private syncTail: Promise<void> = Promise.resolve();
   private draining = false;
   private ready = false;
@@ -373,7 +383,9 @@ class PersistentCompilerSession {
   }
 
   supports(method: string): boolean {
-    return this.isReady && hasCapability(this.capabilities, method);
+    return this.isReady && (method === "vitte/semanticSnapshot"
+      ? this.customCapabilities.has("semanticSnapshot")
+      : hasCapability(this.capabilities, method));
   }
 
   async initialize(): Promise<boolean> {
@@ -400,6 +412,9 @@ class PersistentCompilerSession {
       const vitte = experimental && isRecord(experimental.vitte) ? experimental.vitte : undefined;
       if (vitte?.protocolVersion !== 1 || vitte.negotiated !== true) return false;
       this.capabilities = response.capabilities;
+      this.customCapabilities = new Set(Array.isArray(vitte.capabilities)
+        ? vitte.capabilities.filter((capability): capability is string => typeof capability === "string")
+        : []);
       await this.rpc.sendNotification("initialized", {});
       this.ready = true;
       return true;

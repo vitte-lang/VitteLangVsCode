@@ -1,13 +1,13 @@
 {
   "schema": "vitte-capabilities@1",
-  "matrixVersion": "1.0.31",
+  "matrixVersion": "1.0.32",
   "updated": "2026-12-31",
   "versions": {
     "extension": "2.3.11",
     "languageServer": "2.3.11",
     "compilerEvidence": "2.1_01.2026",
     "nativeDebugCompilerEvidence": "1.0_12.2026_4",
-    "compilerRevision": "21c8938aeb5987beda964f36464336eff9842c98"
+    "compilerRevision": "3d3f19696a07e052d98e9f06234407e81ec697c0"
   },
   "statusDefinitions": {
     "implemented": "Behavior exists and has an automated test for the stated scope.",
@@ -263,8 +263,8 @@
       "status": "partial",
       "advertised": true,
       "setting": "references",
-      "provider": "Vitte compiler cursor query for checked symbols, with Vitte language server workspace source index",
-      "description": "Uses compiler-resolved identity and reference locations for bindings, callables and fields in the root source's loaded module units. The workspace source scan is used when checked references are unavailable; it does not extend an existing compiler result to every reverse importer.",
+      "provider": "Vitte compiler stable symbol and field IDs with checked occurrences, plus Vitte language server workspace source index",
+      "description": "Uses compiler-resolved stable symbol or field identity and checked reference locations for bindings, callables and fields in the root source's loaded module units. The workspace source scan is used when checked references are unavailable; it does not extend an existing compiler result to every reverse importer.",
       "limitation": "The compiler query does not return a complete workspace-wide reference graph. Type syntax references and occurrences in modules not loaded by the current root continue through the bounded source scan.",
       "evidence": [
         "test/language.test.cjs: navigation resolves current procedures, struct fields, imports and workspace references",
@@ -354,9 +354,9 @@
       "status": "partial",
       "advertised": true,
       "setting": "semanticTokens",
-      "provider": "Vitte language server lexical scanner",
+      "provider": "Persistent Vitte compiler semantic occurrences with stable symbol, field and type IDs; lexical scanner fallback",
       "description": "Highlights lexical comments and strings, declarations and resolved local references, struct types and fields, modifiers, keywords, literals and symbolic operators; supports semantic token deltas. TextMate remains the lexical fallback.",
-      "limitation": "Roles remain source-index resolved for the supported subset, with lexical fallback for unresolved or generated names. Cursor queries do not provide whole-file token identities or semantic token deltas from the compiler.",
+      "limitation": "Checked declarations and references use the compiler's occurrence graph; comments, strings, keywords and unresolved or incomplete-source spans use the lexical scanner. Semantic token wire data does not carry compiler IDs, and compiler token deltas are not provided.",
       "evidence": [
         "test/language.test.cjs: semantic tokens classify types, mutable bindings, fields and canonical numbers",
         "test/language.test.cjs: semantic tokens classify current declarations and mask hash comments and strings"
@@ -368,9 +368,9 @@
       "status": "partial",
       "advertised": true,
       "setting": "inlayHints",
-      "provider": "Vitte language server source index and signature parser",
-      "description": "Shows types for simple literal initializers and parameter names at calls with one proven local or imported signature. Verbosity controls are provided per hint class.",
-      "limitation": "These source-derived hints do not query compiler inference. Ambiguous signatures and non-literal expressions are omitted. Return-type and import-alias hints remain unavailable and their settings default off.",
+      "provider": "Persistent Vitte compiler checked occurrences and type IDs, with signature parser fallback for parameter names",
+      "description": "Shows compiler-inferred types for checked variable, constant and global initializers whose declaration omits an explicit type, and parameter names at calls with one proven local or imported signature. Older compilers retain the literal-only type fallback. Verbosity controls are provided per hint class.",
+      "limitation": "Type hints require a complete checked snapshot and currently cover simple `name = expression` declarations. Ambiguous signatures are omitted. Return-type and import-alias hints remain unavailable and their settings default off.",
       "followUp": "CAP-LSP-001",
       "evidence": [
         "test/language.test.cjs: inlay hints show only literal types and uniquely resolved parameter names"
@@ -381,9 +381,9 @@
       "label": "Code lenses",
       "status": "partial",
       "advertised": true,
-      "provider": "Vitte language server source index and VS Code references command",
-      "description": "Adds Find references lenses to source-indexed procedures and types.",
-      "limitation": "Reference results use the bounded source index, not a compiler reference graph. Run-test lenses are not present; discovered procedure cases are available in Test Explorer.",
+      "provider": "Persistent Vitte compiler stable declaration identities, with source index compatibility fallback and VS Code references command",
+      "description": "Adds Find references lenses to checked compiler function and type declarations when a schema v2 semantic snapshot is available. Older compilers and unavailable snapshots use the source index compatibility path.",
+      "limitation": "The lens position is compiler-resolved, but its command opens the separately bounded references provider and is not an exhaustive workspace graph. Run-test lenses are not present; discovered procedure cases are available in Test Explorer.",
       "followUp": "CAP-LSP-001",
       "evidence": [
         "test/language.test.cjs: bundled server serves editor features, navigation and workspace symbols over stdio LSP"
@@ -430,11 +430,13 @@
       "label": "Call hierarchy",
       "status": "partial",
       "advertised": true,
-      "provider": "Vitte language server source index for the open document",
-      "description": "Prepares local procedure and entry points and reports incoming and outgoing calls when a declared target can be resolved in the same open document.",
-      "limitation": "Call edges are lexical and limited to the open document. Imported procedures, compiler-resolved overload identities, generated code and workspace-wide call graphs are not included.",
+      "provider": "Persistent Vitte compiler HIR call edges keyed by stable FunctionId, with source index compatibility fallback",
+      "description": "Prepares checked function declarations and reports incoming and outgoing calls by compiler-resolved function identity across the root compilation's loaded module units. Older compilers or unavailable checked snapshots use the local source index fallback.",
+      "limitation": "Only calls represented in a complete checked snapshot are shown; the root compilation does not index every reverse importer in the workspace. Overloads and generated calls are not supported by the current language/compiler model.",
       "evidence": [
-        "test/language.test.cjs: call hierarchy resolves local incoming and outgoing calls and ignores comments"
+        "test/language.test.cjs: call hierarchy resolves local incoming and outgoing calls and ignores comments",
+        "tests/semantic/run: editor-analysis schema v2 call edges carry caller, callee and target stable IDs",
+        "tests/lsp/run.py: persistent vitte/semanticSnapshot returns compiler stable function IDs"
       ]
     },
     {

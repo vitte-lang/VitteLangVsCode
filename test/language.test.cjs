@@ -28,9 +28,12 @@ const {
   prepareCallHierarchy,
   callHierarchyIncoming,
   callHierarchyOutgoing,
+  prepareCompilerCallHierarchy,
+  compilerCallHierarchyIncoming,
+  compilerCallHierarchyOutgoing,
 } = require('../server/out/src/navigation');
 const { provideCompletions, configureCompletions } = require('../server/out/src/completion');
-const { readCompilerSemanticQuery } = require('../server/out/src/compilerSemantic');
+const { readCompilerSemanticQuery, readCompilerSemanticSnapshot } = require('../server/out/src/compilerSemantic');
 const { findUniqueModulePathFileMove, vitteImportPathReferences, formatVitteImportPath } = require('../server/out/src/moduleResolver');
 const { indexDocument, getDocumentIndex, clearIndex } = require('../server/out/src/indexer');
 const { provideSignatureHelp, provideSignatureHelpWithImports } = require('../server/out/src/signatureHelp');
@@ -476,6 +479,44 @@ test('call hierarchy resolves local incoming and outgoing calls and ignores comm
   assert.deepEqual(prepareCallHierarchy(document, document.positionAt(text.indexOf('# leaf()') + 3), uri), []);
 });
 
+test('checked semantic snapshot IDs drive inferred type hints and call hierarchy edges', async (t) => {
+  if (!nativeSemanticCompiler || !nativeSemanticQueryAvailable) return t.skip('native semantic snapshot compiler is unavailable');
+  const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'vitte-semantic-identities-'));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const file = path.join(temporary, 'main.vit');
+  const uri = require('node:url').pathToFileURL(file).toString();
+  const source = [
+    'proc leaf() -> i32',
+    '    return 7',
+    'proc root() -> i32',
+    '    const answer = leaf()',
+    '    return answer',
+  ].join('\n');
+  const document = TextDocument.create(uri, 'vit', 1, source);
+  const environment = { compilerPath: nativeSemanticCompiler, projectRoot: temporary, workspaceRoots: [temporary] };
+  const snapshot = await readCompilerSemanticSnapshot(document, environment, source);
+  assert.equal(snapshot?.schemaVersion, 2);
+  assert.ok(snapshot.symbols.some(symbol => symbol.stableId?.startsWith('symbol:') && symbol.typeId?.startsWith('type:')));
+  assert.equal(snapshot.calls.length, 1);
+  assert.match(snapshot.calls[0].callerId, /^function:[0-9a-f]{16}$/);
+  assert.match(snapshot.calls[0].calleeId, /^function:[0-9a-f]{16}$/);
+
+  const root = path.dirname(file);
+  const leafItem = prepareCompilerCallHierarchy(document,
+    document.positionAt(source.indexOf('leaf')), uri, snapshot, root)[0];
+  const rootItem = prepareCompilerCallHierarchy(document,
+    document.positionAt(source.indexOf('root') + 1), uri, snapshot, root)[0];
+  assert.equal(leafItem?.name, 'leaf');
+  assert.equal(rootItem?.name, 'root');
+  assert.equal(compilerCallHierarchyIncoming(document, leafItem, snapshot, root)[0]?.from.name, 'root');
+  assert.equal(compilerCallHierarchyOutgoing(document, rootItem, snapshot, root)[0]?.to.name, 'leaf');
+
+  const hints = await provideInlayHints(document,
+    { start: { line: 0, character: 0 }, end: { line: 4, character: 100 } },
+    { parameterHints: false, returnHints: false, aliasHints: false }, environment, snapshot);
+  assert.ok(hints.some(hint => hint.label === ': i32' && hint.position.line === 3));
+});
+
 test('navigation resolves current procedures, struct fields, imports and workspace references', async (t) => {
   const project = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'vitte-navigation-'));
   t.after(() => fs.rmSync(project, { recursive: true, force: true }));
@@ -770,7 +811,7 @@ test('versioned capability matrix records evidence and gates advertised behavior
   assert.ok(matrix.followUps.every(item => item.status === 'planned' && /^CAP-[A-Z]+-\d+$/.test(item.id)));
   assert.equal(matrix.versions.compilerEvidence, '2.1_01.2026');
   assert.equal(matrix.versions.nativeDebugCompilerEvidence, '1.0_12.2026_4');
-  assert.equal(matrix.versions.compilerRevision, '21c8938aeb5987beda964f36464336eff9842c98');
+  assert.equal(matrix.versions.compilerRevision, '3d3f19696a07e052d98e9f06234407e81ec697c0');
 });
 
 test('every advertised editor capability has positive and negative regression evidence', () => {
@@ -963,7 +1004,7 @@ test('bundled server serves editor features, navigation and workspace symbols ov
     'proc compute(value: i32) -> i32',
     '    return value',
     'proc main()',
-    '    compute(1)',
+    '    const inferred = compute(1)',
   ].join('\n');
   await connection.sendNotification('textDocument/didOpen', { textDocument: { uri: navigationUri, languageId: 'vit', version: 1, text: navigationText } });
   const navDoc = TextDocument.create(navigationUri, 'vit', 1, navigationText);
@@ -990,6 +1031,11 @@ test('bundled server serves editor features, navigation and workspace symbols ov
   });
   const outgoingCalls = await connection.sendRequest('callHierarchy/outgoingCalls', { item: mainCallItem[0] });
   assert.equal(outgoingCalls[0]?.to.name, 'compute');
+  const compilerTypeHints = await connection.sendRequest('textDocument/inlayHint', {
+    textDocument: { uri: navigationUri },
+    range: { start: { line: 7, character: 0 }, end: { line: 7, character: 100 } },
+  });
+  assert.ok(compilerTypeHints.some(hint => hint.label === ': i32' && hint.position.line === 7));
 
   const importPath = path.join(workspace, 'diskapi.vitl');
   fs.writeFileSync(importPath, 'proc workspaceApi(value: i32) -> i32\n    return value\n');
