@@ -1285,13 +1285,17 @@ function withHierarchyBackpressure<T>(
   if (isBreakerActive()) return Promise.resolve(null);
   const requestedVersion = uri ? documents.get(uri)?.version : undefined;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return withBackpressure(() => {
     if (!uri) return Promise.resolve(null);
     const doc = documents.get(uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return Promise.resolve(null);
+    if (!doc) return Promise.resolve(null);
+    const isCurrent = (): boolean => requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      && workspaceContentRevision === requestedWorkspaceRevision;
+    if (!isCurrent()) return Promise.resolve(null);
     if (tooLarge(doc)) { explainLargeDocument(contextName); return Promise.resolve(null); }
     try {
-      return Promise.resolve(compute(doc));
+      return Promise.resolve(compute(doc)).then((result) => isCurrent() ? result : null);
     } catch (e) {
       logErr(contextName, e);
       return Promise.resolve(null);
@@ -1450,10 +1454,14 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams, token?: Cancell
   if (isBreakerActive()) return [];
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return withBackpressure(async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+    if (!doc) return [];
+    const isCurrent = (): boolean => requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      && workspaceContentRevision === requestedWorkspaceRevision;
+    if (!isCurrent()) return [];
     if (tooLarge(doc)) { explainLargeDocument("documentSymbols"); return []; }
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
@@ -1464,7 +1472,7 @@ connection.onDocumentSymbol(async (params: DocumentSymbolParams, token?: Cancell
         : undefined;
       const symbols = persistentSymbols
         ?? await withTimeout(Promise.resolve(documentSymbols(doc)), timeoutFor("documentSymbols"));
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!isCurrent()) return [];
       metric("documentSymbols", start, doc.uri, symbols.length);
       recordSuccess();
       return symbols;
@@ -2041,24 +2049,28 @@ connection.languages.inlayHint.on(async (params: InlayHintParams, token?: Cancel
   if (isBreakerActive()) return [];
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return withBackpressure(async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+    if (!doc) return [];
+    const isCurrent = (): boolean => requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      && workspaceContentRevision === requestedWorkspaceRevision;
+    if (!isCurrent()) return [];
     if (tooLarge(doc)) { explainLargeDocument("inlayHints"); return []; }
     if (!featureEnabled("inlayHints")) return [];
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!isCurrent()) return [];
       const prefs = await resolveInlayPrefs(params.textDocument.uri);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!isCurrent()) return [];
       const snapshot = await requestCompilerSemanticSnapshot(doc, environment, token);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!isCurrent()) return [];
       const hints = await withTimeout(
         provideInlayHints(doc, params.range, prefs, environment, snapshot),
         timeoutFor("inlayHints")
       );
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+      if (!isCurrent()) return [];
       metric("inlayHints", start, doc.uri, hints.length);
       recordSuccess();
       return hints;
@@ -2077,11 +2089,15 @@ connection.onCodeLens(async (params: CodeLensParams, token?: CancellationToken):
   if (!doc) return [];
   if (tooLarge(doc)) { explainLargeDocument("code lens"); return []; }
   const requestedVersion = doc.version;
+  const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
+  const isCurrent = (): boolean => requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+    && workspaceContentRevision === requestedWorkspaceRevision;
   try {
     const environment = await resolveCompletionEnvironment(doc.uri);
-    if (documents.get(doc.uri)?.version !== requestedVersion || token?.isCancellationRequested) return [];
+    if (!isCurrent()) return [];
     const snapshot = await requestCompilerSemanticSnapshot(doc, environment, token);
-    if (documents.get(doc.uri)?.version !== requestedVersion || token?.isCancellationRequested) return [];
+    if (!isCurrent()) return [];
     if (snapshot?.schemaVersion === 2) {
       const currentPath = path.resolve(fileURLToPath(doc.uri));
       const compilerLenses = snapshot.symbols.flatMap((symbol): CodeLens[] => {
@@ -2103,6 +2119,7 @@ connection.onCodeLens(async (params: CodeLensParams, token?: CancellationToken):
         lens.data = { stableId: symbol.stableId ?? null, functionId: symbol.functionId ?? null, typeId: symbol.typeId ?? null };
         return [lens];
       });
+      if (!isCurrent()) return [];
       if (compilerLenses.length > 0) return compilerLenses;
     }
   } catch (error) {
@@ -2139,14 +2156,17 @@ connection.onSelectionRanges((params: SelectionRangeParams): SelectionRange[] =>
 connection.onDocumentLinks(async (params: DocumentLinkParams, token?: CancellationToken): Promise<DocumentLink[]> => {
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   const doc = documents.get(params.textDocument.uri);
   if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision) || !isCapabilityAdvertised("document-links")) return [];
+  const isCurrent = (): boolean => requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+    && workspaceContentRevision === requestedWorkspaceRevision;
   if (tooLarge(doc)) { explainLargeDocument("document links"); return []; }
   try {
     const environment = await resolveCompletionEnvironment(doc.uri);
-    if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return [];
+    if (!isCurrent()) return [];
     const links = await provideDocumentLinks(doc, environment);
-    return requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision) ? links : [];
+    return isCurrent() ? links : [];
   } catch (error) {
     logErr("documentLinks", error);
     return [];
@@ -2208,17 +2228,21 @@ connection.languages.semanticTokens.on(async (params: SemanticTokensParams, toke
   if (isBreakerActive()) return emptySemanticTokens();
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   return withBackpressure(async () => {
     const start = now();
     const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return emptySemanticTokens();
+    if (!doc) return emptySemanticTokens();
+    const isCurrent = (): boolean => requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      && workspaceContentRevision === requestedWorkspaceRevision;
+    if (!isCurrent()) return emptySemanticTokens();
     if (tooLarge(doc)) { explainLargeDocument("semantic tokens"); return emptySemanticTokens(); }
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return emptySemanticTokens();
+      if (!isCurrent()) return emptySemanticTokens();
       const persistent = await requestPersistentCompiler<unknown>(doc, environment,
         "textDocument/semanticTokens/full", { textDocument: { uri: doc.uri } }, token);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return emptySemanticTokens();
+      if (!isCurrent()) return emptySemanticTokens();
       const compilerTokens = persistent?.status === "ready"
         ? semanticTokensFromPersistentCompiler(persistent.value)
         : undefined;
@@ -2228,7 +2252,7 @@ connection.languages.semanticTokens.on(async (params: SemanticTokensParams, toke
       const tokens = compilerTokens?.data.length
         ? compilerTokens
         : await withTimeout(Promise.resolve(createSemanticTokens(doc)), timeoutFor("semanticTokens"));
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return emptySemanticTokens();
+      if (!isCurrent()) return emptySemanticTokens();
       tokens.resultId = rememberSemanticTokens(doc.uri, tokens.data);
       metric("semanticTokens", start, doc.uri, tokens.data.length / 5);
       recordSuccess();
@@ -2245,23 +2269,27 @@ connection.languages.semanticTokens.on(async (params: SemanticTokensParams, toke
 connection.languages.semanticTokens.onDelta(async (params: SemanticTokensDeltaParams, token?: CancellationToken): Promise<SemanticTokens | SemanticTokensDelta> => {
   const requestedVersion = documents.get(params.textDocument.uri)?.version;
   const requestedConfigurationRevision = configurationRevision;
+  const requestedWorkspaceRevision = workspaceContentRevision;
   const full = async (): Promise<SemanticTokens> => {
     const doc = documents.get(params.textDocument.uri);
-    if (!doc || !requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(params.textDocument.uri, []) };
+    if (!doc) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(params.textDocument.uri, []) };
+    const isCurrent = (): boolean => requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)
+      && workspaceContentRevision === requestedWorkspaceRevision;
+    if (!isCurrent()) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(params.textDocument.uri, []) };
     if (tooLarge(doc)) { explainLargeDocument("semantic tokens"); return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(params.textDocument.uri, []) }; }
     try {
       const environment = await resolveCompletionEnvironment(doc.uri);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(doc.uri, []) };
+      if (!isCurrent()) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(doc.uri, []) };
       const persistent = await requestPersistentCompiler<unknown>(doc, environment,
         "textDocument/semanticTokens/full", { textDocument: { uri: doc.uri } }, token);
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(doc.uri, []) };
+      if (!isCurrent()) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(doc.uri, []) };
       const compilerTokens = persistent?.status === "ready"
         ? semanticTokensFromPersistentCompiler(persistent.value)
         : undefined;
       const tokens = compilerTokens?.data.length
         ? compilerTokens
         : await withTimeout(Promise.resolve(createSemanticTokens(doc)), timeoutFor("semanticTokens"));
-      if (!requestDocumentIsCurrent(doc, requestedVersion, token, requestedConfigurationRevision)) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(params.textDocument.uri, []) };
+      if (!isCurrent()) return { ...emptySemanticTokens(), resultId: rememberSemanticTokens(params.textDocument.uri, []) };
       tokens.resultId = rememberSemanticTokens(doc.uri, tokens.data);
       return tokens;
     } catch (error) {

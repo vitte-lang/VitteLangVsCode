@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { locateVitteRuntime } from "../debug/runtimeLocator";
@@ -21,14 +22,16 @@ interface CliInvocation {
 }
 
 const MAX_CLI_OUTPUT_BYTES = 2 * 1024 * 1024;
-const TEST_CLI_SUPPORT = new Map<string, Promise<boolean>>();
+const TEST_CLI_SUPPORT = new Map<string, boolean>();
 const MAX_TEST_CLI_SUPPORT_ENTRIES = 24;
 
 export function registerTestExplorer(context: vscode.ExtensionContext): void {
   const controller = vscode.tests.createTestController("vitte-test-explorer", "Vitte Tests");
   const records = new Map<string, TestRecord>();
   const folderItems = new Map<string, vscode.TestItem>();
+  const activeRuns = new Set<vscode.CancellationTokenSource>();
   let refreshGeneration = 0;
+  let refreshCancellation: vscode.CancellationTokenSource | undefined;
   let refreshTimer: NodeJS.Timeout | undefined;
 
   const runSelection = async (
@@ -41,6 +44,9 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
       return;
     }
     if (records.size === 0) await refreshAll();
+    // A watcher/settings event can supersede an awaited discovery. Do not
+    // start a run from records that are being replaced or invalidated.
+    if (refreshCancellation) return;
     const excludedIds = new Set(excluded ? collectTests(excluded, records).map((item) => item.id) : []);
     const selected = (requested ? collectTests(requested, records) : collectTests([...folderItems.values()], records))
       .filter((item) => !excludedIds.has(item.id));
@@ -48,12 +54,15 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
       requested ? [...requested] : undefined,
       excluded ? [...excluded] : undefined,
     ));
+    const runCancellation = new vscode.CancellationTokenSource();
+    const externalCancellation = token.onCancellationRequested(() => runCancellation.cancel());
+    activeRuns.add(runCancellation);
     try {
       for (const item of selected) {
         const record = records.get(item.id);
         if (!record) continue;
         run.enqueued(item);
-        if (token.isCancellationRequested) {
+        if (runCancellation.token.isCancellationRequested) {
           run.skipped(item);
           continue;
         }
@@ -63,9 +72,9 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
           record.cli,
           ["test", "--run", record.testId, "--format", "json"],
           record.root,
-          token,
+          runCancellation.token,
         );
-        if (invocation.canceled || token.isCancellationRequested) {
+        if (invocation.canceled || runCancellation.token.isCancellationRequested) {
           run.skipped(item);
           continue;
         }
@@ -87,6 +96,9 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
         else run.errored(item, message, result?.durationMs ?? duration);
       }
     } finally {
+      externalCancellation.dispose();
+      activeRuns.delete(runCancellation);
+      runCancellation.dispose();
       run.end();
     }
   };
@@ -98,36 +110,52 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
     true,
   );
 
-  const refreshFolder = async (folder: vscode.WorkspaceFolder, generation: number): Promise<void> => {
-    const key = folder.uri.toString();
+  const clearFolder = (key: string): void => {
     const existing = folderItems.get(key);
     if (existing) controller.items.delete(existing.id);
     folderItems.delete(key);
-    for (const id of records.keys()) {
-      if (id.startsWith(`workspace:${key}/test:`)) records.delete(id);
+    for (const [id, record] of records) {
+      if (record.item.id.startsWith(`workspace:${key}/test:`)) records.delete(id);
     }
-    if (!vscode.workspace.isTrusted || generation !== refreshGeneration) return;
+  };
+
+  const refreshFolder = async (
+    folder: vscode.WorkspaceFolder,
+    generation: number,
+    token: vscode.CancellationToken,
+  ): Promise<void> => {
+    const key = folder.uri.toString();
+    const isCurrent = (): boolean => generation === refreshGeneration && !token.isCancellationRequested;
+    if (!vscode.workspace.isTrusted || !isCurrent()) return;
 
     const root = projectRootForFolder(folder);
     const runtime = await locateVitteRuntime(undefined, folder.uri);
-    if (generation !== refreshGeneration || !runtime.cliPath || !runtime.found) return;
-    if (!await supportsStructuredTestCli(runtime.cliPath, root)) return;
-    const invocation = await invokeCli(runtime.cliPath, ["test", "--discover", "--format", "json"], root);
-    if (generation !== refreshGeneration || invocation.code !== 0 || invocation.error) {
+    if (!isCurrent()) return;
+    if (!runtime.cliPath || !runtime.found
+      || !await supportsStructuredTestCli(runtime.cliPath, root, token)) {
+      if (isCurrent()) clearFolder(key);
+      return;
+    }
+    const invocation = await invokeCli(runtime.cliPath, ["test", "--discover", "--format", "json"], root, token);
+    if (!isCurrent() || invocation.canceled) return;
+    if (invocation.code !== 0 || invocation.error) {
       if (invocation.error || invocation.stderr.trim()) {
         console.warn(`Vitte test discovery failed for ${folder.name}: ${invocation.error ?? invocation.stderr.trim()}`);
       }
+      clearFolder(key);
       return;
     }
-      const discovery = parseTestDiscovery(invocation.stdout, root);
+    const discovery = parseTestDiscovery(invocation.stdout, root);
     if (!discovery?.complete) {
       console.warn(`Vitte test discovery returned no complete result for ${folder.name}.`);
+      clearFolder(key);
       return;
     }
 
+    // Build the replacement tree off-controller, then publish it in one step.
+    // A canceled/stale discovery never removes the last complete tree.
     const rootItem = controller.createTestItem(`workspace:${key}`, folder.name, folder.uri);
-    folderItems.set(key, rootItem);
-    controller.items.add(rootItem);
+    const nextRecords = new Map<string, TestRecord>();
     for (const descriptor of discovery.tests) {
       const sourceUri = vscode.Uri.parse(descriptor.uri);
       const fileId = descriptor.fileId ?? descriptor.id;
@@ -162,11 +190,21 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
       const character = Math.max(0, Math.trunc(descriptor.location.character));
       item.range = new vscode.Range(line, character, line, character);
       collection.add(item);
-      records.set(item.id, { cli: runtime.cliPath, root, testId: descriptor.id, item });
+      nextRecords.set(item.id, { cli: runtime.cliPath, root, testId: descriptor.id, item });
     }
+    if (!isCurrent()) return;
+    clearFolder(key);
+    folderItems.set(key, rootItem);
+    controller.items.add(rootItem);
+    for (const [id, record] of nextRecords) records.set(id, record);
   };
 
   const refreshAll = async (): Promise<void> => {
+    refreshCancellation?.cancel();
+    for (const activeRun of activeRuns) activeRun.cancel();
+    refreshCancellation?.dispose();
+    const cancellation = new vscode.CancellationTokenSource();
+    refreshCancellation = cancellation;
     const generation = ++refreshGeneration;
     const folders = vscode.workspace.workspaceFolders ?? [];
     const activeKeys = new Set(folders.map((folder) => folder.uri.toString()));
@@ -178,7 +216,14 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
         if (id.startsWith(`workspace:${key}/test:`)) records.delete(id);
       }
     }
-    await Promise.all(folders.map((folder) => refreshFolder(folder, generation)));
+    try {
+      await Promise.all(folders.map((folder) => refreshFolder(folder, generation, cancellation.token)));
+    } finally {
+      if (refreshCancellation === cancellation) {
+        refreshCancellation = undefined;
+        cancellation.dispose();
+      }
+    }
   };
   controller.refreshHandler = () => refreshAll();
 
@@ -205,10 +250,15 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => { void refreshAll(); }),
     vscode.workspace.onDidGrantWorkspaceTrust(() => { void refreshAll(); }),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("vitte")) void refreshAll();
+    }),
   );
 
   const watcher = vscode.workspace.createFileSystemWatcher("**/{test,tests}/**/*.vit");
   const scheduleRefresh = (): void => {
+    refreshCancellation?.cancel();
+    for (const activeRun of activeRuns) activeRun.cancel();
     if (refreshTimer) clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => { void refreshAll(); }, 250);
   };
@@ -217,25 +267,40 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
     watcher.onDidCreate(scheduleRefresh),
     watcher.onDidDelete(scheduleRefresh),
     watcher.onDidChange(scheduleRefresh),
-    { dispose: () => { if (refreshTimer) clearTimeout(refreshTimer); } },
+    { dispose: () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshCancellation?.cancel();
+      for (const activeRun of activeRuns) activeRun.cancel();
+    } },
   );
   void refreshAll();
 }
 
-function supportsStructuredTestCli(cli: string, root: string): Promise<boolean> {
-  const cached = TEST_CLI_SUPPORT.get(cli);
-  if (cached) return cached;
-  const probe = invokeCli(cli, ["help"], root).then((result) => {
-    const help = `${result.stdout}\n${result.stderr}`;
-    return result.code === 0 && !result.error && /\btest\b[^\r\n]*--discover[^\r\n]*--run\b/.test(help);
-  }).catch(() => false);
-  TEST_CLI_SUPPORT.set(cli, probe);
+async function supportsStructuredTestCli(cli: string, root: string, token: vscode.CancellationToken): Promise<boolean> {
+  const key = testCliFingerprint(cli);
+  const cached = TEST_CLI_SUPPORT.get(key);
+  if (cached !== undefined) return cached;
+  const result = await invokeCli(cli, ["help"], root, token).catch(() => undefined);
+  if (!result || result.canceled || token.isCancellationRequested) return false;
+  const help = `${result.stdout}\n${result.stderr}`;
+  const supported = result.code === 0 && !result.error && /\btest\b[^\r\n]*--discover[^\r\n]*--run\b/.test(help);
+  TEST_CLI_SUPPORT.set(key, supported);
   while (TEST_CLI_SUPPORT.size > MAX_TEST_CLI_SUPPORT_ENTRIES) {
     const oldest = TEST_CLI_SUPPORT.keys().next().value;
     if (!oldest) break;
     TEST_CLI_SUPPORT.delete(oldest);
   }
-  return probe;
+  return supported;
+}
+
+function testCliFingerprint(cli: string): string {
+  const resolved = path.resolve(cli);
+  try {
+    const stat = fs.statSync(resolved);
+    return `${resolved}\0${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+  } catch {
+    return `${resolved}\0missing`;
+  }
 }
 
 function projectRootForFolder(folder: vscode.WorkspaceFolder): string {

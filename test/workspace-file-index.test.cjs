@@ -42,18 +42,38 @@ test('workspace index builds once, applies file changes, and exposes partial lim
   assert.match(partial.reason, /1 source files/);
 });
 
-test('workspace index does not follow symlinks outside the configured roots', { skip: process.platform === 'win32' }, async (t) => {
+test('workspace index contains symlink traversal to the real root and accepts Unicode file names', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-file-index-root-'));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-file-index-outside-'));
   t.after(() => {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
   });
+  fs.mkdirSync(path.join(root, 'données 日本語'));
+  const unicodeFile = path.join(root, 'données 日本語', 'café.vit');
+  fs.writeFileSync(unicodeFile, 'proc café() {}');
   fs.writeFileSync(path.join(outside, 'external.vit'), '');
-  fs.symlinkSync(outside, path.join(root, 'external'), 'dir');
+  try {
+    fs.symlinkSync(outside, path.join(root, 'external'), 'dir');
+    fs.symlinkSync(root, path.join(root, 'cycle'), 'dir');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) return t.skip('host does not permit directory symlink fixtures');
+    throw error;
+  }
   const index = new WorkspaceFileIndex();
   index.configure([root], 20, 100);
   const snapshot = await waitForIndex(index);
   assert.equal(snapshot.complete, true);
-  assert.equal(snapshot.files.length, 0);
+  assert.equal(snapshot.files.length, 1);
+  assert.equal(snapshot.files[0].path, unicodeFile);
+  assert.equal(snapshot.files.some((file) => file.path.includes('external.vit')), false);
+
+  const upper = path.join(root, 'CaseProbe.vit');
+  fs.writeFileSync(upper, 'proc caseProbe() {}');
+  const caseInsensitiveVolume = fs.existsSync(path.join(root, 'caseprobe.vit'));
+  await index.apply(pathToFileURL(upper).toString(), 'created');
+  await index.apply(pathToFileURL(path.join(root, 'caseprobe.vit')).toString(), 'changed');
+  const afterCaseAlias = index.snapshot();
+  assert.equal(afterCaseAlias.files.filter((file) => file.path.toLocaleLowerCase('en-US') === upper.toLocaleLowerCase('en-US')).length, 1);
+  if (!caseInsensitiveVolume) assert.equal(afterCaseAlias.files.some((file) => file.path === path.join(root, 'caseprobe.vit')), false);
 });

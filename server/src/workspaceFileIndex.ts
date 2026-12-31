@@ -1,3 +1,4 @@
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -248,7 +249,10 @@ export class WorkspaceFileIndex {
 
 function normalizedForComparison(value: string): string {
   const resolved = path.resolve(value);
-  return process.platform === "win32" ? resolved.toLocaleLowerCase("en-US") : resolved;
+  if (process.platform === "win32") return resolved.toLocaleLowerCase("en-US");
+  // realpath gives the filesystem's canonical spelling on case-insensitive
+  // macOS volumes, while preserving distinct names on case-sensitive ones.
+  try { return path.resolve(fsSync.realpathSync.native(resolved)); } catch { return resolved; }
 }
 
 function isWithinRoots(candidate: string, roots: string[]): boolean {

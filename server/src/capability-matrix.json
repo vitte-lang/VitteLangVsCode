@@ -1,6 +1,6 @@
 {
   "schema": "vitte-capabilities@1",
-  "matrixVersion": "1.0.32",
+  "matrixVersion": "1.0.33",
   "updated": "2026-12-31",
   "versions": {
     "extension": "2.3.11",
@@ -484,9 +484,12 @@
       "status": "partial",
       "advertised": false,
       "provider": "Vitte extension and language server",
-      "description": "Rejects stale document, workspace and configuration results; cancels bounded scans and compiler diagnostics when newer input arrives; limits queued requests, indexed buffers, scan size and live diagnostic output.",
-      "limitation": "Automated regressions for cancellation, concurrent workspaces, toolchain restarts, cache invalidation, symlink loops, encoded/non-ASCII paths and platform case behavior are not recorded. This behavior is not advertised as complete.",
-      "evidence": [],
+      "description": "Rejects stale document, workspace and configuration results; cancels bounded scans, compiler diagnostics and Test Explorer runs when newer input arrives; publishes refreshed test trees only after a complete current discovery; limits queued requests, indexed buffers, scan size and live diagnostic output.",
+      "limitation": "Local macOS tests cover cancellation and stale responses across document, watched-file, configuration/toolchain-setting and workspace-folder changes, and exercise escaped Unicode paths, symlink loops/escapes and host filesystem case behavior. Direct Test Explorer provider races, a real executable replacement during an in-flight compiler query, and Windows CI remain unverified; this behavior is not advertised as complete.",
+      "evidence": [
+        "test/language.test.cjs: a delayed stdio hover is canceled or discarded after document, watched-file, configuration/toolchain-setting and workspace-folder changes",
+        "test/test-discovery.test.cjs and test/workspace-file-index.test.cjs: escaped Unicode paths, host case-sensitivity probe, symlink containment and loop handling"
+      ],
       "followUp": "CAP-LSP-004"
     }
   ],
@@ -816,12 +819,15 @@
       "liveCompilerDiagnosticOutputBytes": 2097152
     },
     "logging": "vitte.trace.server supports off, messages and verbose. Source contents are not written to extension or server logs by default; request failures use a sanitized message or a document basename.",
-    "platformNotes": "File URIs are decoded with Node URL helpers, paths preserve native case rules (case-folded on Windows), and workspace traversal follows symlinks only when their targets stay inside the configured root. Windows/macOS runtime race coverage remains incomplete.",
+    "platformNotes": "File URIs are decoded with Node URL helpers. Existing paths use filesystem realpaths for canonical matching, preserving case-sensitive volumes while deduplicating case aliases on case-insensitive macOS volumes; Windows comparison is case-folded. Workspace traversal follows symlinks only when their targets stay inside the configured root. Windows execution and Windows-specific Test Explorer races remain unverified locally.",
     "evidence": [
       "npm run build: TypeScript client and language server compile on the local macOS arm64 host",
-      "test/workspace-file-index.test.cjs: progressive inventory, file change/delete updates, symlink boundary and cap reporting",
+      "test/language.test.cjs: stdio LSP request cancellation and stale hover rejection across document edits, watched-file notifications, configuration/toolchain setting changes and workspace-folder changes",
+      "test/test-discovery.test.cjs: percent-encoded Unicode paths, host case-sensitivity probe, in-root and escaping symlinks, and symlink loops",
+      "test/workspace-file-index.test.cjs: progressive inventory, file change/delete updates, Unicode paths, filesystem case behavior, symlink boundary/cycle handling and cap reporting",
+      "src/testing/testExplorer.ts: refresh cancellation on settings/files/workspace changes, transactional tree replacement and compiler executable fingerprinted capability cache",
       "npm run test:workspace-scale: synthetic 1,000, 10,000, 50,000 and 100,000-file inventories on local macOS arm64",
-      "Automated cancellation, race and cross-platform regression coverage remains open"
+      "Windows CI and direct VS Code Test Explorer provider race automation are not verified by the local macOS run"
     ],
     "followUp": "CAP-LSP-004"
   },
@@ -911,9 +917,9 @@
     },
     {
       "id": "CAP-LSP-004",
-      "label": "Add request lifecycle and cross-platform workspace regressions",
-      "status": "planned",
-      "description": "Add automated tests for cancellation and stale-result rejection across document edits, settings changes, file watcher events, workspace-folder changes and toolchain restarts; cover bounded queues, cache invalidation, symlink loops, URI escaping, non-ASCII paths and Windows/macOS case behavior."
+      "label": "Complete request lifecycle and cross-platform workspace regressions",
+      "status": "partial",
+      "description": "Local regressions now cover canceled and stale stdio LSP hovers across document, watched-file, configuration/toolchain-setting and workspace-folder changes, plus Unicode/escaped paths, symlink boundaries/loops and filesystem-probed case behavior. Finish direct Test Explorer provider races and run the same path/cancellation suite on Windows CI; a real compiler replacement/restart during an in-flight request is not yet asserted end to end."
     }
   ]
 }

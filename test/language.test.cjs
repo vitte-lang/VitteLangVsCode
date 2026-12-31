@@ -808,7 +808,8 @@ test('versioned capability matrix records evidence and gates advertised behavior
   assert.match(compilerSemanticApi.description, /persistent stdio server/i);
   assert.match(compilerSemanticApi.limitation, /complete compiler semantic pass/i);
   assert.ok(matrix.followUps.length > 0);
-  assert.ok(matrix.followUps.every(item => item.status === 'planned' && /^CAP-[A-Z]+-\d+$/.test(item.id)));
+  assert.ok(matrix.followUps.every(item => /^CAP-[A-Z]+-\d+$/.test(item.id)
+    && (item.id === 'CAP-LSP-004' ? item.status === 'partial' : item.status === 'planned')));
   assert.equal(matrix.versions.compilerEvidence, '2.1_01.2026');
   assert.equal(matrix.versions.nativeDebugCompilerEvidence, '1.0_12.2026_4');
   assert.equal(matrix.versions.compilerRevision, '3d3f19696a07e052d98e9f06234407e81ec697c0');
@@ -916,9 +917,13 @@ test('extension manifest exposes the matrix and keeps unverified hints off', () 
 
 test('bundled server serves editor features, navigation and workspace symbols over stdio LSP', { timeout: 30000 }, async (t) => {
   const { spawn } = require('node:child_process');
-  const { createMessageConnection, StreamMessageReader, StreamMessageWriter } = require('vscode-jsonrpc/node');
+  const { CancellationTokenSource, createMessageConnection, StreamMessageReader, StreamMessageWriter } = require('vscode-jsonrpc/node');
   const workspace = fs.realpathSync(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'vitte-lsp-workspace-')));
   const workspaceUri = require('node:url').pathToFileURL(workspace).toString();
+  let delayedConfigurationUri;
+  let releaseDelayedConfiguration;
+  let configuredCompilerPath;
+  let testWorkspaceFolders = [{ uri: workspaceUri, name: 'vitte-lsp-workspace' }];
   fs.writeFileSync(path.join(workspace, 'workspace-indexed.vit'), 'proc workspaceOnly()\n    return\n');
   const serverEnvironment = { ...process.env };
   if (nativeSemanticCompiler) {
@@ -931,6 +936,20 @@ test('bundled server serves editor features, navigation and workspace symbols ov
   connection.onRequest('client/registerCapability', () => undefined);
   connection.onRequest('client/unregisterCapability', () => undefined);
   connection.onRequest('window/workDoneProgress/create', () => undefined);
+  connection.onRequest('workspace/configuration', (params) => {
+    const items = Array.isArray(params?.items) ? params.items : [];
+    if (delayedConfigurationUri && items.some(item => item.scopeUri === delayedConfigurationUri)) {
+      return new Promise(resolve => {
+        releaseDelayedConfiguration = () => resolve(items.map(item => item.section === 'vitte' && configuredCompilerPath
+          ? { compiler: { path: configuredCompilerPath } }
+          : {}));
+      });
+    }
+    return items.map(item => item.section === 'vitte' && configuredCompilerPath
+      ? { compiler: { path: configuredCompilerPath } }
+      : {});
+  });
+  connection.onRequest('workspace/workspaceFolders', () => testWorkspaceFolders);
   t.after(async () => {
     if (!shutdownSent) {
       try {
@@ -1078,6 +1097,70 @@ test('bundled server serves editor features, navigation and workspace symbols ov
     positions: [TextDocument.create(presentationUri, 'vit', 1, presentationText).positionAt(presentationText.indexOf('return left'))],
   });
   assert.ok(selection[0]?.parent, 'selection ranges include enclosing syntax scopes');
+
+  const stalePath = path.join(workspace, 'stale-configuration.vit');
+  const staleUri = require('node:url').pathToFileURL(stalePath).toString();
+  const staleText = 'proc delayedTarget() -> i32\n    return 17\nproc main()\n    delayedTarget()';
+  await connection.sendNotification('textDocument/didOpen', { textDocument: { uri: staleUri, languageId: 'vit', version: 1, text: staleText } });
+  delayedConfigurationUri = staleUri;
+  const staleRequest = connection.sendRequest('textDocument/hover', {
+    textDocument: { uri: staleUri },
+    position: TextDocument.create(staleUri, 'vit', 1, staleText).positionAt(staleText.lastIndexOf('delayedTarget')),
+  });
+  const waitForHeldConfiguration = async () => {
+    const deadline = Date.now() + 2000;
+    while (!releaseDelayedConfiguration && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(typeof releaseDelayedConfiguration, 'function', 'hover requested scoped configuration');
+  };
+  await waitForHeldConfiguration();
+  connection.sendNotification('textDocument/didChange', {
+    textDocument: { uri: staleUri, version: 2 },
+    contentChanges: [{ text: staleText.replace('return 17', 'return 18') }],
+  });
+  const changedDiskPath = path.join(workspace, 'changed-during-hover.vit');
+  fs.writeFileSync(changedDiskPath, 'proc diskChange() {}');
+  connection.sendNotification('workspace/didChangeWatchedFiles', {
+    changes: [{ uri: require('node:url').pathToFileURL(changedDiskPath).toString(), type: 1 }],
+  });
+  configuredCompilerPath = process.execPath;
+  connection.sendNotification('workspace/didChangeConfiguration', { settings: { vitte: { compiler: { path: configuredCompilerPath } } } });
+  const addedWorkspace = path.join(workspace, 'second workspace');
+  fs.mkdirSync(addedWorkspace);
+  testWorkspaceFolders = [...testWorkspaceFolders, { uri: require('node:url').pathToFileURL(addedWorkspace).toString(), name: 'second workspace' }];
+  connection.sendNotification('workspace/didChangeWorkspaceFolders', {
+    event: {
+      added: [{ uri: require('node:url').pathToFileURL(addedWorkspace).toString(), name: 'second workspace' }],
+      removed: [],
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  releaseDelayedConfiguration();
+  releaseDelayedConfiguration = undefined;
+  assert.equal(await staleRequest, null, 'a hover is discarded after file, settings/toolchain, or workspace revisions change');
+
+  const canceledPath = path.join(workspace, 'canceled-hover.vit');
+  const canceledUri = require('node:url').pathToFileURL(canceledPath).toString();
+  const canceledText = 'proc canceledTarget() -> i32\n    return 1\nproc main()\n    canceledTarget()';
+  await connection.sendNotification('textDocument/didOpen', { textDocument: { uri: canceledUri, languageId: 'vit', version: 1, text: canceledText } });
+  delayedConfigurationUri = canceledUri;
+  const cancellation = new CancellationTokenSource();
+  const canceledRequest = connection.sendRequest('textDocument/hover', {
+    textDocument: { uri: canceledUri },
+    position: TextDocument.create(canceledUri, 'vit', 1, canceledText).positionAt(canceledText.lastIndexOf('canceledTarget')),
+  }, cancellation.token);
+  await waitForHeldConfiguration();
+  cancellation.cancel();
+  const canceledOutcome = await Promise.race([
+    canceledRequest.then(value => ({ value }), error => ({ error })),
+    new Promise(resolve => setTimeout(() => resolve({ timeout: true }), 2000)),
+  ]);
+  assert.ok(canceledOutcome.error?.code === -32800 || canceledOutcome.value === null,
+    `canceled hover must not return a semantic result: ${JSON.stringify(canceledOutcome)}`);
+  cancellation.dispose();
+  releaseDelayedConfiguration?.();
+  releaseDelayedConfiguration = undefined;
+  delayedConfigurationUri = undefined;
+
   await connection.sendRequest('shutdown');
   shutdownSent = true;
   await connection.sendNotification('exit');

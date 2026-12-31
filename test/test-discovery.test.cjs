@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { promisify } = require('node:util');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
 const { parseTestDiscovery, testDescriptorSourcePath } = require('../out/testing/testDiscovery.js');
@@ -81,4 +83,78 @@ test('discovery rejects malformed schemas and paths escaping the project root', 
   }), root);
   assert.ok(mismatched);
   assert.equal(testDescriptorSourcePath(root, mismatched.tests[0]), undefined);
+});
+
+test('discovery accepts escaped Unicode paths and canonical case aliases on the host filesystem', (t) => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-tests-é-'));
+  const root = path.join(parent, 'Projet 日本語');
+  const source = path.join(root, 'tests', 'café space.vit');
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  fs.writeFileSync(source, 'proc test() {}');
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+
+  const uri = pathToFileURL(source).href;
+  const response = {
+    schema: 'vitte.test-discovery',
+    schemaVersion: 1,
+    complete: true,
+    root: pathToFileURL(root).href,
+    tests: [{
+      id: 'tests/café space.vit#test',
+      fileId: 'tests/café space.vit',
+      name: 'test',
+      uri,
+      location: { uri, line: 0, character: 5 },
+    }],
+  };
+  assert.equal(parseTestDiscovery(JSON.stringify(response), root)?.tests.length, 1);
+  assert.equal(testDescriptorSourcePath(root, response.tests[0]), fs.realpathSync(source));
+
+  const lowerCaseAlias = root.replace('Projet', 'projet');
+  const caseInsensitive = fs.existsSync(lowerCaseAlias);
+  if (caseInsensitive) {
+    assert.equal(parseTestDiscovery(JSON.stringify({ ...response, root: pathToFileURL(lowerCaseAlias).href }), root)?.complete, true);
+  } else {
+    assert.equal(parseTestDiscovery(JSON.stringify({ ...response, root: pathToFileURL(lowerCaseAlias).href }), root), undefined);
+  }
+});
+
+test('descriptor paths reject symlink escapes and loops while accepting in-root symlinks', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-test-links-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-test-outside-'));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+  const testsDir = path.join(root, 'tests');
+  fs.mkdirSync(testsDir);
+  const target = path.join(testsDir, 'real.vit');
+  const external = path.join(outside, 'external.vit');
+  const inRootLink = path.join(testsDir, 'linked.vit');
+  const outsideLink = path.join(testsDir, 'escape.vit');
+  const loopLink = path.join(testsDir, 'loop.vit');
+  fs.writeFileSync(target, 'proc actual() {}');
+  fs.writeFileSync(external, 'proc external() {}');
+
+  const trySymlink = async (targetPath, linkPath) => {
+    try { await promisify(fs.symlink)(targetPath, linkPath); return true; }
+    catch (error) {
+      if (['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) return false;
+      throw error;
+    }
+  };
+  if (!await trySymlink(target, inRootLink)
+    || !await trySymlink(external, outsideLink)
+    || !await trySymlink(loopLink, loopLink)) return t.skip('host does not permit the required symlink fixtures');
+
+  const descriptor = (fileId, sourcePath) => ({
+    id: fileId,
+    fileId,
+    name: path.basename(fileId),
+    uri: pathToFileURL(sourcePath).href,
+    location: { uri: pathToFileURL(sourcePath).href, line: 0, character: 0 },
+  });
+  assert.equal(testDescriptorSourcePath(root, descriptor('tests/linked.vit', inRootLink)), fs.realpathSync(target));
+  assert.equal(testDescriptorSourcePath(root, descriptor('tests/escape.vit', outsideLink)), undefined);
+  assert.equal(testDescriptorSourcePath(root, descriptor('tests/loop.vit', loopLink)), undefined);
 });

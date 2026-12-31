@@ -53,7 +53,7 @@ Vitte Language Support recognizes Vitte source files, runs a bundled TypeScript 
 - **License:** MIT
 - **VS Code engine:** ^1.105.0
 - **Language ID and files:** `vit: .vit, .vitl`
-- **Capability evidence:** matrix 1.0.32, last updated 2026-12-31; compiler evidence 2.1_01.2026 (3d3f196).
+- **Capability evidence:** matrix 1.0.33, last updated 2026-12-31; compiler evidence 2.1_01.2026 (3d3f196).
 - **Runtime JavaScript:** bundled by esbuild; 0 external production dependencies.
 <!-- END GENERATED:manifest -->
 
@@ -120,7 +120,7 @@ The table is generated from <code>server/src/capability-matrix.json</code>. “A
 | Type hierarchy | unavailable | No | The current Vitte syntax defines structures and aliases but no supertype, subtype or implementation relation for a type hierarchy to display. **Limit:** The dormant prototype recognizes obsolete type declarations and is not exposed as an editor capability. A valid hierarchy requires a language-level type relation or compiler-provided equivalent. |
 | Inline suggestions | partial | No | Local n-gram, template and optional backend suggestions are experimental and are not language-server semantic results. **Limit:** Disabled by default. Prefer the language-server completion provider for language symbols. |
 | Native debugging | partial | No | An explicitly enabled experimental LLDB/DAP backend compiles source with -g1 and a versioned .vitte-map.json, or launches an existing executable whose DWARF names Vitte sources. The map resolves imported-module breakpoints; opt-in runtime records become standard source-located DAP output events. The adapter also implements line and conditional breakpoints, stepping, continue, pause, termination, stack frames, DWARF locals and expression watches. **Limit:** Requires Vitte 1.0_12.2026_4, LLDB and Expect on a candidate Linux host; it is disabled by default and not advertised as supported on any platform until that platform's DAP scenarios pass in CI. Local macOS execution is diagnostic evidence only. **Follow-up:** CAP-DBG-001 |
-| Request freshness and resource bounds | partial | No | Rejects stale document, workspace and configuration results; cancels bounded scans and compiler diagnostics when newer input arrives; limits queued requests, indexed buffers, scan size and live diagnostic output. **Limit:** Automated regressions for cancellation, concurrent workspaces, toolchain restarts, cache invalidation, symlink loops, encoded/non-ASCII paths and platform case behavior are not recorded. This behavior is not advertised as complete. **Follow-up:** CAP-LSP-004 |
+| Request freshness and resource bounds | partial | No | Rejects stale document, workspace and configuration results; cancels bounded scans, compiler diagnostics and Test Explorer runs when newer input arrives; publishes refreshed test trees only after a complete current discovery; limits queued requests, indexed buffers, scan size and live diagnostic output. **Limit:** Local macOS tests cover cancellation and stale responses across document, watched-file, configuration/toolchain-setting and workspace-folder changes, and exercise escaped Unicode paths, symlink loops/escapes and host filesystem case behavior. Direct Test Explorer provider races, a real executable replacement during an in-flight compiler query, and Windows CI remain unverified; this behavior is not advertised as complete. **Follow-up:** CAP-LSP-004 |
 <!-- END GENERATED:capabilities -->
 
 <!-- prettier-ignore-end -->
@@ -739,7 +739,7 @@ The following gate list is generated from the package scripts and capability-mat
 <!-- prettier-ignore-start -->
 
 <!-- BEGIN GENERATED:validation -->
-**Evidence snapshot:** capability matrix 1.0.32, updated 2026-12-31; CI run references and platform results are recorded in the generated platform table above. The matrix describes its recorded baseline and is not evidence that current local changes have passed the full platform matrix.
+**Evidence snapshot:** capability matrix 1.0.33, updated 2026-12-31; CI run references and platform results are recorded in the generated platform table above. The matrix describes its recorded baseline and is not evidence that current local changes have passed the full platform matrix.
 
 | Gate | Scope |
 | --- | --- |
@@ -803,7 +803,7 @@ The roadmap below is generated from the capability matrix. Planned entries are f
 | `CAP-DBG-001` | Gate the current native debugger build in CI | planned | Run the checked-in extension and DAP regression scenarios against exact compiler and extension revisions in CI, then close platform-specific regressions before advertising the bundled native debugger by default. |
 | `CAP-DBG-002` | Add canonical Vitte source maps and runtime debug events | planned | The compiler now writes versioned source IDs, paths, procedure symbols and emitted line/column locations to .vitte-map.json. The native VS Code DAP adapter maps imported source breakpoints and emits structured source-located runtime failures when VITTE_DEBUG_EVENTS=1. Verify artifact identity, generated-code mappings, and runtime event delivery on each platform before advertising native DAP support. |
 | `CAP-LSP-003` | Extend import refactorings with workspace-wide dependency proofs | planned | Current import actions use a complete compiler snapshot for the active file and require unique source candidates for add-import. Extend compiler-backed dependency and symbol identities before removing imports based on reverse consumers or offering cross-module qualification/refactoring edits. |
-| `CAP-LSP-004` | Add request lifecycle and cross-platform workspace regressions | planned | Add automated tests for cancellation and stale-result rejection across document edits, settings changes, file watcher events, workspace-folder changes and toolchain restarts; cover bounded queues, cache invalidation, symlink loops, URI escaping, non-ASCII paths and Windows/macOS case behavior. |
+| `CAP-LSP-004` | Complete request lifecycle and cross-platform workspace regressions | partial | Local regressions now cover canceled and stale stdio LSP hovers across document, watched-file, configuration/toolchain-setting and workspace-folder changes, plus Unicode/escaped paths, symlink boundaries/loops and filesystem-probed case behavior. Finish direct Test Explorer provider races and run the same path/cancellation suite on Windows CI; a real compiler replacement/restart during an in-flight request is not yet asserted end to end. |
 <!-- END GENERATED:roadmap -->
 
 <!-- prettier-ignore-end -->
