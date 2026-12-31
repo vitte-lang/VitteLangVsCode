@@ -18,7 +18,7 @@ import * as cp from "node:child_process";
 import * as vscode from "vscode";
 import { PlaygroundPanel } from "./providers/playgroundPanel";
 import { registerBuildTasks } from "./tasks/buildTasks";
-import { registerTestExplorer } from "./testing/testExplorer";
+import { registerTestExplorer, type TestExplorerItemSnapshot } from "./testing/testExplorer";
 import { registerBenchTasks } from "./tasks/benchTasks";
 import {
   clearRuntimeLocatorCache,
@@ -1084,6 +1084,7 @@ export interface ExtensionApi {
     serverResolutionTestHook: true;
     shutdownTestHook: true;
     compilerSuggestionsTestHook: true;
+    testExplorerTestHook: true;
   };
   getStatusText(): string;
   getStatusTooltip(): string;
@@ -1094,6 +1095,9 @@ export interface ExtensionApi {
   resolveRuntimeForTest(uri: string): Promise<{ found: boolean; cliPath?: string }>;
   resolveServerModuleForTest(ctx: Pick<vscode.ExtensionContext, "asAbsolutePath">): string;
   storeCompilerSuggestionsForTest(uri: string, diagnostics: Parameters<typeof storeCompilerSuggestions>[1]): void;
+  refreshTestExplorerForTest(): Promise<void>;
+  getTestExplorerSnapshotForTest(): TestExplorerItemSnapshot[];
+  getTestExplorerRecordsForTest(): { testId: string; uri?: string }[];
 }
 
 const LANGUAGES = ["vit"] as const;
@@ -2288,7 +2292,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi | undef
   registerDebugFactory(context);
   registerRuntimeLocatorCommand(context, output);
   registerBuildTasks(context);
-  registerTestExplorer(context);
+  const testExplorerTestHooks = registerTestExplorer(context);
   registerBenchTasks(context);
   registerQuickActions(context);
   registerProjectAssistant(context, output, () => client, () => Date.now() - activationStartedAt);
@@ -3286,6 +3290,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi | undef
         serverResolutionTestHook: true,
         shutdownTestHook: true,
         compilerSuggestionsTestHook: true,
+        testExplorerTestHook: true,
       },
       getStatusText: () => statusItem?.text ?? "",
       getStatusTooltip: () => {
@@ -3312,6 +3317,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi | undef
       },
       resolveServerModuleForTest: (ctx) => resolveServerModule(ctx as vscode.ExtensionContext),
       storeCompilerSuggestionsForTest: storeCompilerSuggestions,
+      refreshTestExplorerForTest: async () => { await testExplorerTestHooks?.refresh(); },
+      getTestExplorerSnapshotForTest: () => testExplorerTestHooks?.snapshot() ?? [],
+      getTestExplorerRecordsForTest: () => testExplorerTestHooks?.records() ?? [],
     };
     return api;
   }

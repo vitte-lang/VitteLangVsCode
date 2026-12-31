@@ -119,6 +119,30 @@ test('discovery accepts escaped Unicode paths and canonical case aliases on the 
   }
 });
 
+test('descriptor containment accepts an existing physical alias of the workspace root', (t) => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-test-root-alias-'));
+  const root = path.join(parent, 'workspace');
+  const source = path.join(root, 'tests', 'alias.vit');
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  fs.writeFileSync(source, 'proc test_alias() {}');
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+
+  const physicalRoot = fs.realpathSync.native(root);
+  if (physicalRoot === path.resolve(root)) return t.skip('host does not expose a distinct physical path alias');
+  const physicalSource = path.join(physicalRoot, 'tests', 'alias.vit');
+  const uri = pathToFileURL(physicalSource).href;
+  const descriptor = {
+    id: 'tests/alias.vit#test_alias',
+    fileId: 'tests/alias.vit',
+    name: 'test_alias',
+    entry: 'test_alias',
+    uri,
+    location: { uri, line: 0, character: 5 },
+  };
+
+  assert.equal(testDescriptorSourcePath(root, descriptor), physicalSource);
+});
+
 test('descriptor paths reject symlink escapes and loops while accepting in-root symlinks', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-test-links-'));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'vitte-test-outside-'));

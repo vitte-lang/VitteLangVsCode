@@ -62,18 +62,16 @@ export function testDescriptorSourcePath(root: string, descriptor: TestDescripto
   if (!sourcePath) return undefined;
   const resolvedRoot = path.resolve(root);
   const resolvedSource = path.resolve(sourcePath);
-  const sourceRelative = path.relative(resolvedRoot, resolvedSource);
   const fileId = descriptor.fileId ?? descriptor.id;
   if (!fileId || path.isAbsolute(fileId)) return undefined;
   const describedSource = path.resolve(resolvedRoot, fileId);
   const describedRelative = path.relative(resolvedRoot, describedSource);
-  if (sourceRelative === ".." || sourceRelative.startsWith(`..${path.sep}`) || path.isAbsolute(sourceRelative)
-    || describedRelative === ".." || describedRelative.startsWith(`..${path.sep}`) || path.isAbsolute(describedRelative)) return undefined;
+  if (describedRelative === ".." || describedRelative.startsWith(`..${path.sep}`) || path.isAbsolute(describedRelative)) return undefined;
 
   // Resolve existing paths through the filesystem. This rejects a symlink
   // inside the project that points outside it, and makes URI/fileId matching
-  // work on case-insensitive macOS and Windows volumes without assuming that
-  // every macOS volume is case-insensitive.
+  // work across physical aliases such as macOS /var and /private/var while
+  // preserving case-sensitive volume behavior.
   const physicalRoot = realPath(resolvedRoot);
   const physicalSource = realPath(resolvedSource);
   const physicalDescription = realPath(describedSource);

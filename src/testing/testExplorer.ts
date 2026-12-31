@@ -21,11 +21,26 @@ interface CliInvocation {
   canceled: boolean;
 }
 
+export interface TestExplorerItemSnapshot {
+  id: string;
+  label: string;
+  uri?: string;
+  line?: number;
+  character?: number;
+  children: TestExplorerItemSnapshot[];
+}
+
+export interface TestExplorerTestHooks {
+  refresh(): Promise<void>;
+  snapshot(): TestExplorerItemSnapshot[];
+  records(): { testId: string; uri?: string }[];
+}
+
 const MAX_CLI_OUTPUT_BYTES = 2 * 1024 * 1024;
 const TEST_CLI_SUPPORT = new Map<string, boolean>();
 const MAX_TEST_CLI_SUPPORT_ENTRIES = 24;
 
-export function registerTestExplorer(context: vscode.ExtensionContext): void {
+export function registerTestExplorer(context: vscode.ExtensionContext): TestExplorerTestHooks | undefined {
   const controller = vscode.tests.createTestController("vitte-test-explorer", "Vitte Tests");
   const records = new Map<string, TestRecord>();
   const folderItems = new Map<string, vscode.TestItem>();
@@ -233,7 +248,7 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
       const document = vscode.window.activeTextEditor?.document;
       if (!document) return;
       const items = [...records.values()]
-        .filter((record) => record.item.uri?.toString() === document.uri.toString())
+        .filter((record) => sameFileUri(record.item.uri, document.uri))
         .map((record) => record.item);
       if (items.length === 0) {
         void vscode.window.showWarningMessage("This file is not a discovered Vitte test. Add it directly under a test/ or tests/ directory.");
@@ -274,6 +289,31 @@ export function registerTestExplorer(context: vscode.ExtensionContext): void {
     } },
   );
   void refreshAll();
+
+  if (process.env.VSCODE_TESTING !== "1") return undefined;
+  const snapshotItem = (item: vscode.TestItem): TestExplorerItemSnapshot => {
+    const snapshot: TestExplorerItemSnapshot = {
+      id: item.id,
+      label: item.label,
+      children: [],
+      ...(item.uri ? { uri: item.uri.toString() } : {}),
+      ...(item.range ? { line: item.range.start.line, character: item.range.start.character } : {}),
+    };
+    item.children.forEach((child) => snapshot.children.push(snapshotItem(child)));
+    return snapshot;
+  };
+  return {
+    refresh: refreshAll,
+    snapshot: () => {
+      const items: TestExplorerItemSnapshot[] = [];
+      controller.items.forEach((item) => items.push(snapshotItem(item)));
+      return items;
+    },
+    records: () => [...records.values()].map((record) => ({
+      testId: record.testId,
+      ...(record.item.uri ? { uri: record.item.uri.toString() } : {}),
+    })),
+  };
 }
 
 async function supportsStructuredTestCli(cli: string, root: string, token: vscode.CancellationToken): Promise<boolean> {
@@ -321,6 +361,21 @@ function collectTests(items: readonly vscode.TestItem[], records: ReadonlyMap<st
 
 function firstNonEmpty(...values: readonly string[]): string | undefined {
   return values.map((value) => value.trim()).find((value) => value.length > 0);
+}
+
+function sameFileUri(left: vscode.Uri | undefined, right: vscode.Uri): boolean {
+  if (!left) return false;
+  if (left.scheme !== "file" || right.scheme !== "file") return left.toString() === right.toString();
+  if (left.toString() === right.toString()) return true;
+  try {
+    const leftPath = fs.realpathSync.native(left.fsPath);
+    const rightPath = fs.realpathSync.native(right.fsPath);
+    return process.platform === "win32"
+      ? leftPath.toLocaleLowerCase("en-US") === rightPath.toLocaleLowerCase("en-US")
+      : leftPath === rightPath;
+  } catch {
+    return false;
+  }
 }
 
 function parseTestResult(stdout: string, testId: string): {

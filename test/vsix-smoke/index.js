@@ -98,6 +98,7 @@ exports.run = async function run() {
     "API publique versionnée",
     "Toutes les commandes contribuées",
     "Webviews expose keyboard, screen-reader, and high-contrast semantics",
+    "Test Explorer discovers, groups, runs, cancels and replaces structured cases",
     "La commande restart redémarre le client",
     "VSIX workflow: folder-scoped compiler discovery, save, and toolchain failures",
     "Extension host test shuts down language services cleanly",

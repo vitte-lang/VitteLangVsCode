@@ -923,7 +923,7 @@ function compilerCallItem(
 }
 
 function compilerCallItemFunctionId(item: CallHierarchyItem): string | undefined {
-  const data = item.data;
+  const data: unknown = item.data;
   if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
   const functionId = (data as Record<string, unknown>).functionId;
   return typeof functionId === "string" && /^function:[0-9a-f]{16}$/.test(functionId)
@@ -931,7 +931,7 @@ function compilerCallItemFunctionId(item: CallHierarchyItem): string | undefined
 }
 
 export function compilerCallHierarchyRootUri(item: CallHierarchyItem): string | undefined {
-  const data = item.data;
+  const data: unknown = item.data;
   if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
   const rootUri = (data as Record<string, unknown>).rootUri;
   return typeof rootUri === "string" && rootUri.length > 0 ? rootUri : undefined;

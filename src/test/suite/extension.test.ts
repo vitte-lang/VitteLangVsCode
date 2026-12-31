@@ -1,11 +1,14 @@
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import type { CompilerDiagnostic } from "../../utils/compilerDiagnostics";
 import { AiInlinePipeline } from "../../utils/aiInlinePipeline";
 import { renderPlaygroundHtml } from "../../providers/playgroundPanel";
 import { INSTALLATION_DOCS, OFFLINE_DOCS_VERSION } from "../../commands/documentation";
+import { uiText } from "../../utils/uiText";
+import type { TestExplorerItemSnapshot } from "../../testing/testExplorer";
 
 const EXTENSION_ID = "vitte-lang.vitte-lang";
 
@@ -19,6 +22,7 @@ interface ExtensionTestApi {
     serverResolutionTestHook: true;
     shutdownTestHook: true;
     compilerSuggestionsTestHook: true;
+    testExplorerTestHook: true;
   };
   getStatusText(): string;
   getStatusTooltip(): string;
@@ -28,6 +32,9 @@ interface ExtensionTestApi {
   resolveRuntimeForTest(uri: string): Promise<{ found: boolean; cliPath?: string }>;
   resolveServerModuleForTest(ctx: Pick<vscode.ExtensionContext, "asAbsolutePath">): string;
   storeCompilerSuggestionsForTest(uri: string, diagnostics: CompilerDiagnostic[]): void;
+  refreshTestExplorerForTest(): Promise<void>;
+  getTestExplorerSnapshotForTest(): TestExplorerItemSnapshot[];
+  getTestExplorerRecordsForTest(): { testId: string; uri?: string }[];
 }
 
 async function waitUntil(
@@ -93,6 +100,21 @@ suite("Vitte extension", () => {
     assert.equal(testApi.capabilities.serverResolutionTestHook, true);
     assert.equal(testApi.capabilities.shutdownTestHook, true);
     assert.equal(testApi.capabilities.compilerSuggestionsTestHook, true);
+    assert.equal(testApi.capabilities.testExplorerTestHook, true);
+  });
+
+  test("English and French UI strings stay selectable through the supported setting", async () => {
+    const config = vscode.workspace.getConfiguration("vitte");
+    const original = config.get<string>("lang", "en");
+    try {
+      await config.update("lang", "en", vscode.ConfigurationTarget.Global);
+      assert.equal(uiText("Language server", "Serveur de langage"), "Language server");
+      await config.update("lang", "fr", vscode.ConfigurationTarget.Global);
+      assert.equal(uiText("Language server", "Serveur de langage"), "Serveur de langage");
+      assert.equal(uiText("Project files", "Fichiers du projet"), "Fichiers du projet");
+    } finally {
+      await config.update("lang", original, vscode.ConfigurationTarget.Global);
+    }
   });
 
   test("Playground webview exposes accessible keyboard and high-contrast semantics", () => {
@@ -103,6 +125,181 @@ suite("Vitte extension", () => {
     assert.match(playground, /:focus-visible/);
     assert.match(playground, /forced-colors:active/);
 
+  });
+
+  test("Test Explorer discovers, groups, runs, cancels and replaces structured cases", async function () {
+    if (process.platform === "win32") this.skip();
+    const projectPath = process.env.VITTE_HOST_TEST_FOLDER;
+    assert.ok(projectPath, "The test runner must provide the isolated Vitte project fixture.");
+    const projectRoot = path.resolve(projectPath);
+    const testsRoot = path.join(projectRoot, "tests");
+    const mathPath = path.join(testsRoot, "math.vit");
+    const smokePath = path.join(testsRoot, "smoke.vit");
+    const cliPath = path.join(projectRoot, "vitte-test-cli.js");
+    const controlPath = path.join(projectRoot, ".test-explorer-control.json");
+    const logPath = path.join(projectRoot, ".test-explorer-runs.jsonl");
+    fs.mkdirSync(testsRoot, { recursive: true });
+    fs.writeFileSync(mathPath, "proc test_add()\n    return 0\n\nproc test_sub()\n    return 0\n", "utf8");
+    fs.writeFileSync(smokePath, "proc main()\n    return 0\n", "utf8");
+    fs.writeFileSync(cliPath, `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const args = process.argv.slice(2);
+const root = process.cwd();
+const controlPath = path.join(root, ".test-explorer-control.json");
+const logPath = process.env.VITTE_TEST_EXPLORER_LOG;
+const readControl = () => { try { return JSON.parse(fs.readFileSync(controlPath, "utf8")); } catch { return {}; } };
+const source = (relative) => path.join(root, relative);
+const descriptor = (id, fileId, name, line, entry) => {
+  const uri = pathToFileURL(source(fileId)).href;
+  return { id, fileId, name, ...(entry ? { entry } : {}), uri, location: { uri, line, character: 0 } };
+};
+if (args[0] === "--version") { process.stdout.write("vitte 2.1_01.2026\\n"); process.exit(0); }
+if (args[0] === "help") { process.stdout.write("test --discover --format json --run ID\\n"); process.exit(0); }
+if (args[0] === "test" && args.includes("--discover")) {
+  const control = readControl();
+  control.discoveryCount = (Number(control.discoveryCount) || 0) + 1;
+  fs.writeFileSync(controlPath, JSON.stringify(control));
+  if (control.mode === "invalid") { process.stdout.write("{invalid structured response"); process.exit(0); }
+  const tests = control.mode === "delay-first" && control.discoveryCount === 1
+    ? [descriptor("tests/stale.vit#test_stale", "tests/stale.vit", "test_stale", 0, "test_stale")]
+    : [
+        descriptor("tests/math.vit#test_add", "tests/math.vit", "test_add", 1, "test_add"),
+        descriptor("tests/math.vit#test_sub", "tests/math.vit", "test_sub", 4, "test_sub"),
+        descriptor("tests/smoke.vit", "tests/smoke.vit", "smoke.vit", 0),
+      ];
+  const emit = () => {
+    const response = JSON.stringify({ schema: "vitte.test-discovery", schemaVersion: 1, complete: true, root: pathToFileURL(root).href, tests });
+    process.stdout.write(response);
+  };
+  if (control.mode === "delay-first" && control.discoveryCount === 1) setTimeout(emit, 2000);
+  else emit();
+  process.exitCode = 0;
+  return;
+}
+if (args[0] === "test" && args.includes("--run")) {
+  const id = args[args.indexOf("--run") + 1];
+  fs.appendFileSync(logPath, JSON.stringify({ id }) + "\\n");
+  process.stdout.write(JSON.stringify({ schema: "vitte.test-results", schemaVersion: 1, results: [{ id, state: "passed", durationMs: 1 }] }));
+  process.exit(0);
+}
+process.stderr.write("unsupported test CLI request\\n");
+process.exit(2);
+`, "utf8");
+    fs.chmodSync(cliPath, 0o755);
+    fs.writeFileSync(controlPath, JSON.stringify({ mode: "normal", discoveryCount: 0 }), "utf8");
+    fs.writeFileSync(logPath, "", "utf8");
+
+    const config = vscode.workspace.getConfiguration("vitte", vscode.Uri.file(projectRoot));
+    const originalCompiler = config.get<string>("compiler.path", "");
+    const previousLog = process.env.VITTE_TEST_EXPLORER_LOG;
+    let staleProjectPath: string | undefined;
+    process.env.VITTE_TEST_EXPLORER_LOG = logPath;
+    try {
+      assert.ok(api, "Extension test API is unavailable.");
+      await config.update("compiler.path", cliPath, vscode.ConfigurationTarget.WorkspaceFolder);
+      await vscode.commands.executeCommand("vitte.clearRuntimeCache");
+      assert.equal(vscode.workspace.isTrusted, true, "The Test Explorer fixture must run in a trusted workspace.");
+      const selectedRuntime = await api.resolveRuntimeForTest(vscode.Uri.file(projectRoot).toString());
+      const canonical = (filePath: string): string => fs.realpathSync.native(path.resolve(filePath));
+      assert.equal(canonical(selectedRuntime.cliPath ?? ""), canonical(cliPath), "The Test Explorer must use the scoped fake CLI.");
+      await api.refreshTestExplorerForTest();
+      const currentItems = (): TestExplorerItemSnapshot[] => api?.getTestExplorerSnapshotForTest() ?? [];
+      const flatten = (items: readonly TestExplorerItemSnapshot[]): TestExplorerItemSnapshot[] => items.flatMap((item) => [item, ...flatten(item.children)]);
+      await waitUntil(() => Number((JSON.parse(fs.readFileSync(controlPath, "utf8")) as { discoveryCount?: number }).discoveryCount) > 0, 5000, 25, "CLI discovery invocation");
+      try {
+        await waitUntil(() => flatten(currentItems()).some((item) => item.label === "test_sub"), 5000, 25, "structured Test Explorer cases");
+      } catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}; discovery=${fs.readFileSync(controlPath, "utf8")}; tree=${JSON.stringify(currentItems())}`);
+      }
+      let allItems = flatten(currentItems());
+      assert.deepEqual(api.getTestExplorerRecordsForTest().map((record) => record.testId).sort(), [
+        "tests/math.vit#test_add",
+        "tests/math.vit#test_sub",
+        "tests/smoke.vit",
+      ].sort(), "Every accepted Test Explorer item must have an executable record.");
+      const mathFile = allItems.find((item) => item.id.endsWith("/file:tests/math.vit"));
+      assert.ok(mathFile, "Procedure cases must be grouped beneath their source file.");
+      assert.deepEqual(mathFile.children.map((item) => item.label), ["test_add", "test_sub"]);
+      assert.equal(mathFile.children[0]?.line, 1, "Procedure locations must reach native Test Explorer items.");
+
+      await api.refreshTestExplorerForTest();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const testDocument = await vscode.workspace.openTextDocument(vscode.Uri.file(mathPath));
+      await vscode.window.showTextDocument(testDocument, { preview: false });
+      await vscode.commands.executeCommand("vitte.testCurrent");
+      try {
+        await waitUntil(() => fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).length >= 2, 5000, 25, "selected-file test execution");
+      } catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}; records=${JSON.stringify(api.getTestExplorerRecordsForTest())}; log=${fs.readFileSync(logPath, "utf8")}`);
+      }
+      let ran = fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { id: string }).id);
+      assert.deepEqual(ran, ["tests/math.vit#test_add", "tests/math.vit#test_sub"]);
+      await vscode.commands.executeCommand("vitte.runTests");
+      await waitUntil(() => fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).length >= 5, 5000, 25, "complete Test Explorer run");
+      ran = fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { id: string }).id);
+      assert.deepEqual(ran.slice(2).sort(), ["tests/math.vit#test_add", "tests/math.vit#test_sub", "tests/smoke.vit"].sort());
+
+      fs.writeFileSync(controlPath, JSON.stringify({ mode: "delay-first", discoveryCount: 0 }), "utf8");
+      const staleRefresh = api.refreshTestExplorerForTest();
+      await waitUntil(() => Number((JSON.parse(fs.readFileSync(controlPath, "utf8")) as { discoveryCount?: number }).discoveryCount) >= 1, 3000, 20, "start delayed discovery");
+      const latestRefresh = api.refreshTestExplorerForTest();
+      await Promise.all([staleRefresh, latestRefresh]);
+      allItems = flatten(currentItems());
+      assert.equal(allItems.some((item) => item.label === "test_stale"), false, "A canceled discovery must not publish stale tests.");
+      assert.ok(allItems.some((item) => item.label === "test_add"), "The latest complete discovery must replace the stale result.");
+
+      fs.writeFileSync(controlPath, JSON.stringify({ mode: "invalid", discoveryCount: 2 }), "utf8");
+      await api.refreshTestExplorerForTest();
+      assert.equal(flatten(currentItems()).some((item) => item.label === "test_add"), false, "Malformed CLI output must not remain as current discovery data.");
+      fs.writeFileSync(controlPath, JSON.stringify({ mode: "normal", discoveryCount: 3 }), "utf8");
+      await api.refreshTestExplorerForTest();
+      assert.ok(flatten(currentItems()).some((item) => item.label === "test_add"), "A later valid result must recover after malformed output.");
+
+      const staleProject = fs.mkdtempSync(path.join(os.tmpdir(), "vitte stale root é "));
+      staleProjectPath = staleProject;
+      const staleTests = path.join(staleProject, "tests");
+      fs.mkdirSync(staleTests, { recursive: true });
+      fs.writeFileSync(path.join(staleProject, "vitte.toml"), "schema-version = 1\n", "utf8");
+      fs.mkdirSync(path.join(staleProject, ".vscode"), { recursive: true });
+      fs.writeFileSync(path.join(staleProject, ".vscode", "settings.json"), JSON.stringify({ "vitte.compiler.path": cliPath }), "utf8");
+      fs.writeFileSync(path.join(staleTests, "math.vit"), "proc test_add()\n    return 0\n", "utf8");
+      fs.writeFileSync(path.join(staleTests, "smoke.vit"), "proc main()\n    return 0\n", "utf8");
+      const staleControl = path.join(staleProject, ".test-explorer-control.json");
+      fs.writeFileSync(staleControl, JSON.stringify({ mode: "normal", discoveryCount: 0 }), "utf8");
+      const folderCount = vscode.workspace.workspaceFolders?.length ?? 0;
+      assert.equal(vscode.workspace.updateWorkspaceFolders(folderCount, 0, { uri: vscode.Uri.file(staleProject) }), true);
+      await waitUntil(() => (vscode.workspace.workspaceFolders ?? []).some((folder) => folder.uri.fsPath === staleProject), 5000, 25, "temporary workspace root");
+      const staleFolder = (vscode.workspace.workspaceFolders ?? []).find((folder) => folder.uri.fsPath === staleProject);
+      assert.ok(staleFolder, "The temporary workspace root must be added.");
+      await vscode.commands.executeCommand("vitte.clearRuntimeCache");
+      await api.refreshTestExplorerForTest();
+      const staleRootItemId = `workspace:${staleFolder.uri.toString()}`;
+      await waitUntil(() => currentItems().some((item) => item.id === staleRootItemId), 5000, 25, "temporary root Test Explorer tree");
+      fs.writeFileSync(staleControl, JSON.stringify({ mode: "delay-first", discoveryCount: 0 }), "utf8");
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const staleRootRefresh = api.refreshTestExplorerForTest();
+      await waitUntil(() => Number((JSON.parse(fs.readFileSync(staleControl, "utf8")) as { discoveryCount?: number }).discoveryCount) > 0, 5000, 25, "temporary root delayed discovery");
+      const staleFolderIndex = (vscode.workspace.workspaceFolders ?? []).findIndex((folder) => folder.uri.toString() === staleFolder.uri.toString());
+      assert.notEqual(staleFolderIndex, -1, "The temporary workspace root must remain open until its delayed discovery starts.");
+      assert.equal(vscode.workspace.updateWorkspaceFolders(staleFolderIndex, 1), true);
+      await Promise.all([staleRootRefresh, waitUntil(() => !(vscode.workspace.workspaceFolders ?? []).some((folder) => folder.uri.toString() === staleFolder.uri.toString()), 5000, 25, "temporary root removal")]);
+      assert.equal(currentItems().some((item) => item.id === staleRootItemId), false, "Removing a workspace root must remove its Test Explorer tree.");
+      fs.rmSync(staleProject, { recursive: true, force: true });
+      staleProjectPath = undefined;
+    } finally {
+      if (previousLog === undefined) delete process.env.VITTE_TEST_EXPLORER_LOG;
+      else process.env.VITTE_TEST_EXPLORER_LOG = previousLog;
+      await config.update("compiler.path", originalCompiler, vscode.ConfigurationTarget.WorkspaceFolder);
+      await vscode.commands.executeCommand("vitte.clearRuntimeCache");
+      await api?.refreshTestExplorerForTest();
+      fs.rmSync(testsRoot, { recursive: true, force: true });
+      fs.rmSync(cliPath, { force: true });
+      fs.rmSync(controlPath, { force: true });
+      fs.rmSync(logPath, { force: true });
+      if (staleProjectPath) fs.rmSync(staleProjectPath, { recursive: true, force: true });
+    }
   });
 
   test("Cloud suggestion redacts secrets from both cursor and RAG request fields", async () => {

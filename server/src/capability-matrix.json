@@ -1,6 +1,6 @@
 {
   "schema": "vitte-capabilities@1",
-  "matrixVersion": "1.0.33",
+  "matrixVersion": "1.0.34",
   "updated": "2026-12-31",
   "versions": {
     "extension": "2.3.11",
@@ -24,10 +24,12 @@
       "advertised": false,
       "provider": "VS Code extension",
       "description": "The Activity Bar exposes one native Project TreeView with language-server/compiler status and lazy source-folder browsing. Diagnostics use VS Code's built-in Problems panel; build and run actions remain in the Command Palette and editor/status menus.",
-      "limitation": "English and French cover the status item, project/compiler/target pickers and Project tree labels. Other legacy strings, command titles and compiler/server messages may remain untranslated. Manual keyboard-only, screen-reader and host high-contrast checks are still required, so the broader UX capability is not advertised as complete.",
+      "limitation": "English and French cover the status item, project/compiler/target pickers and Project tree labels. Other legacy strings, command titles and compiler/server messages may remain untranslated. Automated webview checks cover labels, live announcements, visible keyboard focus and forced-colors styling; manual keyboard-only, screen-reader and host high-contrast checks are still required, so the broader UX capability is not advertised as complete.",
       "evidence": [
         "package.json: one native Project TreeView in the Vitte Activity Bar",
-        "src/providers/projectView.ts: on-demand directory reads, bounded folder depth and status items"
+        "src/providers/projectView.ts: on-demand directory reads, bounded folder depth and status items",
+        "src/test/suite/extension.test.ts: en/fr setting selection and playground label, announcement, focus-visible and forced-colors checks",
+        "npm test on macOS arm64 with VS Code 1.151.1: localization and webview accessibility contract regressions passed; manual assistive-technology checks remain outstanding"
       ],
       "followUp": "CAP-UX-001"
     },
@@ -53,11 +55,16 @@
       "advertised": true,
       "provider": "Vitte CLI structured test contract and VS Code TestController",
       "description": "When the selected CLI advertises the versioned test contract, discovers top-level zero-argument `test_*` procedures in executable .vit files directly inside test/ and tests/ directories. Each procedure appears as a separate case under its source file; files without eligible procedures remain one file-level `main` case. The provider accepts stable IDs, source locations, structured state, duration, exit code and bounded output.",
-      "limitation": "The compiler evidence release 2.1_01.2026 provides structured procedure and file-level discovery with `test --discover` / `test --run`. Runtime assertion locations, coverage, fixture isolation and parameterized cases are not provided. Requires a trusted workspace and a CLI that explicitly lists both structured-test options in `vitte help`; the repository shell driver is not a native Windows entry point.",
+      "limitation": "The compiler evidence release 2.1_01.2026 provides structured procedure and file-level discovery with `test --discover` / `test --run`. Runtime assertion locations, coverage, fixture isolation and parameterized cases are not provided. Requires a trusted workspace and a CLI that explicitly lists both structured-test options in `vitte help`; the repository shell driver is not a native Windows entry point. The provider regression has been run locally on macOS arm64 and is enabled on Linux; its executable fixture is skipped on Windows, and Windows-specific provider behavior remains unverified.",
       "evidence": [
         "src/testing/testExplorer.ts: provider checks `vitte help` for both structured-test options before discovery",
         "src/tasks/buildTasks.ts: repository Make test tasks remain separate from project Test Explorer runs",
         "test/test-discovery.test.cjs: procedure/file descriptor parsing, source grouping and path safety",
+        "src/test/suite/extension.test.ts: a real VS Code TestController discovers grouped cases, executes selected and complete runs, cancels stale discovery and removed workspace roots, rejects invalid JSON and recovers after valid output",
+        "src/test/suite/extension.test.ts: selected-file test matching follows real paths across macOS `/var` and `/private/var` aliases",
+        "test/vsix-smoke/index.js: packaged VSIX smoke suite includes the TestController provider regression",
+        "npm test on macOS arm64 with VS Code 1.151.1: 82 unit tests passed; the extension-host suite reports 48 passing and 7 pending, including the Test Explorer provider regression",
+        "npm run vsix:smoke on macOS arm64: Vitte 2.3.11 installed, activated, tested with the provider regression, and uninstalled in an isolated profile",
         "compiler 2.1_01.2026 tests/test_vitte_cli.py: procedure discovery, selected entry launch, source location and structured result states"
       ],
       "followUp": "CAP-EXT-003"
@@ -485,9 +492,10 @@
       "advertised": false,
       "provider": "Vitte extension and language server",
       "description": "Rejects stale document, workspace and configuration results; cancels bounded scans, compiler diagnostics and Test Explorer runs when newer input arrives; publishes refreshed test trees only after a complete current discovery; limits queued requests, indexed buffers, scan size and live diagnostic output.",
-      "limitation": "Local macOS tests cover cancellation and stale responses across document, watched-file, configuration/toolchain-setting and workspace-folder changes, and exercise escaped Unicode paths, symlink loops/escapes and host filesystem case behavior. Direct Test Explorer provider races, a real executable replacement during an in-flight compiler query, and Windows CI remain unverified; this behavior is not advertised as complete.",
+      "limitation": "Local macOS tests cover cancellation and stale responses across document, watched-file, configuration/toolchain-setting and workspace-folder changes, and exercise escaped Unicode paths, symlink loops/escapes and host filesystem case behavior. The Test Explorer provider now has extension-host regressions for superseded discoveries and workspace-root removal. A real compiler executable replacement during an in-flight semantic query and Windows CI remain unverified; this behavior is not advertised as complete.",
       "evidence": [
         "test/language.test.cjs: a delayed stdio hover is canceled or discarded after document, watched-file, configuration/toolchain-setting and workspace-folder changes",
+        "src/test/suite/extension.test.ts: Test Explorer provider cancels stale discovery and removes a workspace-root tree while discovery is pending",
         "test/test-discovery.test.cjs and test/workspace-file-index.test.cjs: escaped Unicode paths, host case-sensitivity probe, symlink containment and loop handling"
       ],
       "followUp": "CAP-LSP-004"
@@ -836,7 +844,7 @@
       "id": "CAP-UX-001",
       "label": "Complete localization and accessibility coverage",
       "status": "planned",
-      "description": "Localize remaining command titles, settings, legacy prompts and compiler/server-adjacent UI consistently. Finish manual keyboard-only, screen-reader and host high-contrast checks, add reduced-motion coverage, and keep the broader accessibility and localization scope unadvertised until those checks are recorded."
+      "description": "Automated checks now cover the supported en/fr selector and the playground's accessible labels, live announcements, visible keyboard focus and forced-colors rules. The broader scope remains unadvertised until remaining command titles, settings and legacy prompts are localized and manual keyboard-only, screen-reader, host high-contrast and reduced-motion checks are recorded."
     },
     {
       "id": "CAP-EXT-002",
@@ -872,7 +880,7 @@
       "id": "CAP-EXT-003",
       "label": "Add Test Explorer regression and VSIX evidence",
       "status": "planned",
-      "description": "Add dedicated extension-provider regression coverage for procedure grouping, cancellation, stale roots and invalid schemas, then verify the packaged VSIX provider on each claimed extension platform."
+      "description": "The extension-host regression now exercises the real TestController with grouped procedures, file-level cases, selected/all runs, canceled stale discovery, removed workspace roots, malformed JSON and recovery; local macOS VSIX smoke includes this provider scenario. Verify the installed VSIX provider on Linux CI and add a Windows-compatible executable fixture before treating this follow-up as complete."
     },
     {
       "id": "CAP-PROJECT-001",
@@ -919,7 +927,7 @@
       "id": "CAP-LSP-004",
       "label": "Complete request lifecycle and cross-platform workspace regressions",
       "status": "partial",
-      "description": "Local regressions now cover canceled and stale stdio LSP hovers across document, watched-file, configuration/toolchain-setting and workspace-folder changes, plus Unicode/escaped paths, symlink boundaries/loops and filesystem-probed case behavior. Finish direct Test Explorer provider races and run the same path/cancellation suite on Windows CI; a real compiler replacement/restart during an in-flight request is not yet asserted end to end."
+      "description": "Local regressions cover canceled and stale stdio LSP hovers across document, watched-file, configuration/toolchain-setting and workspace-folder changes, plus Unicode/escaped paths, symlink boundaries/loops and filesystem-probed case behavior. Test Explorer races now cover stale discovery and workspace-root removal on the local macOS host. Run the same provider and path/cancellation suite on Windows CI; a real compiler replacement/restart during an in-flight semantic request is not yet asserted end to end."
     }
   ]
 }
