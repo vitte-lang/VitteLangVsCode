@@ -108,7 +108,7 @@ test('discovery accepts escaped Unicode paths and canonical case aliases on the 
     }],
   };
   assert.equal(parseTestDiscovery(JSON.stringify(response), root)?.tests.length, 1);
-  assert.equal(testDescriptorSourcePath(root, response.tests[0]), fs.realpathSync(source));
+  assert.equal(testDescriptorSourcePath(root, response.tests[0]), fs.realpathSync.native(source));
 
   const lowerCaseAlias = root.replace('Projet', 'projet');
   const caseInsensitive = fs.existsSync(lowerCaseAlias);
@@ -178,7 +178,7 @@ test('descriptor paths reject symlink escapes and loops while accepting in-root 
     uri: pathToFileURL(sourcePath).href,
     location: { uri: pathToFileURL(sourcePath).href, line: 0, character: 0 },
   });
-  assert.equal(testDescriptorSourcePath(root, descriptor('tests/linked.vit', inRootLink)), fs.realpathSync(target));
+  assert.equal(testDescriptorSourcePath(root, descriptor('tests/linked.vit', inRootLink)), fs.realpathSync.native(target));
   assert.equal(testDescriptorSourcePath(root, descriptor('tests/escape.vit', outsideLink)), undefined);
   assert.equal(testDescriptorSourcePath(root, descriptor('tests/loop.vit', loopLink)), undefined);
 });
