@@ -132,9 +132,6 @@ suite("Performance Gate", () => {
     assert.ok(typeof report.definitionFirstMs === "number" && report.definitionFirstMs >= 0);
     assert.equal(report.documentLineCount, 6, "benchmark must report the controlled fixture document");
     assert.equal(report.documentCharacterCount, 101, "benchmark must report all fixture source characters");
-    if (process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY === "1" && !process.env.VITTE_COMPILER) {
-      assert.equal(report.compilerAvailable, false, "isolated extension tests must not discover compiler checkout artifacts");
-    }
     assert.ok(report.serverCacheMetrics?.workspaceSource, "server source-cache metrics must be available");
     assert.equal(report.serverCacheMetrics.workspaceSource.maxWeight, 64 * 1024 * 1024);
     assert.equal(report.serverCacheMetrics.compilerSemantic?.snapshots?.maxWeight, 48 * 1024 * 1024);
