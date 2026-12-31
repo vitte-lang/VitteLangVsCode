@@ -66,6 +66,11 @@ function firstNonEmpty(...values: (string | undefined)[]): string | undefined {
   return undefined;
 }
 
+function automaticDiscoveryDisabled(): boolean {
+  return process.env.VSCODE_TESTING === '1'
+    && process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY === '1';
+}
+
 /** In-memory cache for lookups to avoid excessive fs access */
 const WHICH_CACHE = new Map<string, string | undefined>();
 
@@ -77,7 +82,7 @@ function which(bin: string): string | undefined {
   // missing-toolchain path even on maintainer machines with a global install.
   // It must bypass PATH as well as common install roots, since PATH is itself
   // machine state and may contain a binary built for another architecture.
-  if (process.env.VSCODE_TESTING === '1' && process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY === '1') {
+  if (automaticDiscoveryDisabled()) {
     WHICH_CACHE.set(bin, undefined);
     return undefined;
   }
@@ -220,6 +225,8 @@ export function detectVitteToolchainRoot(scope?: vscode.Uri): string | undefined
     path.join(explicit, 'bin', isWindows() ? 'vitte-runtime.exe' : 'vitte-runtime'),
   ].some(isExecutableSync)) return real(explicit) ?? explicit;
 
+  if (automaticDiscoveryDisabled()) return undefined;
+
   // Prefer project-local tools over ambient user PATH/environment installs.
   for (const root of discoverWorkspaceBinRoots(scope)) {
     const candidate = path.join(root, isWindows() ? 'vitte.exe' : 'vitte');
@@ -312,12 +319,14 @@ function resolveFromSettingOrRoot(cfg: vscode.WorkspaceConfiguration, name: stri
     const candidate = path.join(configured, 'bin', name + (isWindows() ? '.exe' : ''));
     if (isExecutableSync(candidate)) return real(candidate) ?? candidate;
   }
-  for (const r of discoverWorkspaceBinRoots(scope)) {
-    const candidate = path.join(r, name + (isWindows() ? '.exe' : ''));
-    if (isExecutableSync(candidate)) return real(candidate) ?? candidate;
+  if (!automaticDiscoveryDisabled()) {
+    for (const r of discoverWorkspaceBinRoots(scope)) {
+      const candidate = path.join(r, name + (isWindows() ? '.exe' : ''));
+      if (isExecutableSync(candidate)) return real(candidate) ?? candidate;
+    }
+    const fromEnvironment = environmentBinary(name);
+    if (fromEnvironment) return fromEnvironment;
   }
-  const fromEnvironment = environmentBinary(name);
-  if (fromEnvironment) return fromEnvironment;
   return which(name);
 }
 

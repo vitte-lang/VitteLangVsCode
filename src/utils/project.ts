@@ -42,7 +42,9 @@ export function hasMakeTarget(repository: string, target: string): boolean {
 }
 
 export function workspaceBinaryRoots(roots: readonly string[]): string[] {
-  const configured = process.env.VITTE_SOURCE_ROOT?.trim();
+  const isolatedTestHost = process.env.VSCODE_TESTING === '1'
+    && process.env.VITTE_TEST_NO_SYSTEM_DISCOVERY === '1';
+  const configured = isolatedTestHost ? undefined : process.env.VITTE_SOURCE_ROOT?.trim();
   const configuredRoot = configured ? path.resolve(configured) : undefined;
   const configuredRepository = configuredRoot &&
     ['Makefile', 'syntax/grammar.ebnf', 'src/main.c'].every(relative => fs.existsSync(path.join(configuredRoot, relative)))

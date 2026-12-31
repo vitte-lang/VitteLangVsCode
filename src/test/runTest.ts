@@ -92,7 +92,8 @@ async function main(): Promise<void> {
   const peerProjectPath = await fs.mkdtemp(path.join(os.tmpdir(), "vitte editor peer "));
   // Use the test runner executable as the deterministic "unsupported compiler"
   // fixture. PATH may contain a compiler for another target architecture.
-  const hostCompilerPath = process.env.VITTE_COMPILER ?? process.execPath;
+  const configuredHostCompiler = process.env.VITTE_COMPILER?.trim() ?? "";
+  const hostCompilerPath = configuredHostCompiler.length > 0 ? configuredHostCompiler : process.execPath;
   const hostSourcePath = path.join(hostProjectPath, "src", "main.vit");
   const hostSettingsPath = path.join(hostProjectPath, ".vscode", "settings.json");
   const workspaceFile = path.join(testDataRoot, `host-workspace-${process.pid}.code-workspace`);
