@@ -770,6 +770,7 @@ test('versioned capability matrix records evidence and gates advertised behavior
   assert.ok(matrix.followUps.every(item => item.status === 'planned' && /^CAP-[A-Z]+-\d+$/.test(item.id)));
   assert.equal(matrix.versions.compilerEvidence, '2.1_01.2026');
   assert.equal(matrix.versions.nativeDebugCompilerEvidence, '1.0_12.2026_4');
+  assert.equal(matrix.versions.compilerRevision, '21c8938aeb5987beda964f36464336eff9842c98');
 });
 
 test('every advertised editor capability has positive and negative regression evidence', () => {

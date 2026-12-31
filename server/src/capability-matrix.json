@@ -1,12 +1,13 @@
 {
   "schema": "vitte-capabilities@1",
-  "matrixVersion": "1.0.30",
+  "matrixVersion": "1.0.31",
   "updated": "2026-12-31",
   "versions": {
     "extension": "2.3.11",
     "languageServer": "2.3.11",
     "compilerEvidence": "2.1_01.2026",
-    "nativeDebugCompilerEvidence": "1.0_12.2026_4"
+    "nativeDebugCompilerEvidence": "1.0_12.2026_4",
+    "compilerRevision": "21c8938aeb5987beda964f36464336eff9842c98"
   },
   "statusDefinitions": {
     "implemented": "Behavior exists and has an automated test for the stated scope.",
@@ -666,12 +667,12 @@
       "product": "VS Code extension runtime",
       "platform": "VS Code 1.105 and later",
       "status": "partial",
-      "description": "The manifest declares ^1.105.0. The packaged activation job passed on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes still need a new cross-platform run before release.",
+      "description": "The manifest declares ^1.105.0. VS Code 1.105.0 packaged activation passed on 2026-12-31 for extension revision dcc41553a6962f628c57546846aab29af9e0cf9e (CI run 52956588948).",
       "followUp": "CAP-EXT-001",
       "evidence": [
         "test/language.test.cjs: manifest contract",
         "scripts/check-extension-manifest.mjs: engine and packaged-entry checks",
-        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: VS Code minimum-engine packaged activation passed"
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/52956588948: VS Code 1.105.0 minimum-engine packaged activation passed"
       ]
     },
     {
@@ -679,9 +680,9 @@
       "product": "Extension and language server",
       "platform": "Linux x86_64 / Ubuntu 24.04",
       "status": "partial",
-      "description": "The packaged VSIX, activation and lifecycle job passed on Ubuntu 24.04 x64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; this does not certify the separate native DAP backend.",
+      "description": "The packaged VSIX, tests, activation and lifecycle checks passed on Ubuntu 24.04 x64 on 2026-12-31 for extension revision dcc41553a6962f628c57546846aab29af9e0cf9e (CI run 52956588948). This does not certify the separate native DAP backend.",
       "evidence": [
-        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: linux-x64 packaged install/activation passed",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/52956588948: linux-x64 packaged VSIX, activation and lifecycle passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -691,9 +692,9 @@
       "product": "Extension and language server",
       "platform": "macOS arm64",
       "status": "partial",
-      "description": "The packaged VSIX, activation and lifecycle job passed on macOS arm64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; native DAP remains unavailable on this platform.",
+      "description": "The packaged VSIX, tests, activation and lifecycle checks passed on macOS arm64 on 2026-12-31 for extension revision dcc41553a6962f628c57546846aab29af9e0cf9e (CI run 52956588948). Native DAP remains unavailable on this platform.",
       "evidence": [
-        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: macos-arm64 packaged install/activation passed",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/52956588948: macos-arm64 packaged VSIX, activation and lifecycle passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -703,9 +704,9 @@
       "product": "Extension and language server",
       "platform": "Windows x86_64",
       "status": "partial",
-      "description": "The packaged VSIX, activation and lifecycle job passed on Windows x64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; this does not certify the Vitte compiler or native DAP.",
+      "description": "The packaged VSIX, tests, activation and lifecycle checks passed on Windows x64 on 2026-12-31 for extension revision dcc41553a6962f628c57546846aab29af9e0cf9e (CI run 52956588948). This does not certify the Vitte compiler or native DAP.",
       "evidence": [
-        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: windows-x64 packaged install/activation passed",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/52956588948: windows-x64 packaged VSIX, activation and lifecycle passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -715,9 +716,9 @@
       "product": "Extension and language server",
       "platform": "Linux arm64 / Ubuntu 24.04",
       "status": "partial",
-      "description": "The packaged VSIX, activation and lifecycle job passed on Ubuntu 24.04 arm64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; compiler and native debugger support are separate claims.",
+      "description": "The packaged VSIX, tests, activation and lifecycle checks passed on Ubuntu 24.04 arm64 on 2026-12-31 for extension revision dcc41553a6962f628c57546846aab29af9e0cf9e (CI run 52956588948). Compiler and native debugger support are separate claims.",
       "evidence": [
-        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: linux-arm64 packaged install/activation passed",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/52956588948: linux-arm64 packaged VSIX, activation and lifecycle passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -727,9 +728,9 @@
       "product": "Extension and language server",
       "platform": "macOS x86_64",
       "status": "partial",
-      "description": "The packaged VSIX, activation and lifecycle job passed on macOS x86_64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; native debugger support is not claimed on this platform.",
+      "description": "The packaged VSIX, tests, activation and lifecycle checks passed on macOS x86_64 on 2026-12-31 for extension revision dcc41553a6962f628c57546846aab29af9e0cf9e (CI run 52956588948). Native debugger support is not claimed on this platform.",
       "evidence": [
-        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: macos-x64 packaged install/activation passed",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/52956588948: macos-x64 packaged VSIX, activation and lifecycle passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]
@@ -739,9 +740,9 @@
       "product": "Extension and language server",
       "platform": "Windows arm64",
       "status": "partial",
-      "description": "The packaged VSIX, activation and lifecycle job passed on Windows arm64 on 2026-12-21 for baseline revision 4290ecd86473f252d43d259fdc8fd1363d495f1b (CI run 50885198269). Current local changes need a new matrix run; compiler and native debugger support are separate claims.",
+      "description": "The packaged VSIX, tests, activation and lifecycle checks passed on Windows arm64 on 2026-12-31 for extension revision dcc41553a6962f628c57546846aab29af9e0cf9e (CI run 52956588948). Compiler and native debugger support are separate claims.",
       "evidence": [
-        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/50885198269: windows-arm64 packaged install/activation passed",
+        "https://github.com/vitte-lang/VitteLangVsCode/actions/runs/52956588948: windows-arm64 packaged VSIX, activation and lifecycle passed",
         "test/process-safety.test.cjs",
         "scripts/vsix-smoke.mjs"
       ]

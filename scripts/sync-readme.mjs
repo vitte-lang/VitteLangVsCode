@@ -234,7 +234,7 @@ const generated = {
     `- **License:** ${manifest.license}`,
     `- **VS Code engine:** ${manifest.engines?.vscode ?? "unspecified"}`,
     `- **Language ID and files:** \`${(manifest.contributes.languages ?? []).map((language) => `${language.id}: ${(language.extensions ?? []).join(", ")}`).join("; ")}\``,
-    `- **Capability evidence:** matrix ${matrix.matrixVersion}, last updated ${matrix.updated}; compiler evidence ${matrix.versions.compilerEvidence}.`,
+    `- **Capability evidence:** matrix ${matrix.matrixVersion}, last updated ${matrix.updated}; compiler evidence ${matrix.versions.compilerEvidence}${matrix.versions.compilerRevision ? ` (${matrix.versions.compilerRevision.slice(0, 7)})` : ""}.`,
     `- **Runtime JavaScript:** bundled by esbuild; ${(Object.keys(manifest.dependencies ?? {}).length)} external production dependencies.`,
   ].join("\n"),
   "commands": `| Command ID | Command Palette title | Description | Availability |\n| --- | --- | --- | --- |\n${commandRows}`,
