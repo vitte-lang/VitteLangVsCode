@@ -1,17 +1,18 @@
 {
   "schema": "vitte-capabilities@1",
-  "matrixVersion": "1.0.29",
-  "updated": "2026-12-28",
+  "matrixVersion": "1.0.30",
+  "updated": "2026-12-31",
   "versions": {
     "extension": "2.3.11",
     "languageServer": "2.3.11",
-    "compilerEvidence": "1.0_12.2026_4"
+    "compilerEvidence": "2.1_01.2026",
+    "nativeDebugCompilerEvidence": "1.0_12.2026_4"
   },
   "statusDefinitions": {
     "implemented": "Behavior exists and has an automated test for the stated scope.",
     "partial": "Behavior exists for a bounded subset; the limitation and evidence are listed.",
     "planned": "Not advertised. Follow-up work is recorded below.",
-    "unavailable": "The active Vitte 1.0_12.2026_4 toolchain or packaged providers do not provide this behavior."
+    "unavailable": "The active Vitte 2.1_01.2026 toolchain or packaged providers do not provide this behavior."
   },
   "advertisingRule": "A capability is advertised only when advertised is true and evidence is non-empty. Partial capabilities must display their scope and limitation in Vitte: Show Capabilities.",
   "editorFeatures": [
@@ -51,12 +52,12 @@
       "advertised": true,
       "provider": "Vitte CLI structured test contract and VS Code TestController",
       "description": "When the selected CLI advertises the versioned test contract, discovers top-level zero-argument `test_*` procedures in executable .vit files directly inside test/ and tests/ directories. Each procedure appears as a separate case under its source file; files without eligible procedures remain one file-level `main` case. The provider accepts stable IDs, source locations, structured state, duration, exit code and bounded output.",
-      "limitation": "The compiler evidence release 1.0_12.2026_4 provides structured procedure and file-level discovery with `test --discover` / `test --run`. Runtime assertion locations, coverage, fixture isolation and parameterized cases are not provided. Requires a trusted workspace and a CLI that explicitly lists both structured-test options in `vitte help`; the repository shell driver is not a native Windows entry point.",
+      "limitation": "The compiler evidence release 2.1_01.2026 provides structured procedure and file-level discovery with `test --discover` / `test --run`. Runtime assertion locations, coverage, fixture isolation and parameterized cases are not provided. Requires a trusted workspace and a CLI that explicitly lists both structured-test options in `vitte help`; the repository shell driver is not a native Windows entry point.",
       "evidence": [
         "src/testing/testExplorer.ts: provider checks `vitte help` for both structured-test options before discovery",
         "src/tasks/buildTasks.ts: repository Make test tasks remain separate from project Test Explorer runs",
         "test/test-discovery.test.cjs: procedure/file descriptor parsing, source grouping and path safety",
-        "compiler 1.0_12.2026_4 tests/test_vitte_cli.py: procedure discovery, selected entry launch, source location and structured result states"
+        "compiler 2.1_01.2026 tests/test_vitte_cli.py: procedure discovery, selected entry launch, source location and structured result states"
       ],
       "followUp": "CAP-EXT-003"
     },
@@ -118,7 +119,7 @@
       "setting": "completion",
       "provider": "Vitte language server",
       "description": "Contextual completion uses bounded source indexes for declarations and imports, checked snapshots for inferred aggregate types, and compiler cursor queries for checked call/member/index receiver types when the selected compiler advertises `--editor-query`. Generic aggregate fields use concrete checked types when available.",
-      "limitation": "The compiler evidence release 1.0_12.2026_4 provides `--editor-query`; the server probes help before using it. Each uncached cursor query performs a full semantic pass and does not reuse compiler state. Invalid or incomplete documents fall back to source-derived results. Vitte has no overloaded procedure declarations or generic procedure instantiation. Missing module roots are shown as non-inserting status items.",
+      "limitation": "The compiler evidence release 2.1_01.2026 provides `--editor-query`; the server probes help before using it. Each uncached cursor query performs a full semantic pass and does not reuse compiler state. Invalid or incomplete documents fall back to source-derived results. Vitte has no overloaded procedure declarations or generic procedure instantiation. Missing module roots are shown as non-inserting status items.",
       "followUp": "CAP-LSP-002",
       "evidence": [
         "test/language.test.cjs: completion follows current struct fields, primitive types and indentation scopes",
@@ -152,7 +153,7 @@
       "setting": "hover",
       "provider": "Vitte language server",
       "description": "Hover checks known words and source/import declarations first, then reuses a checked compiler document snapshot across cursor positions for resolvable local bindings and members. When a snapshot cannot resolve the current symbol, `--editor-query` can supply checked identifier, field, callable and enclosing expression types. Identical concurrent queries share work, and recent cursor results are cached.",
-      "limitation": "The compiler evidence release 1.0_12.2026_4 provides snapshots and cursor queries. A cache miss still runs a full semantic pass: one snapshot is reused for matching document contents, while each uncached cursor query is position-specific. Invalid or incomplete documents continue to use source-derived information. Vitte does not currently define overloaded procedures.",
+      "limitation": "The compiler evidence release 2.1_01.2026 provides snapshots and cursor queries. A cache miss still runs a full semantic pass: one snapshot is reused for matching document contents, while each uncached cursor query is position-specific. Invalid or incomplete documents continue to use source-derived information. Vitte does not currently define overloaded procedures.",
       "evidence": [
         "test/language.test.cjs: source hover resolves current procedure, struct, field and binding declarations",
         "test/language.test.cjs: hover explains builtins, keywords and unresolved user symbols",
@@ -311,7 +312,7 @@
       "advertised": false,
       "provider": "Vitte compiler editor snapshot and language server",
       "description": "Removes imports marked unused and non-ambiguous by a completed compiler check, and sorts contiguous import groups only when the compiler reports no imported-name collision.",
-      "limitation": "The compiler evidence release 1.0_12.2026_4 provides import-use metadata. Invalid source, compilers without metadata, ambiguous bindings, and import lines with attached syntax the server cannot preserve are left unchanged. This does not discover imports unused by reverse-importing files outside the checked root.",
+      "limitation": "The compiler evidence release 2.1_01.2026 provides import-use metadata. Invalid source, compilers without metadata, ambiguous bindings, and import lines with attached syntax the server cannot preserve are left unchanged. This does not discover imports unused by reverse-importing files outside the checked root.",
       "evidence": [
         "test/language.test.cjs: import refactorings require compiler-reported usage and reject unsafe or ambiguous edits",
         "server/src/server.ts: organizeImportsAction removes and sorts only checked import entries",
@@ -466,7 +467,7 @@
       "advertised": false,
       "provider": "Bundled DAP adapter with LLDB and DWARF",
       "description": "An explicitly enabled experimental LLDB/DAP backend compiles source with -g1 and a versioned .vitte-map.json, or launches an existing executable whose DWARF names Vitte sources. The map resolves imported-module breakpoints; opt-in runtime records become standard source-located DAP output events. The adapter also implements line and conditional breakpoints, stepping, continue, pause, termination, stack frames, DWARF locals and expression watches.",
-      "limitation": "Requires the exact compiler evidence version, LLDB and Expect on a candidate Linux host; it is disabled by default and not advertised as supported on any platform until that platform's DAP scenarios pass in CI. Local macOS execution is diagnostic evidence only.",
+      "limitation": "Requires Vitte 1.0_12.2026_4, LLDB and Expect on a candidate Linux host; it is disabled by default and not advertised as supported on any platform until that platform's DAP scenarios pass in CI. Local macOS execution is diagnostic evidence only.",
       "evidence": [
         "scripts/vitte and src/main.c: debug builds stage compiler-emitted .vitte-map.json beside the executable",
         "src/debug/nativeAdapter.ts: module source map resolution and structured runtime-error DAP output",
@@ -636,7 +637,7 @@
       "status": "partial",
       "description": "Discovers executable source-file tests with `--discover --format json`, and runs selected discovery IDs with `--run ID --format json`. With neither option, runs compiler repository suites in a source checkout.",
       "evidence": [
-        "The compiler evidence release 1.0_12.2026_4 exposes structured project-test discovery and execution.",
+        "The compiler evidence release 2.1_01.2026 exposes structured project-test discovery and execution.",
         "docs/cli.md: project test discovery, execution, locations and result states when provided by the selected toolchain"
       ]
     },

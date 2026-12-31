@@ -768,7 +768,8 @@ test('versioned capability matrix records evidence and gates advertised behavior
   assert.match(compilerSemanticApi.limitation, /complete compiler semantic pass/i);
   assert.ok(matrix.followUps.length > 0);
   assert.ok(matrix.followUps.every(item => item.status === 'planned' && /^CAP-[A-Z]+-\d+$/.test(item.id)));
-  assert.equal(matrix.versions.compilerEvidence, '1.0_12.2026_4');
+  assert.equal(matrix.versions.compilerEvidence, '2.1_01.2026');
+  assert.equal(matrix.versions.nativeDebugCompilerEvidence, '1.0_12.2026_4');
 });
 
 test('every advertised editor capability has positive and negative regression evidence', () => {

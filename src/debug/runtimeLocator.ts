@@ -126,7 +126,8 @@ function which(bin: string): string | undefined {
 // -----------------------------
 interface VSemVer { major: number; minor: number; patch: number; prerelease?: string; }
 
-export const VITTE_COMPILER_EVIDENCE_VERSION = "1.0_12.2026_4";
+export const VITTE_COMPILER_EVIDENCE_VERSION = "2.1_01.2026";
+export const VITTE_NATIVE_DEBUG_EVIDENCE_VERSION = "1.0_12.2026_4";
 
 /** Only supported-platform candidate; the current extension revision still needs a matching CI gate. */
 export function isNativeDebugCandidatePlatform(): boolean {
@@ -141,6 +142,10 @@ export function isNativeDebugCandidatePlatform(): boolean {
 
 export function isSupportedVitteCompilerVersion(version: string | undefined): boolean {
   return version?.replace(/^v/i, "") === VITTE_COMPILER_EVIDENCE_VERSION;
+}
+
+export function isSupportedNativeDebugCompilerVersion(version: string | undefined): boolean {
+  return version?.replace(/^v/i, "") === VITTE_NATIVE_DEBUG_EVIDENCE_VERSION;
 }
 
 function parseSemver(input: string | undefined): VSemVer | undefined {

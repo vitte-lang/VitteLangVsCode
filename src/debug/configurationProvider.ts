@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { expandToolPath, resolveProjectRoot } from '../utils/project';
 import { requireTrustedWorkspace } from '../utils/workspaceTrust';
-import { isNativeDebugCandidatePlatform, isSupportedVitteCompilerVersion, locateVitteRuntime, VITTE_COMPILER_EVIDENCE_VERSION } from './runtimeLocator';
+import { isNativeDebugCandidatePlatform, isSupportedNativeDebugCompilerVersion, locateVitteRuntime, VITTE_NATIVE_DEBUG_EVIDENCE_VERSION } from './runtimeLocator';
 
 interface VitteDebugSettings {
   program?: string;
@@ -333,10 +333,10 @@ class VitteDebugConfigurationProvider implements vscode.DebugConfigurationProvid
         return undefined;
       }
       const runtime = await locateVitteRuntime(undefined, selectedFolder?.uri ?? activeUri);
-      if (!runtime.found || !isSupportedVitteCompilerVersion(runtime.versions?.cli)) {
+      if (!runtime.found || !isSupportedNativeDebugCompilerVersion(runtime.versions?.cli)) {
         const version = runtime.versions?.cli ?? (runtime.found ? 'unknown' : 'not found');
         const choice = await vscode.window.showWarningMessage(
-          `Vitte ${version} is not verified for native debugging. Version ${VITTE_COMPILER_EVIDENCE_VERSION} is required. Configure vitte.compiler.path or select a supported compiler. You can use Vitte: Build and Vitte: Run with the selected CLI while debugging is unavailable.`,
+          `Vitte ${version} is not verified for native debugging. Version ${VITTE_NATIVE_DEBUG_EVIDENCE_VERSION} is required. Configure vitte.compiler.path or select a supported compiler. You can use Vitte: Build and Vitte: Run with the selected CLI while debugging is unavailable.`,
           'Select Compiler',
           'Open Settings',
         );
