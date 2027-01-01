@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-only AND LicenseRef-VFPL-1.0
+# VITTEFOUNDATION PUBLIC LICENSE
+# Version 1.0 — 2026
+# Copyright (C) 2026 VitteFoundation
+# https://vitte-lang.org/
+
+#import <io>
+
+proc add(left: i32, right: i32) -> i32
+    return left + right
+
+proc main()
+    const answer = add(20, 22)
+    if answer == 42
+        write_line("Vitte Studio demo: answer is 42")
+    else
+        write_line("Unexpected result")

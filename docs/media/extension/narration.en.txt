@@ -1,0 +1,21 @@
+Welcome to Vitte Studio, the Vitte language extension for Visual Studio Code. This short tour uses a real VS Code session and a Vitte compiler installed on this machine. We will move from a source file to a checked, formatted, running program.
+
+Install Vitte Language Support from a VSIX package in VS Code. Then choose the compiler with Vitte: Select Compiler. The status bar shows when the language server is ready and which Vitte CLI it found. This workspace is using compiler version two point one, underscore oh one, dot twenty twenty six.
+
+Open a dot vit file. Vitte Studio colors declarations, types, strings, imports and indentation-based blocks. The add procedure takes two i thirty-two values and returns their sum. The main procedure calls it, compares the result with forty-two, and writes a message.
+
+As you type, contextual completion can suggest local procedures, bindings and snippets. Hover can show a source declaration or checked compiler information. These services are scoped: an incomplete file or a cold compiler query may return fewer results or take longer, and the extension avoids inventing compiler facts.
+
+Let us introduce a type error. This call passes a string where add expects an integer. The language server reports the mismatch in the editor and Problems panel. We restore the numeric argument, run Check, and the diagnostic clears. Compiler diagnostics come from the Vitte CLI.
+
+Next, Go to Definition takes us from the call to the add declaration. Rename previews references before changing the symbol name. Cross-file rename uses bounded workspace results, so ambiguous or incomplete scans are not applied.
+
+Format Document uses the formatter supplied by your selected compiler. It formats the full file, while range formatting applies only when all changes stay inside the requested lines.
+
+Build compiles the active project. Run builds and executes the entry point; the output confirms the expected result: Vitte Studio demo, answer is forty-two. The same Check, Build and Run commands are available from the Command Palette, alongside the formatter and other Vitte actions.
+
+Installation guides and cached documentation open from the palette. Use Vitte: Show Capabilities to review tested support and limits. Vitte Studio offers practical Vitte editing, compiler feedback and project commands within the documented scope.
+
+Open the Vitte status menu to confirm server state, compiler selection and project health. Settings are scoped to a workspace folder, so separate projects can select different toolchains. Compiler tasks require a trusted workspace; the extension asks before running the selected CLI. These controls help you understand which toolchain each project uses.
+
+Thanks for watching. Start with one dot vit file, select a Vitte compiler, and try the Vitte actions in VS Code. Explore language resources and current installation guides at vitte-lang dot org.

@@ -74,9 +74,15 @@ The extension contributes the <code>vit</code> language ID for <code>.vit</code>
 
 The extension separates compiler facts from editor assistance. Compiler diagnostics come from the Vitte CLI; completion and other language-server results can use source-derived indexes when compiler semantic data is unavailable. See the matrix below for each capability’s status and limits.
 
-### Screenshots
+### Vitte Studio in action
 
-The repository currently has a logo but no reviewed, genuine screenshots of the installed extension. No screenshots or demonstrations are fabricated. Current feature scope is documented in the capability matrix and can be inspected with **Vitte: Show Capabilities** in VS Code.
+Watch a short tour recorded in a real VS Code instance. It covers extension setup, Vitte syntax support, contextual completion and hover, compiler diagnostics, definition navigation, rename, formatting, build and run, and the integrated documentation commands. The tour stays within the capability limits documented in the matrix above.
+
+[![Vitte Studio in action — Vitte Language Support for VS Code](docs/media/extension/vitte-studio-demo-thumbnail.png)](docs/media/extension/vitte-studio-demo.mp4)
+
+[Watch the 3-minute Vitte Studio demo](docs/media/extension/vitte-studio-demo.mp4) · [English subtitles (WebVTT)](docs/media/extension/subtitles/vitte-studio-demo.en.vtt) · [English subtitles (SRT)](docs/media/extension/subtitles/vitte-studio-demo.en.srt)
+
+The video is captured at 1920 × 1080 and 30 fps. The extension is installed from the local VSIX in an isolated VS Code profile; no Marketplace publication is implied. See [the capture and regeneration notes](docs/media/extension/README.md) for the verified feature scope, dependencies and commands.
 
 ## Capability and limitation matrix
 

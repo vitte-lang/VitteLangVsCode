@@ -1,0 +1,139 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:05.600
+Welcome to Vitte Studio, the Vitte language
+extension for Visual Studio Code.
+
+00:00:05.600 --> 00:00:11.000
+This short tour uses a real VS Code session
+and a Vitte compiler installed on this machine.
+
+00:00:11.000 --> 00:00:16.000
+We will move from a source file to a checked,
+formatted, running program.
+
+00:00:16.200 --> 00:00:21.800
+Install Vitte Language Support from a VSIX
+package in VS Code.
+
+00:00:21.800 --> 00:00:25.800
+Then choose the compiler with
+Vitte: Select Compiler.
+
+00:00:25.800 --> 00:00:30.700
+The status bar shows when the language server
+is ready and which Vitte CLI it found.
+
+00:00:30.700 --> 00:00:35.400
+This workspace is using compiler version two point one,
+underscore oh one, dot twenty twenty six.
+
+00:00:35.600 --> 00:00:39.000
+Open a dot vit file. Vitte Studio colors
+declarations, types, strings, imports
+
+00:00:39.000 --> 00:00:44.200
+and indentation-based blocks. The add procedure
+takes two i thirty-two values
+
+00:00:44.200 --> 00:00:50.800
+and returns their sum. The main procedure calls it,
+compares the result with forty-two, and writes a message.
+
+00:00:51.800 --> 00:00:58.200
+As you type, contextual completion can suggest
+local procedures, bindings and snippets.
+
+00:00:58.200 --> 00:01:02.800
+Hover can show a source declaration or
+checked compiler information.
+
+00:01:02.800 --> 00:01:06.500
+These services are scoped: an incomplete file
+or cold compiler query
+
+00:01:06.500 --> 00:01:10.000
+may return fewer results or take longer; the extension
+does not invent compiler facts.
+
+00:01:10.200 --> 00:01:15.000
+Let us introduce a type error. This call passes
+a string where add expects an integer.
+
+00:01:15.000 --> 00:01:20.300
+The language server reports the mismatch in the editor
+and Problems panel.
+
+00:01:20.300 --> 00:01:25.800
+We restore the numeric argument, run Check, and the
+diagnostic clears. Compiler diagnostics come from the Vitte CLI.
+
+00:01:27.000 --> 00:01:33.000
+Next, Go to Definition takes us from the call
+to the add declaration.
+
+00:01:33.000 --> 00:01:39.700
+Rename previews references before changing the symbol name.
+Cross-file rename uses bounded workspace results,
+
+00:01:39.700 --> 00:01:40.500
+so ambiguous scans are not applied.
+
+00:01:41.500 --> 00:01:46.100
+Format Document uses the formatter supplied by your
+selected compiler.
+
+00:01:46.100 --> 00:01:51.700
+It formats the full file, while range formatting applies
+only when changes stay within the requested lines.
+
+00:01:52.300 --> 00:01:56.500
+Build compiles the active project. Run builds
+and executes the entry point;
+
+00:01:56.500 --> 00:02:02.800
+the output confirms the expected result: Vitte Studio demo,
+answer is forty-two.
+
+00:02:02.800 --> 00:02:08.800
+Check, Build and Run are available from the Command
+Palette, alongside the formatter and other Vitte actions.
+
+00:02:09.800 --> 00:02:13.100
+Installation guides and cached documentation
+open from the palette.
+
+00:02:13.100 --> 00:02:19.000
+Use Vitte: Show Capabilities to review tested support
+and limits. Vitte Studio offers practical Vitte editing,
+
+00:02:19.000 --> 00:02:22.000
+compiler feedback and project commands
+within the documented scope.
+
+00:02:22.900 --> 00:02:28.000
+Open the Vitte status menu to confirm server state,
+compiler selection and project health.
+
+00:02:28.000 --> 00:02:33.100
+Settings are scoped to a workspace folder, so separate
+projects can select different toolchains.
+
+00:02:33.100 --> 00:02:38.200
+Compiler tasks require a trusted workspace; the extension
+asks before running the selected CLI.
+
+00:02:38.200 --> 00:02:41.800
+These controls help you understand which toolchain
+each project uses.
+
+00:02:42.700 --> 00:02:47.400
+Thanks for watching. Start with one dot vit file,
+select a Vitte compiler,
+
+00:02:47.400 --> 00:02:52.500
+and try the Vitte actions in VS Code.
+Explore language resources and current guides
+
+00:02:52.500 --> 00:02:53.900
+at vitte-lang dot org.
